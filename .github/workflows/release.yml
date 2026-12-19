@@ -370,9 +370,10 @@ jobs:
           # The body is built here rather than by `--generate-notes`, which lists a pull request
           # only when its merge commit is in the range and never mentions a commit pushed straight
           # to main. `release-notes.sh` says why in full, and fails rather than publishing an empty
-          # changelog. It opens with the Gatekeeper instructions, because a quarantined
-          # ad-hoc-signed app reports as damaged (ADR 018) and the fix belongs beside the file that
-          # needs it instead of waiting to be asked for in an issue.
+          # changelog. It opens with the tag message's highlights, then the install steps with the
+          # Gatekeeper one, because a quarantined ad-hoc-signed app reports as damaged (ADR 018)
+          # and the fix belongs beside the file that needs it instead of waiting to be asked for
+          # in an issue.
           bash .github/release-notes.sh "$TAG" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/notes.md"
           assets="cli/archive/* bundles/*"
           # The manifests and their signatures only exist for a full release, so they are
