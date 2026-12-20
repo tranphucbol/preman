@@ -104,7 +104,8 @@ the CLI, the engine or the app can now do, `fix` for a wrong behaviour made righ
 
 Name the behaviour a user sees, not the files; reword from the diff when the branch name alone
 reads poorly. This repository uses no release-notes labels -- `.github/release-notes.sh` builds the
-notes from the commits -- so a pull request is created without one.
+notes from the commits and files each title under Features, Fixes or Maintenance by its prefix --
+so a pull request is created without one, and the title after the prefix is the changelog line.
 
 ### Step 2: Fetch Issue Context (Optional)
 
