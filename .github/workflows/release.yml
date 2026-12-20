@@ -230,8 +230,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev libxdo-dev libssl-dev patchelf file
-      - run: cargo xtask desktop package --target "$TARGET" --config "{\"version\":\"$VERSION\"}"
+            librsvg2-dev libxdo-dev libssl-dev patchelf file zsync
+      - name: Build the bundles
+        env:
+          # Read by linuxdeploy's AppImage plugin, so only the Linux build sees them (record 135):
+          # where AppImage managers look for the next release, and the version its desktop entry
+          # gives. The pattern is the name `Stage the bundles` publishes the .zsync under.
+          LDAI_UPDATE_INFORMATION: gh-releases-zsync|${{ github.repository_owner }}|${{ github.event.repository.name }}|latest|preman-desktop-*-${{ matrix.target }}.AppImage.zsync
+          LINUXDEPLOY_OUTPUT_VERSION: ${{ needs.version.outputs.version }}
+        run: cargo xtask desktop package --target "$TARGET" --config "{\"version\":\"$VERSION\"}"
 
       # The google protos are the one resource the bundle carries, and nothing fails without them
       # until a user's proto imports `google/api/annotations.proto`.
@@ -274,7 +281,9 @@ jobs:
               ditto -c -k --keepParent "$out/macos/preman.app" "bundles/$name.zip" ;;
             *-linux-gnu)
               cp "$out"/deb/*.deb "bundles/$name.deb"
-              cp "$out"/appimage/*.AppImage "bundles/$name.AppImage" ;;
+              cp "$out"/appimage/*.AppImage "bundles/$name.AppImage"
+              # The delta-update file AppImage managers fetch, for the renamed AppImage.
+              apps/desktop/scripts/appimage-zsync.sh "bundles/$name.AppImage" "$VERSION" ;;
             *-windows-msvc)
               cp "$out"/nsis/*-setup.exe "bundles/$name-setup.exe" ;;
           esac
