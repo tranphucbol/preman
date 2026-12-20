@@ -101,7 +101,10 @@ itself: the check is automatic, the download and the restart are two separate pr
   update, because the new build is a different signature to it.
 - On Windows it replaces `preman.exe`; **Apps & features** keeps showing the version the installer
   wrote until you next run an installer.
-- The AppImage replaces itself.
+- The AppImage replaces itself. It also carries AppImage update information and each release
+  publishes its `.zsync`, so AppImageUpdate, AppManager and other AppImage managers can update it
+  too, downloading only what changed
+  ([record 135](../decisions/135-the-appimage-tells-appimage-managers-where-updates-are.md)).
 - A `.deb` install is the package manager's, so the app only tells you a release exists and links
   to it; install the new `.deb` the way you installed the first.
 

@@ -148,6 +148,7 @@ code, each naming the ADRs it came from.
 | [132](132-the-box-records-evidence-video-off-the-display.md)               | The box records evidence video off the display                                             |
 | [133](133-sql-requests-show-the-database-they-reach.md)                    | SQL requests show the database they reach, and Format refuses rather than change a query   |
 | [134](134-connections-are-edited-in-the-app.md)                            | Connections are edited in the app, one value at a time                                     |
+| [135](135-the-appimage-tells-appimage-managers-where-updates-are.md)       | The AppImage tells AppImage managers where its updates are                                 |
 
 001-015 were taken before implementation began. 016-019 were taken during it, and 017 in particular
 exists because measuring the budget in 016 disproved the first way it was phrased. 020-022 came with
@@ -809,5 +810,9 @@ to 3:1. Format lays a query out and refuses, text untouched, whenever it would c
 134 lets the app edit `.postman/connections.yaml`: fields and url are one value split by a shared
 codec, every write splices one value, a test connects once and reads the version, and a literal
 password is warned about and can move into a personal environment.
+
+135 embeds AppImage update information, `gh-releases-zsync` on the latest release, and publishes the
+`.zsync` it names, made again for the renamed AppImage, so AppImage managers update preman too. A
+manager trusts the release page and not 075's signature.
 
 `TEMPLATE.md` is the shape of a new one.
