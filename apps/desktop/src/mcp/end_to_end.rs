@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-use protocol::history::HistoryAgent;
+use protocol::history::{FlowRunQuery, FlowRunRow, HistoryAgent, HistoryVia};
 use protocol::mcp::{MCP_CLIENT_HEADER, McpActivity, McpOutcome, McpSettings, McpState};
 use serde_json::{Value, json};
 
@@ -24,6 +24,7 @@ struct Fixture {
     changed: Mutex<Vec<String>>,
     activity: Mutex<Vec<McpActivity>>,
     attributed: Mutex<Vec<(String, HistoryAgent)>>,
+    flow_run_rows: Mutex<Vec<FlowRunRow>>,
 }
 
 impl Backend for Arc<Fixture> {
@@ -52,6 +53,22 @@ impl Backend for Arc<Fixture> {
 
     fn environment(&self, _root: &str) -> Option<Option<String>> {
         None
+    }
+
+    fn flow_runs(&self, query: &FlowRunQuery) -> Result<Vec<FlowRunRow>, String> {
+        assert_eq!(query.root, self.root);
+        let mut rows = self
+            .flow_run_rows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(file) = &query.file {
+            rows.retain(|row| &row.file == file);
+        }
+        if let Some(limit) = query.limit {
+            rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        }
+        Ok(rows)
     }
 
     fn scratch(&self) -> Option<Arc<Scratch>> {
@@ -114,6 +131,7 @@ fn serving_in(allow_edit: bool, (dir, root): (tempfile::TempDir, String)) -> Ser
         changed: Mutex::new(Vec::new()),
         activity: Mutex::new(Vec::new()),
         attributed: Mutex::new(Vec::new()),
+        flow_run_rows: Mutex::new(Vec::new()),
     });
     let mcp = Mcp::new(Box::new(Arc::clone(&fixture)), TOKEN.to_owned());
     let _ = fixture.shared.set(Arc::downgrade(&mcp.shared));
@@ -296,6 +314,11 @@ fn given_edits_not_allowed_when_tools_are_listed_then_only_reading_and_running_a
     assert!(tools.contains(&"list_requests".to_owned()));
     assert!(tools.contains(&"run".to_owned()));
     assert!(!tools.contains(&"write_request".to_owned()));
+    assert!(!tools.contains(&"create_flow".to_owned()));
+    assert!(!tools.contains(&"edit_flow".to_owned()));
+    for tool in ["list_flow_kinds", "read_flow", "lint_flow", "list_flow_runs"] {
+        assert!(tools.contains(&tool.to_owned()), "{tool} in {tools:?}");
+    }
 }
 
 #[test]
@@ -310,6 +333,8 @@ fn given_edits_allowed_later_when_tools_are_listed_then_they_appear_without_a_re
 
     assert_eq!(serving.mcp.state(), McpState::Listening { url });
     assert!(serving.tools().contains(&"write_request".to_owned()));
+    assert!(serving.tools().contains(&"create_flow".to_owned()));
+    assert!(serving.tools().contains(&"edit_flow".to_owned()));
 }
 
 #[test]
@@ -499,6 +524,160 @@ fn given_a_workspace_with_flows_when_listed_then_each_has_its_id_inputs_and_scen
     assert_eq!(flow["name"], "Login then profile");
     assert_eq!(flow["scenarios"], json!(["admin", "guest"]));
     assert_eq!(flow["problems"], json!([]));
+}
+
+#[test]
+fn given_a_flow_when_read_and_linted_then_its_graph_and_kind_catalog_are_available() {
+    let serving = serving_in(false, http_fixture());
+
+    let (kinds, error) = serving.tool("list_flow_kinds", json!({}));
+    assert!(!error, "{kinds}");
+    assert!(
+        kinds["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|kind| kind["typeId"] == "task/http-request@2" && kind["fields"].is_array()),
+        "{kinds}"
+    );
+
+    let (read, error) = serving.tool("read_flow", json!({ "flow": "login-profile" }));
+    assert!(!error, "{read}");
+    assert_eq!(read["id"], "postman/flows/login-profile.flow");
+    assert_eq!(read["data"]["doc"]["name"], "Login then profile");
+    assert!(!read["data"]["view"]["nodes"].as_array().unwrap().is_empty());
+
+    let (lint, error) = serving.tool("lint_flow", json!({ "flow": "login-profile" }));
+    assert!(!error, "{lint}");
+    assert_eq!(lint["valid"], true);
+    assert_eq!(lint["problems"], json!([]));
+}
+
+#[test]
+fn given_a_flow_when_created_and_edited_by_an_agent_then_the_workspace_has_the_new_graph() {
+    let serving = serving_in(true, http_fixture());
+    serving.mcp.apply(McpSettings {
+        write_collection: true,
+        ..serving.mcp.settings()
+    });
+
+    let (created, error) = serving.tool("create_flow", json!({ "name": "Agent-authored" }));
+    assert!(!error, "{created}");
+    assert_eq!(created["id"], "postman/flows/Agent-authored.flow");
+    assert_eq!(created["name"], "Agent-authored");
+
+    let (edited, error) = serving.tool(
+        "edit_flow",
+        json!({
+            "flow": created["id"],
+            "ops": [{
+                "op": "add-node",
+                "typeId": "ev/endpoint@3",
+                "pos": { "x": 200.0, "y": 100.0 }
+            }]
+        }),
+    );
+    assert!(!error, "{edited}");
+    assert_eq!(edited["created"].as_array().unwrap().len(), 1);
+    assert_eq!(edited["document"]["data"]["view"]["nodes"].as_array().unwrap().len(), 1);
+
+    let (read, error) = serving.tool("read_flow", json!({ "flow": created["id"] }));
+    assert!(!error, "{read}");
+    assert_eq!(read["data"]["view"]["nodes"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn given_collection_writes_are_disabled_when_a_flow_is_created_or_edited_then_neither_file_changes() {
+    let serving = serving_in(true, http_fixture());
+    serving.mcp.apply(McpSettings {
+        enabled: true,
+        port: serving.mcp.settings().port,
+        allow_run: true,
+        allow_edit: true,
+        write_collection: false,
+        ..McpSettings::default()
+    });
+    let (read, error) = serving.tool("read_flow", json!({ "flow": "login-profile" }));
+    assert!(!error, "{read}");
+    let file = read["file"].as_str().unwrap();
+    let before = std::fs::read_to_string(file).unwrap();
+    let node = read["data"]["view"]["nodes"][0]["id"].as_str().unwrap();
+
+    let (edited, error) = serving.tool(
+        "edit_flow",
+        json!({
+            "flow": "login-profile",
+            "ops": [{
+                "op": "set-field",
+                "node": node,
+                "path": ["agentTestField"],
+                "value": true
+            }]
+        }),
+    );
+    assert!(error, "{edited}");
+    assert!(
+        edited
+            .as_str()
+            .unwrap()
+            .contains("does not allow agents to write the collection"),
+        "{edited}"
+    );
+    assert_eq!(std::fs::read_to_string(file).unwrap(), before);
+
+    let (created, error) = serving.tool("create_flow", json!({ "name": "Not-written" }));
+    assert!(error, "{created}");
+    assert!(
+        !std::path::Path::new(&serving.fixture.root)
+            .join("postman/flows/Not-written.flow")
+            .exists()
+    );
+}
+
+#[test]
+fn given_flow_runs_when_listed_then_a_flow_filter_and_limit_are_applied() {
+    let serving = serving_in(false, http_fixture());
+    serving.fixture.flow_run_rows.lock().unwrap().extend([
+        FlowRunRow {
+            id: 12,
+            run_id: "flow-run-12".to_owned(),
+            file: "postman/flows/login-profile.flow".to_owned(),
+            name: "Login then profile".to_owned(),
+            started: 12,
+            duration_ms: Some(5.0),
+            outcome: Some("completed".to_owned()),
+            exit_code: None,
+            stop: Some("Completed".to_owned()),
+            scenario: Some("admin".to_owned()),
+            environment: Some("LOCAL".to_owned()),
+            via: HistoryVia::Mcp,
+            agent: Some(CLIENT.to_owned()),
+            graph_hash: "hash-12".to_owned(),
+        },
+        FlowRunRow {
+            id: 11,
+            run_id: "flow-run-11".to_owned(),
+            file: "postman/flows/another.flow".to_owned(),
+            name: "Another".to_owned(),
+            started: 11,
+            duration_ms: None,
+            outcome: None,
+            exit_code: None,
+            stop: None,
+            scenario: None,
+            environment: None,
+            via: HistoryVia::App,
+            agent: None,
+            graph_hash: "hash-11".to_owned(),
+        },
+    ]);
+
+    let (listed, error) = serving.tool("list_flow_runs", json!({ "flow": "login-profile", "limit": 1 }));
+
+    assert!(!error, "{listed}");
+    assert_eq!(listed["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["runs"][0]["runId"], "flow-run-12");
+    assert_eq!(listed["runs"][0]["via"], "mcp");
 }
 
 #[test]
