@@ -149,6 +149,7 @@ code, each naming the ADRs it came from.
 | [133](133-sql-requests-show-the-database-they-reach.md)                    | SQL requests show the database they reach, and Format refuses rather than change a query   |
 | [134](134-connections-are-edited-in-the-app.md)                            | Connections are edited in the app, one value at a time                                     |
 | [135](135-the-appimage-tells-appimage-managers-where-updates-are.md)       | The AppImage tells AppImage managers where its updates are                                 |
+| [136](136-mcp-flow-authoring-uses-the-existing-write-switch.md)            | MCP flow authoring uses the existing write switch                                          |
 
 001-015 were taken before implementation began. 016-019 were taken during it, and 017 in particular
 exists because measuring the budget in 016 disproved the first way it was phrased. 020-022 came with
@@ -814,5 +815,11 @@ password is warned about and can move into a personal environment.
 135 embeds AppImage update information, `gh-releases-zsync` on the latest release, and publishes the
 `.zsync` it names, made again for the renamed AppImage, so AppImage managers update preman too. A
 manager trusts the release page and not 075's signature.
+
+136 adds MCP tools to inspect and author flows. Reads stay read-only; `create_flow` and `edit_flow`
+use the existing edit and collection-write permissions and share the app's flow-file paths. Because
+flows have no draft representation, those tools refuse direct writes when the collection-write
+switch is off; `run_flow` remains under its separate permission, and deleting the flow file remains
+the user's action.
 
 `TEMPLATE.md` is the shape of a new one.

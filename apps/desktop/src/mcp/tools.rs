@@ -3,15 +3,15 @@
 //! when the MCP tab allows them, and a tool not allowed is not listed at all.
 //!
 //! A tool that fails answers with the engine's message and details as the tool's result, marked
-//! an error, so the agent reads why. Nothing here deletes: an agent edits and adds, and the user
-//! removes.
+//! an error, so the agent reads why. No tool deletes a workspace document: flow edits can remove a
+//! node, but only the user removes the flow file.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::request::Parts;
 use preman_api::flow_file::{FlowMatch, match_flow};
-use protocol::flow::FlowRunRequest;
+use protocol::flow::{FlowEditOp, FlowRunRequest, Position};
 use protocol::history::{
     FlowRunQuery, HistoryAgent, HistoryOutcome, HistoryQuery, HistorySource, LAST_RUN, MASK, is_secret,
 };
@@ -19,7 +19,7 @@ use protocol::mcp::McpSettings;
 use protocol::mcp::{McpActivity, McpOutcome};
 use protocol::scratch::ScratchItem;
 use protocol::{
-    Catalog, CatalogNode, CatalogNodeKind, EngineCall, EngineError, EngineRequest, EngineResponse, MutateOp,
+    Catalog, CatalogNode, CatalogNodeKind, EngineCall, EngineError, EngineRequest, EngineResponse, Intent, MutateOp,
     RequestDraft, RunArgs, VariableScope, VariableWrite,
 };
 use rmcp::handler::server::common::Extension;
@@ -37,13 +37,15 @@ use crate::engine_host::HostCall;
 use crate::hosts::{self, Reply};
 
 const RUN_TOOLS: [&str; 5] = ["run", "wait_run", "cancel_run", "send_tab", "run_flow"];
-const EDIT_TOOLS: [&str; 6] = [
+const EDIT_TOOLS: [&str; 8] = [
     "write_request",
     "import_request",
     "set_variable",
     "create_request",
     "edit_tab",
     "select_environment",
+    "create_flow",
+    "edit_flow",
 ];
 /// How long `run` waits for the run before answering with what it has so far.
 const DEFAULT_WAIT_SECONDS: u64 = 60;
@@ -62,6 +64,8 @@ const DEFAULT_HISTORY_LIMIT: u64 = 20;
 /// `schema.source` of a request that asks its server for the schema.
 const REFLECTION: &str = "reflection";
 const MAX_HISTORY_LIMIT: u64 = 200;
+const DEFAULT_FLOW_RUN_LIMIT: u64 = 20;
+const MAX_FLOW_RUN_LIMIT: u64 = 200;
 
 /// Who called a tool and on what, for the activity record.
 pub(super) struct Called {
@@ -341,6 +345,148 @@ pub struct ReadFlowRun {
     /// With `last`: the newest run of this flow rather than of the workspace.
     #[serde(default)]
     flow: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct OneFlow {
+    /// The workspace's name or root. Defaults to the one open in the window.
+    #[serde(default)]
+    workspace: Option<String>,
+    /// The flow's id from `list_flows`, file name, or unique name.
+    flow: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct ListFlowRuns {
+    /// The workspace's name or root. Defaults to the one open in the window.
+    #[serde(default)]
+    workspace: Option<String>,
+    /// Only this flow's runs: its id from `list_flows`, file name, or unique name.
+    #[serde(default)]
+    flow: Option<String>,
+    /// At most this many newest runs; 20 when absent, at most 200.
+    #[serde(default)]
+    limit: Option<u64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct CreateFlow {
+    /// The workspace's name or root. Defaults to the one open in the window.
+    #[serde(default)]
+    workspace: Option<String>,
+    /// The new flow's name.
+    name: String,
+    /// A folder under `postman/flows`, by id, path or unique name. Omit for the root folder.
+    #[serde(default)]
+    into: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct EditFlow {
+    /// The workspace's name or root. Defaults to the one open in the window.
+    #[serde(default)]
+    workspace: Option<String>,
+    /// The flow's id from `list_flows`, file name, or unique name.
+    flow: String,
+    /// Edits applied in order. A failed operation leaves the file unchanged.
+    ops: Vec<FlowEditInput>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct FlowPosition {
+    x: f64,
+    y: f64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(tag = "op", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+enum FlowEditInput {
+    /// Adds a node of a kind from `list_flow_kinds`; an id is generated when omitted.
+    AddNode {
+        #[serde(default)]
+        id: Option<String>,
+        type_id: String,
+        pos: FlowPosition,
+        #[serde(default)]
+        config: Option<Value>,
+    },
+    /// Adds a wire between two node ports; an id is generated when omitted.
+    Connect {
+        #[serde(default)]
+        id: Option<String>,
+        source: String,
+        source_port: String,
+        target: String,
+        target_port: String,
+    },
+    /// Removes one wire by its id.
+    Disconnect { connection: String },
+    /// Removes a block and every wire touching it; this does not delete the flow file.
+    DeleteNode { node: String },
+    /// Moves one block on the canvas.
+    MoveNode { node: String, pos: FlowPosition },
+    /// Sets a configuration field; array indexes in `path` are written as numbers in the file.
+    SetField {
+        node: String,
+        path: Vec<String>,
+        value: Value,
+    },
+    /// Sets a flow configuration and its value in the lockbox; a null definition removes it.
+    SetConfiguration {
+        id: String,
+        definition: Value,
+        value: Value,
+    },
+}
+
+impl From<FlowPosition> for Position {
+    fn from(pos: FlowPosition) -> Self {
+        Self { x: pos.x, y: pos.y }
+    }
+}
+
+impl From<FlowEditInput> for FlowEditOp {
+    fn from(op: FlowEditInput) -> Self {
+        match op {
+            FlowEditInput::AddNode {
+                id,
+                type_id,
+                pos,
+                config,
+            } => Self::AddNode {
+                id,
+                type_id,
+                pos: pos.into(),
+                config,
+            },
+            FlowEditInput::Connect {
+                id,
+                source,
+                source_port,
+                target,
+                target_port,
+            } => Self::Connect {
+                id,
+                source,
+                source_port,
+                target,
+                target_port,
+            },
+            FlowEditInput::Disconnect { connection } => Self::Disconnect { connection },
+            FlowEditInput::DeleteNode { node } => Self::DeleteNode { node },
+            FlowEditInput::MoveNode { node, pos } => Self::MoveNode { node, pos: pos.into() },
+            FlowEditInput::SetField { node, path, value } => Self::SetField { node, path, value },
+            FlowEditInput::SetConfiguration { id, definition, value } => {
+                Self::SetConfiguration { id, definition, value }
+            }
+        }
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -922,6 +1068,237 @@ impl Server {
     }
 
     #[tool(
+        name = "list_flow_kinds",
+        description = "The flow block kinds preman understands, with each kind's ports, fields, defaults and behavior.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_flow_kinds(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<ListFlows>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let called = Called::new(&self.shared, &parts, args.workspace.clone(), None);
+        self.serve("list_flow_kinds", called, move |shared| {
+            let root = workspace(shared, args.workspace.as_deref())?;
+            let kinds = engine(shared, &root, EngineCall::FlowKinds)?;
+            Ok(json!({ "workspace": root, "kinds": kinds }))
+        })
+        .await
+    }
+
+    #[tool(
+        name = "read_flow",
+        description = "A flow's file and parsed graph: its exact JSON text, nodes, connections, ports, scenarios and any parse or wiring problems.",
+        annotations(read_only_hint = true)
+    )]
+    async fn read_flow(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<OneFlow>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let called = Called::new(&self.shared, &parts, args.workspace.clone(), Some(args.flow.clone()));
+        self.serve("read_flow", called, move |shared| {
+            let root = workspace(shared, args.workspace.as_deref())?;
+            let flow = resolve_flow(&catalog(shared, &root)?, &args.flow)?;
+            let document = engine(
+                shared,
+                &root,
+                EngineCall::ReadNode {
+                    node_id: flow.id.clone(),
+                },
+            )?;
+            Ok(json!({
+                "id": flow.id,
+                "name": flow.name,
+                "file": document["file"],
+                "kind": document["kind"],
+                "text": document["text"],
+                "data": document["data"],
+            }))
+        })
+        .await
+    }
+
+    #[tool(
+        name = "lint_flow",
+        description = "Checks one flow's graph without running requests; answers whether it is valid, its problems and warnings, and the affected nodes.",
+        annotations(read_only_hint = true)
+    )]
+    async fn lint_flow(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<OneFlow>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let called = Called::new(&self.shared, &parts, args.workspace.clone(), Some(args.flow.clone()));
+        self.serve("lint_flow", called, move |shared| {
+            let root = workspace(shared, args.workspace.as_deref())?;
+            let flow = resolve_flow(&catalog(shared, &root)?, &args.flow)?;
+            let document = engine(
+                shared,
+                &root,
+                EngineCall::ReadNode {
+                    node_id: flow.id.clone(),
+                },
+            )?;
+            let data = &document["data"];
+            let view = &data["view"];
+            let error = data["error"].as_str();
+            let mut problems = view["problems"].as_array().cloned().unwrap_or_default();
+            if problems.is_empty()
+                && let Some(error) = error
+            {
+                problems.push(json!(error));
+            }
+            let nodes = view["nodes"]
+                .as_array()
+                .map(|nodes| {
+                    nodes
+                        .iter()
+                        .map(|node| {
+                            json!({
+                                "id": node["id"],
+                                "title": node["title"],
+                                "problems": node["problems"],
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let mut answer = json!({
+                "id": flow.id,
+                "name": flow.name,
+                "file": document["file"],
+                "valid": error.is_none() && problems.is_empty(),
+                "problems": problems,
+                "warnings": view["warnings"].as_array().cloned().unwrap_or_default(),
+                "nodes": nodes,
+            });
+            if let Some(error) = error {
+                answer["error"] = json!(error);
+            }
+            Ok(answer)
+        })
+        .await
+    }
+
+    #[tool(
+        name = "list_flow_runs",
+        description = "The workspace's kept flow runs, newest first; optionally filter to one flow. `read_flow_run` reads a run's full summary.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_flow_runs(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<ListFlowRuns>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let called = Called::new(&self.shared, &parts, args.workspace.clone(), args.flow.clone());
+        self.serve("list_flow_runs", called, move |shared| {
+            let root = workspace(shared, args.workspace.as_deref())?;
+            let file = args
+                .flow
+                .as_deref()
+                .map(|flow| resolve_flow(&catalog(shared, &root)?, flow).map(|flow| flow.id))
+                .transpose()?;
+            let limit = args.limit.unwrap_or(DEFAULT_FLOW_RUN_LIMIT).min(MAX_FLOW_RUN_LIMIT);
+            let rows = shared
+                .backend
+                .flow_runs(&FlowRunQuery {
+                    root: root.clone(),
+                    file,
+                    limit: Some(u32::try_from(limit).unwrap_or(u32::MAX)),
+                })
+                .map_err(Refusal::new)?;
+            Ok(json!({ "workspace": root, "runs": rows }))
+        })
+        .await
+    }
+
+    #[tool(
+        name = "create_flow",
+        description = "Creates an empty Postman .flow file, at the root of postman/flows or in `into`. Requires Edit access and Write the collection when asked; the file is written immediately.",
+        annotations(read_only_hint = false, destructive_hint = false)
+    )]
+    async fn create_flow(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<CreateFlow>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let called = Called::new(&self.shared, &parts, args.workspace.clone(), Some(args.name.clone()));
+        self.serve("create_flow", called, move |shared| {
+            may_write_flow(shared)?;
+            let root = workspace(shared, args.workspace.as_deref())?;
+            let parent_id =
+                args.into
+                    .as_deref()
+                    .map(|into| {
+                        let parent = resolve(&catalog(shared, &root)?, into)?;
+                        if parent.kind != CatalogNodeKind::FlowFolder {
+                            return Err(Refusal::new(format!("\"{}\" is not a folder of flows", parent.id))
+                                .with_details(vec![
+                                    "omit `into` to create the flow directly under postman/flows".to_owned(),
+                                ]));
+                        }
+                        Ok(parent.id)
+                    })
+                    .transpose()?;
+            let created = engine(
+                shared,
+                &root,
+                EngineCall::Mutate {
+                    op: MutateOp::CreateFlow {
+                        name: args.name.clone(),
+                        parent_id,
+                    },
+                },
+            )?;
+            let id = created["nodeId"]
+                .as_str()
+                .ok_or_else(|| Refusal::new("the engine created no flow"))?
+                .to_owned();
+            let document = engine(shared, &root, EngineCall::ReadNode { node_id: id.clone() })?;
+            let name = document["data"]["doc"]["name"]
+                .as_str()
+                .unwrap_or(&args.name)
+                .to_owned();
+            Ok(json!({ "id": id, "name": name, "file": document["file"] }))
+        })
+        .await
+    }
+
+    #[tool(
+        name = "edit_flow",
+        description = "Applies ordered node, connection and configuration edits to a flow. Requires Edit access and Write the collection when asked; edits write the .flow file immediately, not a draft. `delete-node` removes a block, not the flow file.",
+        annotations(read_only_hint = false, destructive_hint = true)
+    )]
+    async fn edit_flow(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<EditFlow>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let called = Called::new(&self.shared, &parts, args.workspace.clone(), Some(args.flow.clone()));
+        self.serve("edit_flow", called, move |shared| {
+            may_write_flow(shared)?;
+            let root = workspace(shared, args.workspace.as_deref())?;
+            let flow = resolve_flow(&catalog(shared, &root)?, &args.flow)?;
+            let ops = args.ops.into_iter().map(FlowEditOp::from).collect();
+            let edited = intent(
+                shared,
+                &root,
+                Intent::FlowEdit {
+                    node_id: flow.id.clone(),
+                    ops,
+                },
+            )?;
+            Ok(json!({
+                "id": flow.id,
+                "created": edited["created"],
+                "document": edited["document"],
+            }))
+        })
+        .await
+    }
+
+    #[tool(
         name = "run_flow",
         description = "Runs a flow as the window's Run does; the run shows on its canvas. Answers how it stopped and why, every firing with its status and the requests it sent, what its sources saw and missed grouped by reason, and the start of each packet. A run still going is waited on again with `wait_run` and stopped with `cancel_run`.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = true)
@@ -1217,7 +1594,7 @@ impl Server {
 #[tool_handler(
     router = self.tool_router,
     name = "preman",
-    instructions = "preman runs the HTTP, gRPC, Kafka and SQL requests of Postman workspaces saved as files. Start with list_workspaces and list_requests; name a request by the id list_requests gives. run sends it as the window would and shows it there. A SQL request runs read-only here: a statement that changes data is refused."
+    instructions = "preman runs the HTTP, gRPC, Kafka and SQL requests of Postman workspaces saved as files. Start with list_workspaces and list_requests; name a request by the id list_requests gives. For flows, start with list_flows, list_flow_kinds, read_flow and lint_flow; create_flow and edit_flow write workspace files and are offered only when editing is allowed. run sends a request as the window would and shows it there. A SQL request runs read-only here: a statement that changes data is refused."
 )]
 impl ServerHandler for Server {}
 
@@ -1424,6 +1801,16 @@ pub(super) fn may_write_collection(shared: &Shared) -> Result<(), Refusal> {
     )
 }
 
+/// Flow edits have no scratch-draft representation, so they need explicit collection-write access.
+fn may_write_flow(shared: &Shared) -> Result<(), Refusal> {
+    if shared.settings().write_collection {
+        return Ok(());
+    }
+    Err(Refusal::new("Settings → MCP does not allow agents to write the collection").with_details(vec![
+        "create_flow and edit_flow write .flow files immediately; enable “Write the collection when asked” or edit the flow in the window".to_owned(),
+    ]))
+}
+
 /// An engine call, but a request's read answers with its draft when an agent left one: an agent
 /// reads back what it wrote, not the file the user has not saved over.
 pub(super) fn engine(shared: &Shared, root: &str, call: EngineCall) -> Answer {
@@ -1435,6 +1822,19 @@ pub(super) fn engine(shared: &Shared, root: &str, call: EngineCall) -> Answer {
     }
     let request = EngineRequest { id: REQUEST_ID, call };
     match shared.backend.call(root, HostCall::Engine { request }) {
+        Some(Reply::Json(json)) => match serde_json::from_str::<EngineResponse>(&json) {
+            Ok(EngineResponse::Ok { data, .. }) => Ok(data),
+            Ok(EngineResponse::Err { error, .. }) => Err(error.into()),
+            Err(error) => Err(Refusal::new(format!("the engine's answer could not be read: {error}"))),
+        },
+        Some(Reply::CatalogError(error)) => Err(error.into()),
+        Some(Reply::Catalog(_)) | None => Err(hosts::stopped().into()),
+    }
+}
+
+/// A window intent through the same engine host; flow graph edits use the canvas's write path.
+fn intent(shared: &Shared, root: &str, intent: Intent) -> Answer {
+    match shared.backend.call(root, HostCall::Intent { intent }) {
         Some(Reply::Json(json)) => match serde_json::from_str::<EngineResponse>(&json) {
             Ok(EngineResponse::Ok { data, .. }) => Ok(data),
             Ok(EngineResponse::Err { error, .. }) => Err(error.into()),

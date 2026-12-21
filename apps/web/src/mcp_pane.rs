@@ -28,7 +28,7 @@ const CLIENT_TABS: &str = "mcp-clients";
 const COPY_FEEDBACK_MS: u32 = 1500;
 const COPIED_LABEL: &str = "Copied";
 const SERVE_DETAIL: &str = "Listens on 127.0.0.1 only.";
-const ACCESS_HINT: &str = "Agents can always read. Running and editing each need a switch.";
+const ACCESS_HINT: &str = "Agents can always read. Running, editing and direct file writes have separate switches.";
 const ACCESS_WHILE_OFF: &str = "Takes effect when the server is on.";
 const TOKEN_HINT: &str = "Agents send it with every call.";
 const ACTIVITY_HINT: &str = "The last tool calls, from every workspace.";
@@ -235,15 +235,15 @@ pub fn McpSection() -> Element {
                 }
                 Switch {
                     id: "mcp-allow-edit",
-                    title: "Edit requests",
-                    detail: "Draft requests, edit tabs, import commands and set variables too.",
+                    title: "Edit requests and flows",
+                    detail: "Draft requests, edit tabs, import commands, set variables, and create or edit flows.",
                     checked: settings.allow_edit,
                     on_change: move |allowed: bool| save(&|next| next.allow_edit = allowed),
                 }
                 Switch {
                     id: "mcp-write-collection",
                     title: "Write the collection when asked",
-                    detail: "Otherwise an agent's requests stay drafts until you save them.",
+                    detail: "Requests stay drafts; flow creation and edits write files immediately and are refused when off.",
                     checked: settings.write_collection,
                     // Only an agent that may edit writes anything.
                     disabled: !settings.allow_edit,

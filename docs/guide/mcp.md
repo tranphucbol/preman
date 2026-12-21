@@ -2,7 +2,8 @@
 
 The desktop app can serve the [Model Context Protocol](https://modelcontextprotocol.io), so a coding
 agent on the same machine (Claude Code, Cursor, Codex, OpenCode and the like) can list, read, run and
-edit the requests of the workspaces the app knows. The agent's runs show in the window like your own.
+edit requests and flows in the workspaces the app knows. The agent's runs show in the window like
+your own.
 [Decision 092](../decisions/092-the-app-serves-agents-over-mcp.md) explains why it is built this way.
 
 ## Turning it on
@@ -13,11 +14,11 @@ listens on `127.0.0.1`, and it stops when the app quits.
 
 **Access** says what an agent may do:
 
-| Switch         | Tools                                                                                                                                                                                                                                                                                                                                                           | Default |
-| :------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------ |
-| Serving at all | `list_workspaces`, `list_requests`, `read_request`, `search`, `get_variables`, `describe_grpc`, `describe_topic`, `as_command`, `read_body`, `list_history`, `read_history`, `list_flows`, `read_flow_run`, `mock_status`, `list_mocks`, `list_mock_calls`, `read_mock_call`, `read_mock_state`, `open_request`, `reveal`, `list_tabs`, `read_tab`, `close_tab` | off     |
-| Run requests   | `run`, `wait_run`, `cancel_run`, `send_tab`, `run_flow`, `start_mock`, `stop_mock`, `clear_mock_state`                                                                                                                                                                                                                                                          | on      |
-| Edit requests  | `write_request`, `import_request`, `set_variable`, `create_request`, `edit_tab`, `select_environment`                                                                                                                                                                                                                                                           | off     |
+| Switch                  | Tools                                                                                                                                                                                                                                                                                                                                                                                                                          | Default |
+| :---------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------ |
+| Serving at all          | `list_workspaces`, `list_requests`, `read_request`, `search`, `get_variables`, `describe_grpc`, `describe_topic`, `as_command`, `read_body`, `list_history`, `read_history`, `list_flows`, `list_flow_kinds`, `read_flow`, `lint_flow`, `list_flow_runs`, `read_flow_run`, `mock_status`, `list_mocks`, `list_mock_calls`, `read_mock_call`, `read_mock_state`, `open_request`, `reveal`, `list_tabs`, `read_tab`, `close_tab` | off     |
+| Run requests            | `run`, `wait_run`, `cancel_run`, `send_tab`, `run_flow`, `start_mock`, `stop_mock`, `clear_mock_state`                                                                                                                                                                                                                                                                                                                         | on      |
+| Edit requests and flows | `write_request`, `import_request`, `set_variable`, `create_request`, `edit_tab`, `select_environment`, `create_flow`, `edit_flow`                                                                                                                                                                                                                                                                                              | off     |
 
 A tool that is switched off is not offered to the agent. A change applies to the agent's next call;
 it need not reconnect.
@@ -87,14 +88,26 @@ its next call.
 - `list_history` lists what was sent in a workspace, newest first, by the user and by agents, and
   filters by `request`, `text`, `source` (`all`, `you`, `agents`) and `outcome` (`any`, `ok`,
   `failed`); `read_history` reads one entry whole, with its body's first 32 KiB.
-- `list_flows` lists the workspace's flows (`postman/flows/*.flow`, and those in its folders) with their inputs, scenarios,
-  problems and last run. `run_flow` runs one, named by its id, its file name or a unique name, with
-  `inputs`, `scenario`, `environment` and `timeout_seconds`, and waits like `run`; it answers the
-  stop explanation and every firing. `cancel_run` stops it. `read_flow_run` reads a kept run back
-  by its run id, its number in [History](history.md) or `last`: the stop explanation, each firing
-  and its outcome, the misses of each listening node grouped by reason, and a preview of every
-  packet. A long run answers its first and last firings and packets, with `truncated` saying how
-  many there were.
+- `list_flows` lists the workspace's flows (`postman/flows/*.flow`, and those in its folders) with
+  their inputs, scenarios, problems and last run. `list_flow_kinds` describes the block kinds
+  preman understands, including their ports and fields. `read_flow` returns the exact JSON file and
+  the parsed graph. `lint_flow` checks one graph's wiring without running it and returns its
+  problems and warnings.
+- `create_flow` makes an empty `.flow` file at the root of `postman/flows` or in a folder named by
+  `into`. `edit_flow` applies ordered operations to add or move blocks, connect or disconnect ports,
+  and set fields or configurations. It returns ids generated for new blocks and connections plus
+  the updated document. Both tools require **Edit requests and flows** and **Write the collection
+  when asked**; they write the flow file immediately, not a draft. If direct writes are disabled,
+  the tool refuses the change. There is no `delete_flow`; `delete-node` in `edit_flow` removes a
+  block and its connections, not the flow file.
+- `list_flow_runs` lists kept run rows, newest first; `flow` filters to one flow, and `limit` is 20
+  by default and at most 200. `run_flow` runs one, named by its id, its file name or a unique name,
+  with `inputs`, `scenario`, `environment` and `timeout_seconds`, and waits like `run`; it answers
+  the stop explanation and every firing. `cancel_run` stops it. `read_flow_run` reads a kept run
+  back by its run id, its number in [History](history.md) or `last`: the stop explanation, each
+  firing and its outcome, the misses of each listening node grouped by reason, and a preview of
+  every packet. A long run answers its first and last firings and packets, with `truncated` saying
+  how many there were.
 - `start_mock` starts the workspace's [mock server](mock.md) the way the window's **Start** does,
   from the settings the window keeps, with an optional `port` and `environment`; a remembered port
   that is busy moves to a free one, a `port` the agent gives fails instead. It, `stop_mock` and
@@ -152,20 +165,24 @@ filter shows only those rows.
 
 ## An agent's drafts
 
-Nothing an agent writes changes your collection's files until you save it. `create_request`,
-`edit_tab` and `write_request` keep the agent's text as a **draft** in the app's own profile, never
-in the workspace, so it is never in `git status`. A request the agent created is a grey row in the
-folder it named; a request it edited keeps its row; both carry the robot mark. Open one and the draft
-shows as unsaved work.
+Request edits and new requests made through the draft tools do not change your collection's files
+until you save them. `create_request`, `edit_tab` and `write_request` keep the agent's text as a
+**draft** in the app's own profile, never in the workspace, so it is never in `git status`. A
+request the agent created is a grey row in the folder it named; a request it edited keeps its row;
+both carry the robot mark. Open one and the draft shows as unsaved work. Flows do not have a draft
+store: `create_flow` and `edit_flow` are refused unless direct collection writes are enabled, and
+then they write immediately.
 
 - **Save to collection** (the row's menu, or Cmd+S on its tab) writes the file and the draft is gone.
 - **Discard draft** throws it away, after asking; an edited request shows its file again.
 - **Send**, from you or from the agent's `send_tab` or `run`, sends the draft as it stands, in its
   folder with the folder's auth, variables and scripts, and writes nothing.
 
-Drafts stay until you save or discard them, through restarts. An agent can still write a file at
-once with `create_request`'s `mode: "collection"` or with `import_request`; Settings → MCP →
-**Write the collection when asked** turns that off, and everything stays a draft.
+Drafts stay until you save or discard them, through restarts. An agent can still write a request
+file at once with `create_request`'s `mode: "collection"` or with `import_request`; Settings → MCP
+→ **Write the collection when asked** turns those direct writes off, and request edits stay drafts.
+The same switch guards `create_flow` and `edit_flow`; because flows have no draft store, those
+tools refuse to write when it is off.
 
 ## Seeing what an agent did
 
