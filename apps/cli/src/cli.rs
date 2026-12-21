@@ -675,9 +675,9 @@ mod tests {
     fn given_the_template_when_help_is_built_then_every_interpolation_is_filled() {
         crate::color::set_enabled(false);
         let help = help();
-        assert!(
-            help.starts_with("preman — run Postman-format gRPC and HTTP requests from the CLI")
-        );
+        assert!(help.starts_with(
+            "preman — run Postman-format gRPC, HTTP, Kafka and SQL requests from the CLI"
+        ));
         assert!(!help.contains("${"));
         assert!(help.contains("(cli, json, junit)"));
         assert!(help.contains("per-call deadline (default: 600000)"));
