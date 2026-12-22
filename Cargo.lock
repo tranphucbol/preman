@@ -5173,6 +5173,7 @@ dependencies = [
  "preman-flow",
  "preman-grpc-fake",
  "preman-history",
+ "preman-kafka-fake",
  "preman-mock",
  "preman-mock-js",
  "preman-postman",
