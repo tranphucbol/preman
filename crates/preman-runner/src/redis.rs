@@ -108,19 +108,15 @@ pub(crate) fn run_redis_request(
         timeout_ms: count(setting(TIMEOUT_FIELD)).unwrap_or(DEFAULT_TIMEOUT_MS),
         mutations_enabled: allowed && !read_only_run,
     };
-    let refused = match permit(&command, settings.mutations_enabled) {
-        // A subscription cannot run whatever the settings say: the request is wrong, as one that
-        // does not parse is.
-        Err(error) if error.exit_code == Exit::Cli => return Err(error),
-        permitted => permitted.is_err(),
-    };
+    let refused = permit(&command, settings.mutations_enabled).is_err();
     let connections = load_connections(&options.workspace.root)?;
     let name = resolve(&connection_authored, store, CONNECTION_LABEL)?;
     let url = resolve(&connections.redis(&name)?.url, store, CONNECTION_LABEL)?;
     let shown_url = mask_password(&url);
     let shown_command = command.shown();
 
-    // 3. Send it.
+    // 3. Send it. A command that is refused is announced as well, so the window and the history
+    // show which one it was; `run` stops it before a connection opens.
     if let Some(events) = events {
         events.sent(
             format!("{REDIS_METHOD} {name}"),

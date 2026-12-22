@@ -357,6 +357,24 @@ fn given_existing_name_when_create_request_file_then_name_is_suffixed() {
 }
 
 #[test]
+fn given_a_redis_request_when_created_then_it_has_the_fields_the_editor_fills() {
+    let clone = clone_ws();
+
+    let created =
+        create_request_file(&payment(&clone.root, &[]), "Cart", RequestKind::Redis, None).unwrap();
+
+    let text = read(&created);
+    assert!(
+        text.starts_with("$kind: redis-request\nname: Cart\n"),
+        "{text}"
+    );
+    assert!(text.contains("connection: \"\"\ncommand: \"\"\n"), "{text}");
+    let catalog = build_catalog(&clone.root).unwrap();
+    let node = catalog.nodes.iter().find(|n| n.file == created).unwrap();
+    assert_eq!(node.protocol, Some(Protocol::Redis));
+}
+
+#[test]
 fn given_no_order_when_create_request_file_then_it_sorts_after_every_ordered_sibling() {
     let clone = clone_ws();
 

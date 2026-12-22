@@ -190,6 +190,7 @@ pub enum RequestKind {
     KafkaProducer,
     KafkaConsumer,
     SqlRequest,
+    RedisRequest,
 }
 
 /// What a tab holds: a catalog node or an environment.
