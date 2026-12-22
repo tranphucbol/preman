@@ -36,4 +36,5 @@ pub mod paths;
 pub mod request_file;
 pub mod resources;
 pub mod schemas;
+mod splice;
 pub mod text;

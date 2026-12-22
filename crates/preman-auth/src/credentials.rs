@@ -114,6 +114,7 @@ pub const KAFKA_AUTH_TYPES: [&str; 2] = [NO_AUTH, SASL_AUTH];
 const SASL_AUTH: &str = "sasl";
 /// Postman's default when a `sasl` block names no mechanism.
 const DEFAULT_SASL_MECHANISM: &str = "plain";
+const TOKEN_OPEN: &str = "{{";
 
 /// A Kafka `sasl` block with every credential resolved; the mechanism is as written, lower-cased.
 #[derive(Clone, PartialEq, Eq)]
@@ -143,6 +144,23 @@ pub fn render_sasl(
     store: &VariableStore,
     source: &mut dyn DynamicSource,
 ) -> Result<Option<SaslCredentials>, PremanError> {
+    read_sasl(auth, |credentials, declared, name| {
+        credential(Some(credentials), declared, name, store, source)
+    })
+}
+
+/// The same login as the file spells it, its `{{variables}}` unresolved: what moves into a saved
+/// connection.
+pub fn sasl_as_written(auth: Option<&Value>) -> Result<Option<SaslCredentials>, PremanError> {
+    read_sasl(auth, |credentials, _, name| {
+        Ok(text_of(lookup(Some(credentials), name)?))
+    })
+}
+
+fn read_sasl(
+    auth: Option<&Value>,
+    mut read: impl FnMut(&Value, &str, &str) -> Result<String, PremanError>,
+) -> Result<Option<SaslCredentials>, PremanError> {
     let Some(auth) = auth else {
         return Ok(None);
     };
@@ -163,10 +181,13 @@ pub fn render_sasl(
         .get("credentials")
         .filter(|credentials| !matches!(credentials, Value::Null))
         .ok_or_else(sasl_needs_username)?;
-    let mut credential = |name: &str| credential(Some(credentials), declared, name, store, source);
-    let mechanism = match js_trim(&credential("mechanism")?).to_lowercase() {
-        empty if empty.is_empty() => DEFAULT_SASL_MECHANISM.to_owned(),
-        mechanism => mechanism,
+    let mut credential = |name: &str| read(credentials, declared, name);
+    let written = credential("mechanism")?;
+    let mechanism = match js_trim(&written) {
+        "" => DEFAULT_SASL_MECHANISM.to_owned(),
+        // A variable's name keeps its case.
+        variable if variable.contains(TOKEN_OPEN) => variable.to_owned(),
+        mechanism => mechanism.to_lowercase(),
     };
     let username = credential("username")?;
     if js_trim(&username).is_empty() {
@@ -230,12 +251,19 @@ fn credential(
     store: &VariableStore,
     source: &mut dyn DynamicSource,
 ) -> Result<String, PremanError> {
-    let text = match lookup(credentials, name)? {
-        None | Some(Value::Null) => return Ok(String::new()),
-        Some(raw) => raw.js_string().unwrap_or_else(|| raw.json_stringify()),
-    };
+    let text = text_of(lookup(credentials, name)?);
+    if text.is_empty() {
+        return Ok(text);
+    }
     let label = format!("auth {declared}.{name}");
     interpolate_strict(&text, store, &label, &mut Vec::new(), source)
+}
+
+fn text_of(raw: Option<&Value>) -> String {
+    match raw {
+        None | Some(Value::Null) => String::new(),
+        Some(raw) => raw.js_string().unwrap_or_else(|| raw.json_stringify()),
+    }
 }
 
 fn type_error(message: &str) -> PremanError {

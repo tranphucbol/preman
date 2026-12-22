@@ -19,6 +19,7 @@ use super::discover::{ROOT_PATH, or_empty};
 use super::path;
 use super::paths::DOT_POSTMAN_DIR;
 use super::schemas::CONNECTIONS_FILE;
+use super::splice::splice;
 use super::text::{exists, read_utf8};
 
 pub const CONNECTIONS_FILE_NAME: &str = "connections.yaml";
@@ -208,10 +209,7 @@ pub fn save_connection(
     let written = match before {
         Some(before) => {
             let before = connection_entry::written(&before.spec, before.label.as_deref());
-            edit(
-                &file,
-                connection_entry::splice(&text, name, &before, &after),
-            )?
+            edit(&file, splice(&text, &[key(name)], &before, &after))?
         }
         None => appended(&text, name, after),
     };
