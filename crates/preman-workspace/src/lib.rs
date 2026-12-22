@@ -8,6 +8,7 @@
 //! - [`resources`], [`links`]: `.postman/resources.yaml`, declared specs and their include dirs,
 //!   and the shared proto root with its symlinks (ADR 038).
 //! - [`connections`]: the databases and Kafka clusters of `.postman/connections.yaml`.
+//! - [`kafka_cluster`]: the connection a Kafka request names, or the cluster it holds itself.
 //! - [`examples`]: a request's saved examples, the `http-example` files a mock answers with.
 //! - [`mocks`]: Postman's code mocks, a manifest and a script per scenario under `postman/mocks`.
 //! - [`files`]: a file a request names, kept inside the workspace, and inherited auth.
@@ -27,6 +28,7 @@ pub mod environments;
 pub mod examples;
 pub mod files;
 pub mod js;
+pub mod kafka_cluster;
 pub mod links;
 pub mod mocks;
 pub mod path;

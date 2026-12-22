@@ -9,6 +9,7 @@ pub mod consume;
 pub mod content;
 pub mod decode;
 pub mod partition;
+pub mod probe;
 pub mod produce;
 pub mod protobuf;
 pub mod registry;

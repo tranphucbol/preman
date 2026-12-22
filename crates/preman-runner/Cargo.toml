@@ -17,6 +17,7 @@ default = ["engine"]
 engine = [
     "dep:preman-api",
     "dep:preman-auth",
+    "dep:preman-connection",
     "dep:preman-data",
     "dep:preman-errors",
     "dep:preman-grpc",
@@ -38,6 +39,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip", "unbounded_depth"] }
 preman-api = { workspace = true, optional = true }
 preman-auth = { workspace = true, optional = true }
+preman-connection = { workspace = true, optional = true }
 preman-data = { workspace = true, optional = true }
 preman-errors = { workspace = true, optional = true }
 preman-grpc = { workspace = true, optional = true }

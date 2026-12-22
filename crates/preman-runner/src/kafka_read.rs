@@ -37,8 +37,9 @@ use crate::kafka::{
     BROKER_URL_SCHEME, CONNECT_TIMEOUT_MS, Connection, DEFAULT_TIMEOUT_MS, DISABLED_FIELD,
     DURATION_TIMING, FORMAT_FIELD, JSON_CONTENT_TYPE, KEY_FIELD, MAX_SAFE_MS, MESSAGE_TYPE_FIELD,
     PREMAN_FIELD, PROTO_FIELD, PROTO_LABEL, TIMESTAMP_FIELD, TYPE_FIELD, URL_EDIT_IGNORED,
-    URL_FIELD, VALUE_FIELD, resolve, resolve_brokers, string_list, until_cancelled,
+    VALUE_FIELD, resolve, until_cancelled,
 };
+use crate::kafka_cluster::Cluster;
 use crate::outcome::{KafkaPartitionRead, KafkaRead, KafkaRunOutcome, RunOutcome, RunReport};
 use crate::runner::{
     Machine, RequestRun, RunOptions, ancestor_scripts, field, persist, request_scripts,
@@ -147,11 +148,11 @@ pub(crate) fn run_kafka_read(
     );
 
     // 1. Scripts see the first topic and the first broker as authored, and may change the topic.
-    let brokers_authored = string_list(field(request, URL_FIELD));
+    let first_broker = Cluster::first_broker(options, entry, request, store)?;
     let url = Url::parse_template(
         &format!(
             "{BROKER_URL_SCHEME}{}",
-            brokers_authored.first().map_or("", String::as_str)
+            first_broker.as_deref().unwrap_or_default()
         ),
         Vec::new(),
     )?;
@@ -180,9 +181,10 @@ pub(crate) fn run_kafka_read(
     if has_script_of(&chain.scripts, &[KAFKA_MESSAGE_SCRIPT_TYPE]) {
         warnings.push(MESSAGE_SCRIPTS_NOT_RUN.to_owned());
     }
-    let brokers = resolve_brokers(entry, &brokers_authored, store)?;
+    let cluster = Cluster::of(options, entry, request, store)?;
+    let brokers = cluster.brokers(entry, request, store)?;
     let brokers_label = brokers.join(",");
-    let connection = Connection::resolve(options, entry, request, store, &mut warnings)?;
+    let connection = Connection::resolve(options, entry, request, store, &cluster, &mut warnings)?;
     let plan = read_plan(
         machine.started_ms,
         options,
@@ -194,22 +196,8 @@ pub(crate) fn run_kafka_read(
     let topic_names: Vec<String> = plan.request.topics.iter().map(|t| t.name.clone()).collect();
     let registry = connection.registry(options);
     let decoder = preman_kafka::decode::Decoder::new(
-        codec(
-            options,
-            entry,
-            store,
-            request,
-            KEY_FIELD,
-            registry.is_some(),
-        )?,
-        codec(
-            options,
-            entry,
-            store,
-            request,
-            VALUE_FIELD,
-            registry.is_some(),
-        )?,
+        codec(options, entry, store, request, KEY_FIELD, &connection)?,
+        codec(options, entry, store, request, VALUE_FIELD, &connection)?,
     );
 
     if let Some(events) = events {
@@ -415,6 +403,7 @@ pub(crate) fn run_kafka_read(
             tls_sources: options.tls_certs.sources.clone(),
             exit_code,
         },
+        connection: connection.name,
         brokers,
         topics: topic_names,
         consumer: true,
@@ -722,7 +711,7 @@ fn codec(
     store: &VariableStore,
     request: &Yaml,
     part: &str,
-    has_registry: bool,
+    connection: &Connection,
 ) -> Result<Format, PremanError> {
     let Some(codec) = field(request, PREMAN_FIELD).and_then(|preman| preman.get(part)) else {
         return Ok(Format::Auto);
@@ -737,11 +726,8 @@ fn codec(
         HEX_FORMAT => Format::Hex,
         BASE64_FORMAT => Format::Base64,
         AVRO_FORMAT => {
-            if !has_registry {
-                return Err(PremanError::new("an avro codec needs a schema registry")
-                    .with_details([
-                        "set schema: {source: url, url: <registry>} on the request".to_owned()
-                    ]));
+            if !connection.has_registry() {
+                return Err(connection.no_registry());
             }
             Format::Avro
         }

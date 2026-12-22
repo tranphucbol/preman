@@ -163,6 +163,8 @@ impl KafkaRead {
 #[derive(Debug, Clone)]
 pub struct KafkaRunOutcome {
     pub report: RunReport,
+    /// The saved connection it ran on (record 137); `None` when the request holds its own brokers.
+    pub connection: Option<String>,
     pub brokers: Vec<String>,
     /// The topics written to or read, each once, in the file's order.
     pub topics: Vec<String>,

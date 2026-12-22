@@ -7,6 +7,7 @@ use preman_errors::{Exit, PremanError};
 use preman_tls::certs::TlsCertOptions;
 use rskafka::BackoffConfig;
 use rskafka::client::{Client, ClientBuilder, Credentials, SaslConfig};
+use rustls::KeyLog;
 use tokio::sync::Notify;
 use tracing::field::{Field, Visit};
 use tracing::instrument::WithSubscriber;
@@ -29,6 +30,11 @@ const BACKOFF_BASE: f64 = 2.0;
 const SASL_REFUSED: &str = "SaslAuthenticationFailed";
 /// rskafka 0.6 logs each failed attempt at a broker with this message and the cause in `e`.
 const CONNECT_FAILED: &str = "Failed to connect to broker";
+/// rskafka 0.6 logs each attempt at a broker with this message and its address in `url`.
+const CONNECT_TRIED: &str = "Establishing new connection";
+const BROKER_URL_FIELD: &str = "url";
+/// rskafka 0.6 logs this once for each broker the cluster's metadata names.
+const BROKER_LISTED: &str = "New broker";
 const CAUSE_FIELD: &str = "e";
 const MESSAGE_FIELD: &str = "message";
 const TLS_MARKERS: [&str; 3] = [
@@ -90,6 +96,45 @@ pub struct ConnectOptions<'a> {
 /// A client that has read the cluster's metadata.
 pub async fn connect(options: ConnectOptions<'_>) -> Result<Client, PremanError> {
     let shown = options.brokers.join(", ");
+    let timeout = options.timeout;
+    let heard = Arc::default();
+    attempt(options, None, &heard)
+        .await
+        .map_err(|failure| failure.said(&shown, timeout, &heard))
+}
+
+/// Why a connect ended without a client.
+pub(crate) enum ConnectFailure {
+    /// The TLS settings do not make a client.
+    Settings(PremanError),
+    Refused,
+    Failed(String),
+    TimedOut,
+}
+
+impl ConnectFailure {
+    pub(crate) fn said(
+        self,
+        brokers: &str,
+        timeout: Duration,
+        heard: &ConnectHeard,
+    ) -> PremanError {
+        match self {
+            Self::Settings(error) => error,
+            Self::Refused => login_refused(brokers, heard),
+            Self::Failed(cause) => connect_error(brokers, &cause),
+            Self::TimedOut => gave_up(brokers, timeout, heard.said().failure),
+        }
+    }
+}
+
+/// One connect, with what rskafka said on the way kept in `heard`; `key_log` hears each TLS
+/// handshake.
+pub(crate) async fn attempt(
+    options: ConnectOptions<'_>,
+    key_log: Option<Arc<dyn KeyLog>>,
+    heard: &Arc<ConnectHeard>,
+) -> Result<Client, ConnectFailure> {
     let mut builder = ClientBuilder::new(options.brokers)
         .client_id(CLIENT_ID)
         .backoff_config(BackoffConfig {
@@ -99,11 +144,14 @@ pub async fn connect(options: ConnectOptions<'_>) -> Result<Client, PremanError>
             deadline: Some(options.timeout),
         });
     if let Some(certs) = options.tls {
-        let config = preman_tls::config::client_config(certs, &[]).map_err(|error| {
-            PremanError::new(format!(
+        let mut config = preman_tls::config::client_config(certs, &[]).map_err(|error| {
+            ConnectFailure::Settings(PremanError::new(format!(
                 "the TLS settings for Kafka cannot be used: {error}"
-            ))
+            )))
         })?;
+        if let Some(key_log) = key_log {
+            config.key_log = key_log;
+        }
         builder = builder.tls_config(Arc::new(config));
     }
     if let Some(sasl) = options.sasl {
@@ -114,19 +162,18 @@ pub async fn connect(options: ConnectOptions<'_>) -> Result<Client, PremanError>
             SaslMechanism::ScramSha512 => SaslConfig::ScramSha512(credentials),
         });
     }
-    let listener = ConnectListener::default();
-    let heard = Arc::clone(&listener.0);
-    let build = builder.build().with_subscriber(Dispatch::new(listener));
+    let build = builder
+        .build()
+        .with_subscriber(Dispatch::new(ConnectListener(Arc::clone(heard))));
     let attempt = async {
         tokio::select! {
-            built = build => built.map_err(|error| connect_error(&shown, &error.to_string())),
-            () = heard.refused.notified() => Err(login_refused(&shown, &heard)),
+            built = build => built.map_err(|error| ConnectFailure::Failed(error.to_string())),
+            () = heard.refused.notified() => Err(ConnectFailure::Refused),
         }
     };
-    match tokio::time::timeout(options.timeout, attempt).await {
-        Ok(result) => result,
-        Err(_) => Err(gave_up(&shown, options.timeout, heard.failure())),
-    }
+    tokio::time::timeout(options.timeout, attempt)
+        .await
+        .unwrap_or(Err(ConnectFailure::TimedOut))
 }
 
 /// rskafka's deadline counts only its backoff sleeps, so on a slow machine the timeout can end a
@@ -153,30 +200,30 @@ fn login_refused(brokers: &str, heard: &ConnectHeard) -> PremanError {
 /// refused login too, and drops the broker's reason after logging it; a wrong password is not
 /// going to become right, so the connect stops at the first refusal and keeps that reason.
 #[derive(Default)]
-struct ConnectHeard {
+pub(crate) struct ConnectHeard {
     said: Mutex<ConnectSaid>,
     refused: Notify,
 }
 
 impl ConnectHeard {
-    fn said(&self) -> ConnectSaid {
+    pub(crate) fn said(&self) -> ConnectSaid {
         self.said
             .lock()
             .map(|said| said.clone())
             .unwrap_or_default()
     }
-
-    fn failure(&self) -> Option<String> {
-        self.said().failure
-    }
 }
 
 #[derive(Default, Clone)]
-struct ConnectSaid {
+pub(crate) struct ConnectSaid {
     reason: Option<String>,
     refusal: Option<String>,
     /// The cause of the last failed attempt at a broker.
     failure: Option<String>,
+    /// The broker last tried: the one that answered, once the connect succeeded.
+    pub(crate) tried: Option<String>,
+    /// How many brokers the cluster's metadata named.
+    pub(crate) brokers: usize,
 }
 
 /// A subscriber scoped to one connect's future, listening to rskafka's events only.
@@ -218,6 +265,11 @@ impl Subscriber for ConnectListener {
             && let Some(cause) = fields.field(CAUSE_FIELD)
         {
             said.failure = Some(cause.to_owned());
+        }
+        match fields.field(MESSAGE_FIELD) {
+            Some(CONNECT_TRIED) => said.tried = fields.field(BROKER_URL_FIELD).map(str::to_owned),
+            Some(BROKER_LISTED) => said.brokers += 1,
+            _ => {}
         }
         for (_, text) in fields.0 {
             if let Some(reason) = text.strip_prefix(SASL_REASON_PREFIX) {
@@ -324,7 +376,7 @@ mod tests {
             tracing::warn!(target: "rskafka::connection", e = %REFUSED, "Failed to connect to broker");
         });
 
-        assert_eq!(heard.failure().as_deref(), Some(REFUSED));
+        assert_eq!(heard.said().failure.as_deref(), Some(REFUSED));
     }
 
     #[test]
@@ -351,7 +403,7 @@ mod tests {
 
         assert!(built.is_err());
         assert!(
-            heard.failure().is_some(),
+            heard.said().failure.is_some(),
             "rskafka logged no failed attempt"
         );
     }
@@ -365,6 +417,6 @@ mod tests {
             tracing::info!(target: "rskafka::connection", e = %REFUSED, "request encountered non-fatal error - backing off");
         });
 
-        assert_eq!(heard.failure(), None);
+        assert_eq!(heard.said().failure, None);
     }
 }

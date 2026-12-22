@@ -73,7 +73,10 @@ fn common(outcome: &RunOutcome) -> Map<String, Value> {
             "tls": http.target.tls,
             "source": http.target.source,
         }),
-        RunOutcome::Kafka(kafka) => json!({ "brokers": kafka.brokers }),
+        RunOutcome::Kafka(kafka) => match &kafka.connection {
+            Some(name) => json!({ "connection": name, "brokers": kafka.brokers }),
+            None => json!({ "brokers": kafka.brokers }),
+        },
         RunOutcome::Sql(sql) => json!({ "connection": sql.connection, "url": sql.url }),
     };
     let console: Vec<Value> = report

@@ -1,5 +1,5 @@
 //! A Confluent-compatible schema registry, read only: the schema a subject's latest version or an
-//! id names. preman never registers a schema (record 124).
+//! id names, and how many subjects there are. preman never registers a schema (record 124).
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -64,6 +64,22 @@ impl Registry<'_> {
         })
     }
 
+    /// How many subjects the registry lists to this login.
+    pub async fn subjects(&self) -> Result<usize, PremanError> {
+        let endpoint = self.endpoint(&[SUBJECTS])?;
+        let body = self.get_as(endpoint, &self.shown()?).await?;
+        body.as_array().map(Vec::len).ok_or_else(|| {
+            PremanError::new("the schema registry's answer is not a list of subjects")
+                .with_exit_code(Exit::Transport)
+        })
+    }
+
+    /// The URL without a login in it, for a message.
+    pub fn shown(&self) -> Result<String, PremanError> {
+        self.endpoint(&[])
+            .map(|(url, _)| url.as_str().trim_end_matches('/').to_owned())
+    }
+
     /// The URL to ask, without its userinfo, and the Basic login the userinfo stood for. A hosted
     /// registry is often written `https://key:secret@host`; the secret must reach the registry
     /// and never an error message, a report or history.
@@ -90,8 +106,17 @@ impl Registry<'_> {
         Ok((url, login))
     }
 
-    async fn get(&self, (url, login): (Url, Option<KeyValue>)) -> Result<Value, PremanError> {
-        let shown = url.to_string();
+    async fn get(&self, endpoint: (Url, Option<KeyValue>)) -> Result<Value, PremanError> {
+        let shown = endpoint.0.to_string();
+        self.get_as(endpoint, &shown).await
+    }
+
+    /// `shown` is the URL an error names.
+    async fn get_as(
+        &self,
+        (url, login): (Url, Option<KeyValue>),
+        shown: &str,
+    ) -> Result<Value, PremanError> {
         let result = invoke_http(HttpInvokeOptions {
             url,
             method: GET.to_owned(),
