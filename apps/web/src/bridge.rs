@@ -23,12 +23,13 @@ use protocol::session::{CreateWorkspaceResult, DiagnosticsInfo, SessionSnapshot,
 use protocol::update::UpdateView;
 use protocol::{
     BodyMatch, BodyWindow, Catalog, CloudWorkspaceList, DialogAnswer, DialogAsk, EngineCall, EngineError,
-    EngineRequest, EngineResponse, GitStatus, Intent, MigrateResult,
+    EngineRequest, GitStatus, Intent, MigrateResult,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
+use crate::model::decode;
 use crate::model::protos::OpenAt;
 
 /// What the shell writes onto `window` before any script of the page runs, so the first frame is
@@ -93,7 +94,7 @@ pub fn boot() -> Boot {
     js_sys::Reflect::get(&window, &JsValue::from_str(BOOT_GLOBAL))
         .ok()
         .filter(|value| !value.is_undefined())
-        .and_then(|value| serde_wasm_bindgen::from_value(value).ok())
+        .and_then(|value| read_js(&value).ok())
         .unwrap_or_default()
 }
 
@@ -163,7 +164,7 @@ pub async fn page_ready() -> Result<(), String> {
 pub async fn catalog() -> Result<Option<Catalog>, String> {
     let value = tauri_invoke("catalog", JsValue::UNDEFINED).await.map_err(describe)?;
     let bytes = js_sys::Uint8Array::new(&value).to_vec();
-    serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+    parse_catalog(&String::from_utf8_lossy(&bytes))
 }
 
 /// A catalog the shell pushed as `CATALOG_EVENT`, whose payload is the catalog's JSON text.
@@ -174,7 +175,7 @@ pub fn parse_catalog(text: &str) -> Result<Option<Catalog>, String> {
 /// The workspace's git status, or `None` outside a repository.
 pub async fn git_status() -> Result<Option<GitStatus>, String> {
     let value = tauri_invoke("git_status", JsValue::UNDEFINED).await.map_err(describe)?;
-    serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
+    read_js(&value).map_err(|error| error.message)
 }
 
 #[derive(Serialize)]
@@ -215,9 +216,13 @@ pub fn intent(intent: Intent) {
 pub async fn intent_answer<T: DeserializeOwned>(intent: Intent) -> Result<Option<T>, EngineError> {
     let args = to_js(&SendIntent { intent: &intent }).map_err(unreachable)?;
     let done = intent_turn().await;
-    let response: Result<Option<EngineResponse>, EngineError> = invoke_json("intent", args).await;
+    let response = invoke_text("intent", args).await;
     let _ = done.send(());
-    response?.map(EngineResponse::into_result).transpose()
+    let text = response?;
+    if text == "null" {
+        return Ok(None);
+    }
+    decode::answer(&text).map(Some)
 }
 
 #[derive(Serialize)]
@@ -227,13 +232,17 @@ struct SendRequest<'a> {
 
 /// Asks the engine one question and reads its answer as `T`, the request kind's result type.
 pub async fn engine<T: DeserializeOwned>(call: EngineCall) -> Result<T, EngineError> {
+    decode::answer(&engine_text(call).await?)
+}
+
+/// `engine` before its answer is read: the part that need not be compiled for every `T`.
+async fn engine_text(call: EngineCall) -> Result<String, EngineError> {
     let request = EngineRequest {
         id: NEXT_REQUEST.fetch_add(1, Ordering::Relaxed),
         call,
     };
     let args = to_js(&SendRequest { request: &request }).map_err(unreachable)?;
-    let response: EngineResponse = invoke_json("engine", args).await?;
-    response.into_result()
+    invoke_text("engine", args).await
 }
 
 /// A failure of the bridge itself, read as the engine error the caller already shows.
@@ -246,15 +255,41 @@ fn unreachable(message: String) -> EngineError {
 }
 
 async fn invoke_json<T: DeserializeOwned>(command: &str, args: JsValue) -> Result<T, EngineError> {
+    decode::answer(&invoke_data(command, args).await?)
+}
+
+/// The command's answer as JSON text.
+async fn invoke_text(command: &str, args: JsValue) -> Result<String, EngineError> {
     let value = tauri_invoke(command, args)
         .await
         .map_err(|error| unreachable(describe(error)))?;
-    // Through JSON text rather than `serde_wasm_bindgen`: a JavaScript number reads back as a
-    // float, and `serde_json` will not turn `65536.0` into the `u64` an offset is.
-    let text = js_sys::JSON::stringify(&value)
-        .map(String::from)
+    json_text(&value)
+}
+
+/// The command's answer as the JSON text of an engine's answer that holds it.
+async fn invoke_data(command: &str, args: JsValue) -> Result<String, EngineError> {
+    let value = tauri_invoke(command, args)
+        .await
         .map_err(|error| unreachable(describe(error)))?;
-    serde_json::from_str(&text).map_err(|error| unreachable(error.to_string()))
+    data_text(&value)
+}
+
+/// Through JSON text rather than `serde_wasm_bindgen`: a JavaScript number reads back as a
+/// float, and `serde_json` will not turn `65536.0` into the `u64` an offset is.
+fn json_text(value: &JsValue) -> Result<String, EngineError> {
+    js_sys::JSON::stringify(value)
+        .map(String::from)
+        .map_err(|error| unreachable(describe(error)))
+}
+
+fn data_text(value: &JsValue) -> Result<String, EngineError> {
+    let value = if value.is_undefined() { &JsValue::NULL } else { value };
+    Ok(format!(r#"{{"data":{}}}"#, json_text(value)?))
+}
+
+/// A value the shell or the island handed over, read as `T`.
+pub fn read_js<T: DeserializeOwned>(value: &JsValue) -> Result<T, EngineError> {
+    decode::answer(&data_text(value)?)
 }
 
 #[derive(Serialize)]
@@ -674,15 +709,19 @@ pub async fn listen<T: DeserializeOwned + 'static>(
 ) -> Result<(), String> {
     let mut handler = handler;
     let closure = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
-        // JSON text for the same reason as `engine`: integers must read back as integers.
-        let payload = js_sys::Reflect::get(&event, &JsValue::from_str("payload"))
-            .and_then(|payload| js_sys::JSON::stringify(&payload))
-            .ok()
-            .and_then(|text| serde_json::from_str::<T>(&String::from(text)).ok());
-        if let Some(payload) = payload {
+        if let Some(payload) = payload_text(&event).and_then(|text| decode::answer(&text).ok()) {
             handler(payload);
         }
     });
+    listen_with(event, closure).await
+}
+
+fn payload_text(event: &JsValue) -> Option<String> {
+    let payload = js_sys::Reflect::get(event, &JsValue::from_str("payload")).ok()?;
+    data_text(&payload).ok()
+}
+
+async fn listen_with(event: &str, closure: Closure<dyn FnMut(JsValue)>) -> Result<(), String> {
     tauri_listen(event, &closure).await.map_err(describe)?;
     // The page never unlistens: the shell's events outlive every component.
     closure.forget();
