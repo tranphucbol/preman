@@ -6,6 +6,7 @@ use base64::engine::general_purpose::STANDARD;
 use preman_errors::{Exit, PremanError};
 use preman_http::headers::KeyValue;
 use preman_http::invoke::{HttpInvokeOptions, invoke_http};
+use preman_sql_url::masked;
 use preman_tls::certs::TlsCertOptions;
 use serde_json::Value;
 use url::Url;
@@ -77,7 +78,7 @@ impl Registry<'_> {
     /// The URL without a login in it, for a message.
     pub fn shown(&self) -> Result<String, PremanError> {
         self.endpoint(&[])
-            .map(|(url, _)| url.as_str().trim_end_matches('/').to_owned())
+            .map(|(url, _)| masked(url.as_str().trim_end_matches('/')))
     }
 
     /// The URL to ask, without its userinfo, and the Basic login the userinfo stood for. A hosted
@@ -94,7 +95,7 @@ impl Registry<'_> {
         // Only fails for a URL that cannot have userinfo, and then it has none.
         let _ = url.set_username("");
         let _ = url.set_password(None);
-        let shown = url.to_string();
+        let shown = masked(url.as_str());
         url.path_segments_mut()
             .map_err(|()| {
                 PremanError::new(format!(
@@ -107,7 +108,7 @@ impl Registry<'_> {
     }
 
     async fn get(&self, endpoint: (Url, Option<KeyValue>)) -> Result<Value, PremanError> {
-        let shown = endpoint.0.to_string();
+        let shown = masked(endpoint.0.as_str());
         self.get_as(endpoint, &shown).await
     }
 

@@ -1,11 +1,8 @@
 //! The password inside a url, for the kinds whose login is written there.
 
-use preman_sql_url::{MASKED_PASSWORD, escape, parse};
+use preman_sql_url::{escape, parse};
 
 use crate::is_literal;
-
-/// Ends the login of a url.
-const LOGIN_END: char = '@';
 
 /// The password written out in `url`, percent-encoded as it stands there; `None` when there is
 /// none, or a `{{variable}}` holds it.
@@ -23,23 +20,9 @@ pub fn set_password(url: &mut String, value: &str) {
     }
 }
 
-/// `url` as it may be shown: the password of its login and of its parameters masked. One that does
-/// not split shows nothing of what stands before its `@`, as the password may be there.
-pub fn masked(url: &str) -> String {
-    parse(url).map_or_else(
-        || {
-            url.rfind(LOGIN_END).map_or_else(
-                || url.to_owned(),
-                |at| format!("{MASKED_PASSWORD}{}", &url[at..]),
-            )
-        },
-        |parts| parts.masked(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use preman_sql_url::masked;
 
     #[test]
     fn given_a_password_anywhere_in_a_url_when_masked_then_it_does_not_show() {

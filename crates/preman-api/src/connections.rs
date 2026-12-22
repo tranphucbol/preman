@@ -7,7 +7,9 @@
 
 use preman_connection::{ConnectionSpec, KafkaConnection};
 use preman_errors::PremanError;
-use preman_sql_url::{UrlParts, parse, password_variable, token_names};
+use preman_sql_url::{
+    Database, UrlParts, masked, parse, password_variable, shown_parts, token_names,
+};
 use preman_vars::interpolate::interpolate;
 use preman_vars::store::{Scope, VariableStore};
 use preman_workspace::collections::list_requests;
@@ -167,11 +169,10 @@ fn resolve_spec(
 fn place_of(spec: &ConnectionSpec) -> (Option<&'static str>, Option<String>) {
     match spec {
         ConnectionSpec::Sql(sql) => {
-            let parts = parse(&sql.url);
-            let database = parts.as_ref().and_then(|parts| parts.database);
+            let database = Database::of_url(&sql.url);
             (
                 database.map(|database| database.slug()),
-                parts.as_ref().and_then(url_place),
+                shown_parts(&sql.url).as_ref().and_then(url_place),
             )
         }
         ConnectionSpec::Kafka(kafka) => (None, cluster_place(kafka)),
@@ -181,9 +182,9 @@ fn place_of(spec: &ConnectionSpec) -> (Option<&'static str>, Option<String>) {
 
 fn cluster_place(kafka: &KafkaConnection) -> Option<String> {
     let brokers = kafka.broker_list();
-    let first = brokers.first()?;
+    let first = masked(brokers.first()?);
     Some(match brokers.len() - 1 {
-        0 => first.clone(),
+        0 => first,
         more => format!("{first} +{more}"),
     })
 }
@@ -192,7 +193,7 @@ fn url_place(parts: &UrlParts) -> Option<String> {
     if parts.database.is_some_and(|database| database.is_file()) {
         return (!parts.file.is_empty()).then(|| parts.file.clone());
     }
-    if parts.host.is_empty() {
+    if parts.host.is_empty() || parts.port.contains(|digit: char| !digit.is_ascii_digit()) {
         return None;
     }
     Some(if parts.port.is_empty() {

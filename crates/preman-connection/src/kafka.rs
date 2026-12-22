@@ -1,17 +1,18 @@
 use std::fmt;
 
 use preman_errors::PremanError;
-use preman_sql_url::token_names;
+use preman_sql_url::{masked, token_names};
 use serde::{Deserialize, Serialize};
 
 use crate::shown;
-use crate::url_login::masked;
 
 /// The SASL mechanisms preman's Kafka client speaks, as a file writes them (record 124). Here
 /// rather than in the client, which the page cannot build; a test there holds the two equal.
 pub const SASL_MECHANISMS: [&str; 3] = ["plain", "scram-sha-256", "scram-sha-512"];
 /// Between the brokers of one text: a variable holds the whole list.
 const BROKER_SEPARATOR: char = ',';
+/// Ends the login of a url, which a broker is not.
+const LOGIN_END: char = '@';
 
 /// A Kafka cluster: how a run reaches its brokers and its schema registry. The switches are
 /// Postman's `kafka-request` settings under Postman's names, so they read the same in both.
@@ -105,6 +106,9 @@ impl KafkaConnection {
     }
 
     pub(crate) fn mask(&mut self) {
+        for broker in &mut self.brokers {
+            *broker = masked(broker);
+        }
         if let Some(sasl) = &mut self.sasl {
             sasl.password = shown(&sasl.password);
         }
@@ -138,6 +142,10 @@ impl KafkaConnection {
         if self.broker_list().is_empty() {
             return Err(PremanError::new("a Kafka connection needs a broker")
                 .with_details(["write each as host:port, or a {{variable}} that holds them"]));
+        }
+        if self.brokers.iter().any(|broker| broker.contains(LOGIN_END)) {
+            return Err(PremanError::new("a Kafka broker has no login of its own")
+                .with_details(["write each as host:port, and the login under sasl"]));
         }
         if let Some(sasl) = &self.sasl {
             sasl.check()?;
@@ -236,6 +244,16 @@ mod tests {
             refused(|k| k.schema_registry = registry("")),
             "a schema registry needs a url"
         );
+    }
+
+    #[test]
+    fn given_a_login_typed_into_a_broker_when_checked_and_shown_then_it_is_refused_and_masked() {
+        let mut kafka = KafkaConnection::with_brokers(["app:s3cret@h:9092"]);
+        let error = kafka.check().unwrap_err();
+        assert_eq!(error.message, "a Kafka broker has no login of its own");
+        assert!(!format!("{error:?}").contains("s3cret"));
+        kafka.mask();
+        assert_eq!(kafka.brokers, ["app:•••••@h:9092"]);
     }
 
     #[test]

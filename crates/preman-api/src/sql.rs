@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use preman_errors::PremanError;
 use preman_sql::{Brand, Dialect, MASKED_PASSWORD, mask_password};
+use preman_sql_url::password_tokens;
 use preman_vars::interpolate::{interpolate, next_token};
 use preman_vars::store::VariableStore;
 use preman_workspace::connections::load_connections;
@@ -118,12 +119,12 @@ pub(crate) fn read_in(store: &VariableStore, text: &str) -> Result<Reading, Prem
 /// A url's hops as they may be shown: a token in the url's password is masked whole, and a value
 /// that is itself a url has its own password masked.
 pub(crate) fn mask_hops(authored_url: &str, hops: &mut [SqlHop]) {
-    let masked = mask_password(authored_url);
+    let secret = password_tokens(authored_url);
     for hop in hops {
-        hop.value = if masked.contains(&format!("{{{{{}}}}}", hop.token)) {
-            mask_password(&hop.value)
-        } else {
+        hop.value = if secret.contains(&hop.token) {
             MASKED_PASSWORD.to_owned()
+        } else {
+            mask_password(&hop.value)
         };
     }
 }

@@ -16,7 +16,7 @@ mod sql;
 pub mod url_login;
 
 use preman_errors::PremanError;
-use preman_sql_url::{MASKED_PASSWORD, token_name, token_names};
+use preman_sql_url::{MASKED_PASSWORD, masked, token_name, token_names};
 use serde::{Deserialize, Serialize};
 
 pub use facts::{ConnectionFacts, FactRow, RegistryFacts};
@@ -204,13 +204,13 @@ impl ConnectionSpec {
 
     /// This connection as it may be shown: literal passwords masked, `{{variables}}` kept.
     pub fn masked(&self) -> Self {
-        let mut masked = self.clone();
-        match &mut masked {
-            ConnectionSpec::Sql(sql) => sql.url = url_login::masked(&sql.url),
+        let mut shown = self.clone();
+        match &mut shown {
+            ConnectionSpec::Sql(sql) => sql.url = masked(&sql.url),
             ConnectionSpec::Kafka(kafka) => kafka.mask(),
             ConnectionSpec::Unknown { .. } => {}
         }
-        masked
+        shown
     }
 
     /// What it holds as a list shows it, a label and a value each, passwords masked.

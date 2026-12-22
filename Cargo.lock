@@ -5369,6 +5369,7 @@ dependencies = [
  "preman-json",
  "preman-kafka-fake",
  "preman-protobuf",
+ "preman-sql-url",
  "preman-tls",
  "prost-reflect",
  "rskafka",

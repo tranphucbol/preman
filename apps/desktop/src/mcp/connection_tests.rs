@@ -123,6 +123,31 @@ fn given_a_password_written_out_when_an_agent_works_with_the_connection_then_no_
 }
 
 #[test]
+fn given_a_url_with_its_password_in_an_odd_shape_when_an_agent_reads_it_then_no_piece_shows() {
+    let broker = broker();
+    let serving = kafka_serving(true, true);
+    let shapes = [
+        json!({ "connection": "registry", "brokers": [broker.address()], "sasl": "plain", "username": USER, "password": PASSWORD, "registry": "https://key:SEC/zq9@127.0.0.1:1" }),
+        json!({ "connection": "slash", "url": "mysql://app:SEC/zq9@127.0.0.1:1/shop" }),
+        json!({ "connection": "params", "url": "postgres://app@127.0.0.1:1/shop?password=SEC&Password=zq9&PWD=SEC" }),
+    ];
+    for shape in shapes {
+        let one = json!({ "connection": shape["connection"] });
+        for (tool, arguments) in [
+            ("create_connection", shape),
+            ("list_connections", json!({})),
+            ("read_connection", one.clone()),
+            ("test_connection", one),
+        ] {
+            let (answer, error) = serving.tool(tool, arguments);
+            assert!(!error, "{tool}: {answer}");
+            let text = answer.to_string();
+            assert!(!text.contains("SEC") && !text.contains("zq9"), "{tool}: {text}");
+        }
+    }
+}
+
+#[test]
 fn given_a_mask_sent_back_when_a_connection_is_edited_then_it_is_refused_and_the_file_stays() {
     let serving = kafka_serving(true, true);
     let (created, error) = serving.tool(

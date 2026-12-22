@@ -4,9 +4,12 @@
 use std::sync::{Arc, Mutex};
 
 use preman_errors::PremanError;
+use preman_sql_url::masked;
 use rustls::KeyLog;
 
-use crate::client::{ConnectFailure, ConnectHeard, ConnectOptions, attempt, timed_out};
+use crate::client::{
+    ConnectFailure, ConnectHeard, ConnectOptions, attempt, shown_brokers, timed_out,
+};
 use crate::topics::list_all;
 
 /// The key log label only a TLS 1.2 handshake writes.
@@ -47,7 +50,7 @@ impl KeyLog for TlsVersion {
 
 /// Connects once, lists the topics and closes.
 pub async fn probe(options: ConnectOptions<'_>) -> Result<ClusterProbe, ProbeFailure> {
-    let brokers = options.brokers.join(", ");
+    let brokers = shown_brokers(&options.brokers);
     let timeout = options.timeout;
     let version = Arc::new(TlsVersion::default());
     let heard: Arc<ConnectHeard> = Arc::default();
@@ -56,7 +59,11 @@ pub async fn probe(options: ConnectOptions<'_>) -> Result<ClusterProbe, ProbeFai
         .await
         .map_err(|failure| {
             let login_refused = matches!(failure, ConnectFailure::Refused);
-            let tried = heard.said().tried.filter(|_| login_refused);
+            let tried = heard
+                .said()
+                .tried
+                .filter(|_| login_refused)
+                .map(|broker| masked(&broker));
             ProbeFailure {
                 error: failure.said(tried.as_deref().unwrap_or(&brokers), timeout, &heard),
                 login_refused,
@@ -71,7 +78,7 @@ pub async fn probe(options: ConnectOptions<'_>) -> Result<ClusterProbe, ProbeFai
             login_refused: false,
         })?;
     Ok(ClusterProbe {
-        reached: said.tried.unwrap_or(brokers),
+        reached: said.tried.map_or(brokers, |broker| masked(&broker)),
         brokers: said.brokers,
         topics: topics.len(),
         tls: version.0.lock().ok().and_then(|version| *version),

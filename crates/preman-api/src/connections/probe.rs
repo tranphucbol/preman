@@ -11,13 +11,15 @@ use preman_errors::{Exit, PremanError};
 use preman_kafka::probe::{ClusterProbe, ProbeFailure, probe};
 use preman_kafka::registry::Registry;
 use preman_kafka::{ConnectOptions, Sasl, SaslMechanism};
-use preman_sql_url::{masked, parse, token_name};
+use preman_sql_url::{
+    Database, masked_login, parse, password_tokens, shown_parts, token_name, without_passwords,
+};
 use preman_tls::certs::{TlsCertLayer, TlsCertOptions, resolve_tls_certs};
 use preman_workspace::connections::load_connections;
 use preman_workspace::discover::{Workspace, load_preman_config};
 use serde::Serialize;
 
-use super::{Layers, URL_SCOPES, VariableSource, layers, resolve_spec, source};
+use super::{Layers, URL_SCOPES, VariableSource, layers, resolve, resolve_spec, source};
 
 /// How long a test waits for the server before it calls the connection unreachable.
 const TEST_TIMEOUT_MS: u64 = 10_000;
@@ -26,6 +28,8 @@ const AUTH_CODES: [&str; 3] = ["1045", "28P01", "28000"];
 const CONFIG_CERT_LABEL: &str = ".postman/preman.yaml";
 const PASSWORD_FIELD: &str = "password";
 const TLS_OFF: &str = "Off";
+const UNESCAPED_PASSWORD: &str =
+    "write @ / ? # and & in a user name or password as %40 %2F %3F %23 and %26";
 
 /// What one test of a connection found.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -116,16 +120,25 @@ fn blame(layers: &Layers, blamed: Option<(&'static str, String)>) -> ConnectionT
     }
 }
 
-/// Where the test went, password masked: the TLS facts read on their own row, so the query that
-/// asked for them is left off.
-fn where_reached(resolved: &str) -> String {
-    parse(resolved).map_or_else(
-        || masked(resolved),
-        |mut parts| {
-            parts.clear_params();
-            parts.masked()
-        },
-    )
+/// The url of a test as it may be shown. The passwords are masked before the variables are read,
+/// so a value with an `&` or an `@` in it cannot spill out of its mask.
+fn shown_url(layers: &Layers, written: &str) -> Result<String, PremanError> {
+    let (safe, _) = resolve(&layers.store, &without_passwords(written))?;
+    Ok(masked_login(&safe))
+}
+
+/// Where the test went: the TLS facts read on their own row, so the query that asked for them is
+/// left off.
+fn where_reached(shown: &str) -> String {
+    shown
+        .split_once('?')
+        .map_or(shown, |(server, _)| server)
+        .to_owned()
+}
+
+fn password_token(url: &str) -> Option<(&'static str, String)> {
+    let token = password_tokens(url).into_iter().next()?;
+    Some((PASSWORD_FIELD, token))
 }
 
 /// The url field a failure of `code` points at, and the variable that fills it in `url`.
@@ -157,7 +170,10 @@ fn test_sql(
         TEST_TIMEOUT_MS,
         Box::pin(std::future::pending()),
     ))?;
-    let reached = Some(where_reached(resolved));
+    let shown = shown_url(layers, &written.url)?;
+    let reached = Some(where_reached(&shown));
+    // The driver split the password too, and its words may quote a piece of it.
+    let split_wrong = shown_parts(resolved).is_none() || masked_login(resolved) != shown;
     Ok(match outcome.result {
         Ok(probe) => ConnectionTest {
             ok: true,
@@ -169,6 +185,19 @@ fn test_sql(
                 ..ConnectionFacts::default()
             },
             ..ConnectionTest::default()
+        },
+        Err(_) if split_wrong => ConnectionTest {
+            duration_ms: outcome.duration_ms,
+            facts: ConnectionFacts {
+                reached,
+                ..ConnectionFacts::default()
+            },
+            message: Some(format!(
+                "could not connect to {} at {shown}",
+                Database::of_url(resolved).map_or("the database", Database::label)
+            )),
+            detail: Some(UNESCAPED_PASSWORD.to_owned()),
+            ..blame(layers, password_token(&written.url))
         },
         Err(error) => {
             let refused = error.exit_code == Exit::Business;

@@ -149,6 +149,45 @@ fn given_both_kinds_when_listed_and_shown_then_no_password_is_printed() {
 }
 
 #[test]
+fn given_a_password_with_a_slash_when_shown_listed_or_tested_then_no_piece_of_it_is_printed() {
+    let ws = Workspace::new();
+    let registry = "https://key:sl/ash@reg.example";
+    ws.preman(
+        0,
+        &[
+            "connections",
+            "add",
+            "r",
+            "--brokers",
+            "127.0.0.1:1",
+            "--registry",
+            registry,
+        ],
+    );
+    let url = "mysql://app:sl/ash@db.example:3306/shop?Password=sl%2Fash&PWD=slash";
+    ws.preman(0, &["connections", "add", "s", "--url", url]);
+
+    let printed = [
+        ws.preman(0, &["connections"]),
+        ws.preman(0, &["connections", "--json"]),
+        ws.preman(0, &["connections", "show", "r"]),
+        ws.preman(0, &["connections", "show", "r", "--json"]),
+        ws.preman(0, &["connections", "show", "s"]),
+        ws.preman(0, &["connections", "show", "s", "--json"]),
+        ws.preman(2, &["connections", "test", "s"]),
+    ]
+    .concat();
+
+    assert!(
+        printed.contains(&format!("https://key:{MASK}@reg.example")),
+        "{printed}"
+    );
+    for piece in ["app:sl", "sl/", "ash", "sl%2F"] {
+        assert!(!printed.contains(piece), "{piece}: {printed}");
+    }
+}
+
+#[test]
 fn given_an_edit_when_saved_then_only_the_given_field_changes() {
     let ws = Workspace::new();
     add_events(&ws, "localhost:9092", PASSWORD);

@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use preman_errors::{Exit, PremanError};
+use preman_sql_url::masked;
 use preman_tls::certs::TlsCertOptions;
 use rskafka::BackoffConfig;
 use rskafka::client::{Client, ClientBuilder, Credentials, SaslConfig};
@@ -93,9 +94,18 @@ pub struct ConnectOptions<'a> {
     pub timeout: Duration,
 }
 
+/// The brokers as a message names them: a login typed into one is masked.
+pub(crate) fn shown_brokers(brokers: &[String]) -> String {
+    brokers
+        .iter()
+        .map(|broker| masked(broker))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// A client that has read the cluster's metadata.
 pub async fn connect(options: ConnectOptions<'_>) -> Result<Client, PremanError> {
-    let shown = options.brokers.join(", ");
+    let shown = shown_brokers(&options.brokers);
     let timeout = options.timeout;
     let heard = Arc::default();
     attempt(options, None, &heard)

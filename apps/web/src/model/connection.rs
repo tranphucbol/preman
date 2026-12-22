@@ -203,12 +203,13 @@ impl Draft {
         }
     }
 
+    /// The url's fields, `None` too when one of them would show a piece of a password.
     pub fn parts(&self) -> Option<UrlParts> {
-        url::parse(&self.url)
+        url::shown_parts(&self.url)
     }
 
     pub fn database(&self) -> Option<Database> {
-        self.parts().and_then(|parts| parts.database)
+        Database::of_url(&self.url)
     }
 }
 
@@ -298,34 +299,19 @@ fn kafka_yaml(text: &mut String, kafka: &KafkaConnection) {
     }
 }
 
-/// A literal password: written into the url, not a `{{variable}}`.
-pub fn literal_password(url: &str) -> bool {
-    url::parse(url).is_some_and(|parts| is_literal(&parts.password))
-}
-
+/// A password written out, not a `{{variable}}`.
 pub fn is_literal(password: &str) -> bool {
     !password.is_empty() && url::token_names(password).is_empty()
 }
 
-/// The url as the bar shows it: a literal password masked.
+/// The url as the bar shows it: its passwords masked.
 pub fn shown_url(text: &str) -> String {
-    if literal_password(text) {
-        url::masked(text)
-    } else {
-        text.to_owned()
-    }
+    url::masked(text)
 }
 
 /// What the bar's field committed, the literal password the mask stood for put back.
 pub fn typed_url(typed: &str, current: &str) -> String {
-    let (Some(mut parts), Some(before)) = (url::parse(typed), url::parse(current)) else {
-        return typed.to_owned();
-    };
-    if parts.password != MASKED_PASSWORD {
-        return typed.to_owned();
-    }
-    parts.password = before.password;
-    parts.compose()
+    url::unmasked(typed, current)
 }
 
 /// One field of the form that is a span of the url.
@@ -646,6 +632,27 @@ mod tests {
             "mysql://app:s3cret@db2:3306/orders"
         );
         assert_eq!(shown_url(ORDERS), ORDERS);
+    }
+
+    #[test]
+    fn given_a_password_in_an_odd_shape_when_shown_then_no_piece_of_it_is_and_a_commit_keeps_it() {
+        for written in [
+            "mysql://app:s/3@db.example:3306/shop",
+            "postgres://app@db.example/shop?password=s/3&Password=s/3",
+            "https://key:s/3@reg.example",
+        ] {
+            let shown = shown_url(written);
+            assert!(!shown.contains("s/3"), "{shown}");
+            assert_eq!(
+                typed_url(&shown.replace("example", "test"), written),
+                written.replace("example", "test")
+            );
+        }
+        let draft = Draft {
+            url: "mysql://app:s/3@db.example:3306/shop".to_owned(),
+            ..Draft::default()
+        };
+        assert!(draft.parts().is_none());
     }
 
     #[test]
