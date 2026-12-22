@@ -275,16 +275,17 @@ describe("a Redis request against a server that holds the shop's keys", () => {
   it("givenARequestsBar_whenAnotherConnectionIsPicked_thenTheRequestNamesIt", async () => {
     await open("Missing Profile");
     await $("#redis-connections").click();
-    const list = $("#redis-connection-list");
-    await expect(list.$("[data-connection='sessions']")).toBeDisplayed();
+    // Found again each time: a visit to Settings draws the bar anew.
+    const list = () => $("#redis-connection-list");
+    await expect(list().$("[data-connection='sessions']")).toBeDisplayed();
     // The workspace's database is no choice for a Redis request.
-    await expect(list.$("[data-connection='shop']")).not.toBeExisting();
+    await expect(list().$("[data-connection='shop']")).not.toBeExisting();
     await shoot("redis-picker", async () => {
       await open("Missing Profile");
-      if (!(await list.isExisting())) await $("#redis-connections").click();
-      await expect(list).toBeDisplayed();
+      if (!(await list().isExisting())) await $("#redis-connections").click();
+      await expect(list()).toBeDisplayed();
     });
-    await list.$("[data-connection='cache']").click();
+    await list().$("[data-connection='cache']").click();
     await expect($("#redis-connection")).toHaveValue("cache");
     await browser.keys([MOD, "s"]);
     await expect($("#request-editor")).toHaveAttribute("data-dirty", "false");
