@@ -93,8 +93,7 @@ Alternatives considered:
 
 - A preman older than this refuses the whole file once it holds a Kafka entry, databases included,
   because it asks every entry for a `url`. We accept that: people who share a workspace update
-  together. Later kinds do not cost
-  this again: an unknown kind is skipped from here on.
+  together. Later kinds do not cost this again: an unknown kind is skipped from here on.
 - Postman opens a request that names a connection, but sees no brokers and cannot run it. A request
   that must run in both keeps its own brokers.
 - The engine calls for connections lost `Sql` from their names and carry a spec. The window and its
@@ -108,4 +107,10 @@ Alternatives considered:
   went between the url and its comment.
 - A connection test now uses the certificates of `.postman/preman.yaml`, for databases too, as a run
   always did.
-- The page still lists databases only, until the page of plan 041 follows.
+- A new Kafka request starts with an empty `preman.connection`, so it
+  cannot be sent from Postman, and does not run until a connection is picked.
+- Moving a request's own brokers to a connection writes the request and the connections file at once,
+  one request at a time. Twenty requests on the same brokers are moved one by one; after the first,
+  the others are offered the connection it made.
+- Picking a connection in the window drops the request's own brokers, login, TLS and registry as an
+  unsaved edit, without asking.

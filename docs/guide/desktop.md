@@ -116,21 +116,31 @@ connections a click away, and **Run**. **Query** holds the statement and **Forma
 the row limit, the timeout and **Allow writes**. **Rows** shows the result as a grid; a write that is allowed waits for **Commit** or
 **Roll back**, and rolls back by itself after 60 seconds. See [Querying a database](sql.md).
 
-The sidebar's **Connections** section opens each connection in a tab to edit its fields, **Test**
-it and see the requests that use it ([Editing connections](sql.md#editing-connections)).
+The sidebar's **Connections** section lists databases and Kafka clusters. It opens each in a tab to
+edit its fields, **Test** it and see the requests that use it
+([Editing connections](sql.md#editing-connections), [Kafka in the window](connections.md#in-the-window)).
 
 ## A Kafka request
 
 A Kafka request shows **PRODUCE** or **CONSUME** where an HTTP request shows its method, in the
-sidebar, the tabs, History and a flow. Its bar holds the brokers (`{{kafkaBrokers}}`, or
-`localhost:9092, localhost:9093`) and the topic; the arrow beside the topic lists the cluster's
-topics with their partition counts, asked of the brokers the bar names, with the tab's unsaved
-edits and the chosen environment.
+sidebar, the tabs, History and a flow. Its bar holds the [saved connection](connections.md) it runs
+on and the topic. The arrow beside the connection lists the saved clusters and where each reaches in
+the active environment. Hover or focus the verb to see the brokers, the login and the TLS a send
+will use. The arrow beside the topic lists the cluster's topics with their partition counts, asked
+with the tab's unsaved edits and the chosen environment.
+
+A request in Postman's layout holds its own brokers, and its bar shows them (`{{kafkaBrokers}}`, or
+`localhost:9092, localhost:9093`) instead of a connection. It runs as it is.
+**Move to a connection**, last in the picker and on **Settings**, moves its brokers, login, TLS and
+schema registry into `.postman/connections.yaml` under the name you give. When a saved connection
+already holds the same values the picker offers to use that one. Postman cannot send the request
+afterwards.
 
 A producer's **Message** tab sets the key, the partition (by key, or a number) and the value, each
 written as JSON, text, hex or base64, or encoded with a protobuf message or an Avro schema from the
-registry on **Settings**. **Headers**, **Auth** (SASL PLAIN or SCRAM), **Scripts** and **YAML** are
-the request's other parts. Send shows the partition and offset the record was written at, its key
+connection's registry. **Headers**, **Scripts** and **YAML** are the request's other parts, and
+**Settings** holds the compression. A request with its own brokers also has **Auth** (SASL PLAIN or
+SCRAM), and its TLS and registry are on **Settings**. Send shows the partition and offset the record was written at, its key
 and time, and **Read from this offset**, which makes a consumer that reads that partition from that
 offset and opens it.
 

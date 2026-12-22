@@ -57,6 +57,18 @@ and also sets its own `url`, `auth`, `settings.secureConnection`, `settings.stri
 A request that names no connection runs on the brokers it holds itself, in Postman's layout. Postman
 cannot send a request that names a connection, so one that must run in both keeps its own brokers.
 
+## In the window
+
+The sidebar's **Connections** section lists every connection in the order of the file, each with
+its product's mark. `+` makes one: pick a database or Kafka, then fill the form. **Test** works on
+what the form holds, before you save. A password written out in the file gets a warning and
+**Move to personal environment**, which leaves a variable in its place. A login written in the
+registry's url is masked but has to be moved by hand.
+
+A new Kafka request starts with an empty connection field: pick a saved one or make a new one. A
+request that holds its own brokers can be moved to a connection, one request at a time
+([A Kafka request](desktop.md#a-kafka-request)).
+
 ## From the command line
 
 ```sh
