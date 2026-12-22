@@ -59,6 +59,9 @@ pub(crate) const MS_PER_SECOND: f64 = 1000.0;
 const SKIPPED_NOT_RUN: &str = "test scripts skipped: the statement did not run";
 pub(crate) const READ_ONLY_HERE: &str =
     "settings.mutationsEnabled is ignored here: this run is read-only, so a write is refused";
+/// Said instead of the advice to set `mutationsEnabled`, which a read-only run ignores.
+pub(crate) const AGENT_READS_ONLY: &str =
+    "an agent can only read; a write has to be run from the window or the CLI";
 const ROLLED_BACK_NOTE: &str =
     "the transaction rolled back, so nothing changed; run with --commit to keep the change";
 
@@ -170,6 +173,15 @@ pub(crate) fn run_sql_request(
         .block_on(preman_sql::run(query, cancelled(options.signal.clone())));
     let (result, failure) = match result {
         Ok(result) => (Some(result), None),
+        Err(error)
+            if options.sql_writes == SqlWrites::Refuse
+                && error.message == preman_sql::WRITE_REFUSED =>
+        {
+            (
+                None,
+                Some(error.with_details([AGENT_READS_ONLY.to_owned()])),
+            )
+        }
         Err(error) => (None, Some(error)),
     };
     let duration_ms = result.as_ref().map_or_else(

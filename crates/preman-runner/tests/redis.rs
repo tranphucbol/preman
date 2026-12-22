@@ -11,7 +11,7 @@ use preman_runner::{
 };
 use preman_scripts::tests::TestStatus;
 use serde_json::json;
-use support::{Clone, Failure};
+use support::{Clone, Collect, Failure};
 
 const TIMEOUT_MS: u64 = 5_000;
 const SAVE_ORDER: &str = "shop/Save Order";
@@ -42,12 +42,12 @@ impl Shop {
         Ok(format!("shop/{name}"))
     }
 
-    fn try_run(
+    fn args(
         &self,
         selector: &str,
         vars: &[(&str, &str)],
         sql_writes: SqlWrites,
-    ) -> Result<RunSelectionResult, PremanError> {
+    ) -> RunSelectionArgs {
         let address = self.server.address();
         let vars = [
             ("redisAddress", address.as_str()),
@@ -58,7 +58,7 @@ impl Shop {
         .chain(vars)
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
         .collect::<IndexMap<_, _>>();
-        let args = RunSelectionArgs {
+        RunSelectionArgs {
             dir: self.ws.root(),
             selector: Some(selector.to_owned()),
             cert_base_dir: self.ws.root(),
@@ -67,8 +67,16 @@ impl Shop {
             vars,
             sql_writes,
             ..RunSelectionArgs::default()
-        };
-        run_selection(&args, RunPorts::default())
+        }
+    }
+
+    fn try_run(
+        &self,
+        selector: &str,
+        vars: &[(&str, &str)],
+        sql_writes: SqlWrites,
+    ) -> Result<RunSelectionResult, PremanError> {
+        run_selection(&self.args(selector, vars, sql_writes), RunPorts::default())
     }
 
     fn run(&self, selector: &str) -> RunSelectionResult {
@@ -169,6 +177,32 @@ fn given_writes_off_when_a_write_runs_then_exit_3_and_nothing_is_sent() -> Resul
 }
 
 #[test]
+fn given_a_write_that_is_refused_when_announced_then_the_failure_says_nothing_was_sent()
+-> Result<(), Failure> {
+    let shop = Shop::start(FakeRedisOptions::default())?;
+    let sink = Collect::new("run-1");
+    let args = shop.args(DROP_ORDER, &[], SqlWrites::RollBack);
+
+    run_selection(
+        &args,
+        RunPorts {
+            sink: Some(sink.clone()),
+            ..RunPorts::default()
+        },
+    )?;
+
+    let events = sink.json();
+    let failure = events
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|event| event["type"] == "response-failure")
+        .expect("a failure event");
+    assert_eq!(failure["stage"], "build");
+    Ok(())
+}
+
+#[test]
 fn given_a_read_only_run_when_the_file_allows_writes_then_the_write_is_still_refused()
 -> Result<(), Failure> {
     let shop = Shop::start(FakeRedisOptions::default())?;
@@ -177,6 +211,11 @@ fn given_a_read_only_run_when_the_file_allows_writes_then_the_write_is_still_ref
 
     assert_eq!(ran.exit_code, Exit::Business);
     assert!(shop.server.received().is_empty());
+    // The file already allows writes, so the advice is not to turn that on.
+    assert_eq!(
+        failure(&ran).details,
+        ["an agent can only read; a write has to be run from the window or the CLI"]
+    );
     let warnings = &redis(&ran).report.warnings;
     assert!(
         warnings.iter().any(|line| line.contains("read-only")),

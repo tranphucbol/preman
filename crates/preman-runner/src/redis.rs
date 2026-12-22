@@ -22,10 +22,11 @@ use crate::runner::{
 };
 use crate::scripts::{ScriptSink, ThrowPolicy};
 use crate::sql::{
-    CONNECTION_FIELD, CONNECTION_LABEL, ERROR_STATUS, MS_PER_SECOND, MUTATIONS_FIELD, OK_STATUS,
-    RAN_CODE, READ_ONLY_HERE, SETTINGS_FIELD, cancelled, count, live_request, statement_failure,
+    AGENT_READS_ONLY, CONNECTION_FIELD, CONNECTION_LABEL, ERROR_STATUS, MS_PER_SECOND,
+    MUTATIONS_FIELD, OK_STATUS, RAN_CODE, READ_ONLY_HERE, SETTINGS_FIELD, cancelled, count,
+    live_request, statement_failure,
 };
-use crate::wire::{SentRequest, Status};
+use crate::wire::{FailureStage, SentRequest, Status};
 
 const COMMAND_FIELD: &str = "command";
 const TIMEOUT_FIELD: &str = "timeoutMs";
@@ -147,6 +148,10 @@ pub(crate) fn run_redis_request(
             None => (Some(result), None),
         },
         Err(error) if error.exit_code == Exit::Cli => return Err(error),
+        Err(error) if refused && read_only_run => (
+            None,
+            Some(error.with_details([AGENT_READS_ONLY.to_owned()])),
+        ),
         Err(error) => (None, Some(error)),
     };
     if result.as_ref().is_some_and(|result| result.truncated) {
@@ -176,7 +181,11 @@ pub(crate) fn run_redis_request(
             if error.exit_code == Exit::Business && !refused {
                 head(ERROR_STATUS);
             }
-            events.failure_with(statement_failure(error, &entry.file));
+            let mut shown = statement_failure(error, &entry.file);
+            if refused {
+                shown.stage = FailureStage::Build;
+            }
+            events.failure_with(shown);
         }
     }
 

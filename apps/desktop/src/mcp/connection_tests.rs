@@ -18,6 +18,7 @@ const PRODUCE: &str = "postman/collections/shop/Order Created.request.yaml";
 /// `with-module` through a module that holds `nested`.
 const FLOW_REQUEST: &str = "postman/collections/admin/Echo Get Body.request.yaml";
 const FLOWS: [&str; 2] = ["nested", "with-module"];
+const DATABASE: &str = "shop.db";
 
 fn kafka_serving(allow_edit: bool, write_collection: bool) -> Serving {
     let dir = tempfile::tempdir().unwrap();
@@ -289,5 +290,25 @@ fn given_a_flow_whose_redis_request_may_write_when_an_agent_runs_it_then_the_wri
                 .contains("SET changes data, and this request is read-only"),
             "{flow}: {run}"
         );
+    }
+}
+
+/// What an agent is told must not send it to a setting its runs ignore.
+#[test]
+fn given_a_write_an_agent_is_refused_when_it_reads_the_answer_then_it_is_told_agents_only_read() {
+    let server = FakeRedis::start(FakeRedisOptions::default()).expect("a fake server");
+    let connections = format!(
+        "cache:\n  kind: redis\n  url: redis://{}/0\nshop:\n  url: sqlite:{DATABASE}\n",
+        server.address()
+    );
+    for request in [
+        "$kind: redis-request\nname: Echo Get Body\nconnection: cache\ncommand: SET order:1 paid\nsettings:\n  mutationsEnabled: true\n",
+        "$kind: sql-request\nname: Echo Get Body\nconnection: shop\nquery: CREATE TABLE made (id INTEGER)\nsettings:\n  mutationsEnabled: true\n",
+    ] {
+        let serving = flow_serving(&connections, request);
+        std::fs::write(format!("{}/{DATABASE}", serving.fixture.root), "").unwrap();
+        let answer = serving.tool("run", json!({ "request": "Echo Get Body" })).0.to_string();
+        assert!(answer.contains("an agent can only read"), "{answer}");
+        assert!(!answer.contains("mutationsEnabled to true"), "{answer}");
     }
 }

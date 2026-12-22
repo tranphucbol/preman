@@ -312,6 +312,8 @@ const REDIS_WRITE: FailureCopy = copy(
     "Nothing was sent. Turn on Allow writes in Settings to send it.",
 );
 const REDIS_MAY_WRITE: FailureCopy = copy("The command may change data", REDIS_WRITE.hint);
+const REDIS_AGENT_WRITE: FailureCopy = copy(REDIS_WRITE.title, "Nothing was sent. An agent can only read.");
+const REDIS_AGENT_MAY_WRITE: FailureCopy = copy(REDIS_MAY_WRITE.title, REDIS_AGENT_WRITE.hint);
 const REDIS_SUBSCRIPTION: FailureCopy = copy(
     "preman cannot run this command",
     "Nothing was sent. A subscription keeps the connection open, and a Redis request waits for one reply.",
@@ -330,6 +332,8 @@ const REDIS_CHANGES_MESSAGE: &str = " changes data, and this request is read-onl
 const REDIS_UNSURE_MESSAGE: &str = "preman does not know whether ";
 const REDIS_READ_ONLY_MESSAGE: &str = ", and this request is read-only";
 const REDIS_SUBSCRIPTION_MESSAGE: &str = " is not supported in a Redis request";
+/// The detail `preman-runner` gives a write in a run an agent started.
+const AGENT_READS_ONLY: &str = "an agent can only read";
 const REDIS_LOGIN_MESSAGE: &str = " refused the login";
 const REDIS_TIMEOUT_MESSAGE: &str = " ms timeout";
 
@@ -341,12 +345,16 @@ pub fn redis_refusal(message: &str) -> bool {
 /// `answered` is whether the server replied, with an error.
 pub fn redis_failure_copy(failure: &ResponseFailure, answered: bool) -> FailureCopy {
     let message = failure.message.as_str();
+    let agent = failure
+        .details
+        .iter()
+        .any(|detail| detail.starts_with(AGENT_READS_ONLY));
     if message.ends_with(REDIS_SUBSCRIPTION_MESSAGE) {
         REDIS_SUBSCRIPTION
     } else if message.ends_with(REDIS_CHANGES_MESSAGE) && !message.starts_with(REDIS_UNSURE_MESSAGE) {
-        REDIS_WRITE
+        if agent { REDIS_AGENT_WRITE } else { REDIS_WRITE }
     } else if redis_refusal(message) {
-        REDIS_MAY_WRITE
+        if agent { REDIS_AGENT_MAY_WRITE } else { REDIS_MAY_WRITE }
     } else if message.ends_with(REDIS_LOGIN_MESSAGE) {
         REDIS_LOGIN
     } else if answered {
@@ -1111,6 +1119,21 @@ mod tests {
         ] {
             let failure = failed(FailureStage::Transport, message);
             assert_eq!(redis_failure_copy(&failure, answered).title, title, "{message}");
+        }
+    }
+
+    #[test]
+    fn given_a_write_an_agent_was_refused_when_failure_copy_then_it_does_not_advise_allow_writes() {
+        for message in [
+            "SET changes data, and this request is read-only",
+            "preman does not know whether X changes data, and this request is read-only",
+        ] {
+            let mut failure = failed(FailureStage::Build, message);
+            failure.details = vec![format!("{AGENT_READS_ONLY}; run it from the window")];
+            assert_eq!(
+                redis_failure_copy(&failure, false).hint,
+                "Nothing was sent. An agent can only read."
+            );
         }
     }
 
