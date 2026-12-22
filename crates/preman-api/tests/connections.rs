@@ -5,6 +5,7 @@ mod support;
 use preman_api::connections::{self, VariableSource};
 use preman_connection::{ConnectionFields, ConnectionSpec};
 use preman_errors::Exit;
+use preman_redis_fake::{FakeRedis, FakeRedisOptions};
 use preman_workspace::paths::personal_environments_dir_for;
 
 const FIXTURE_SQL_WS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/sql-ws");
@@ -423,4 +424,84 @@ fn given_edits_of_different_fields_at_once_when_written_then_every_one_lasts() {
         assert_eq!(saved.spec, ConnectionSpec::sql(url), "round {round}");
         assert_eq!(saved.label, Some(label), "round {round}");
     }
+}
+
+const FIXTURE_CERTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/ssl");
+
+fn redis_entry(url: &str) -> String {
+    format!("cache:\n  kind: redis\n  url: \"{url}\"\n")
+}
+
+fn test_cache(root: &str) -> connections::ConnectionTest {
+    let spec = connections::read(root, "cache", Some("qc"))
+        .expect("read")
+        .spec;
+    connections::test(root, &spec, Some("qc"), None).expect("tested")
+}
+
+#[test]
+fn given_a_redis_connection_when_tested_then_the_server_names_itself_and_the_password_stays_hidden()
+{
+    let server = FakeRedis::start(FakeRedisOptions {
+        login: Some(("app".to_owned(), "s3cret".to_owned())),
+        ..FakeRedisOptions::default()
+    })
+    .expect("fake");
+    let clone = support::clone_of(FIXTURE_SQL_WS);
+    write_connections(
+        &clone.root,
+        &redis_entry(&format!(
+            "redis://app:{{{{cachePw}}}}@{}/1",
+            server.address()
+        )),
+    );
+    personal_environment(&clone.root, "qc", "  - key: cachePw\n    value: s3cret\n");
+    let test = test_cache(&clone.root);
+    assert!(test.ok, "{:?} {:?}", test.message, test.detail);
+    assert_eq!(test.facts.server.as_deref(), Some("Redis 7.4.1"));
+    assert_eq!(test.facts.tls.as_deref(), Some("Off"));
+    assert_eq!(
+        test.facts.reached,
+        Some(format!("redis://app:•••••@{}/1", server.address()))
+    );
+    let places = connections::places(&clone.root, Some("qc")).expect("places");
+    assert_eq!(places[0].place.as_deref(), Some(&*server.address()));
+    assert_eq!(places[0].database, None);
+
+    personal_environment(&clone.root, "qc", "  - key: cachePw\n    value: wrong\n");
+    let test = test_cache(&clone.root);
+    assert!(!test.ok);
+    assert_eq!(
+        test.message,
+        Some(format!(
+            "the Redis server at {} refused the login",
+            server.address()
+        ))
+    );
+    assert!(test.detail.expect("detail").starts_with("WRONGPASS"));
+    assert_eq!(test.field, Some("password"));
+    assert_eq!(test.variable.expect("variable").token, "cachePw");
+}
+
+#[test]
+fn given_a_redis_server_that_is_not_trusted_or_not_there_when_tested_then_the_reason_shows() {
+    let pem = |name: &str| std::fs::read(format!("{FIXTURE_CERTS}/{name}")).expect("pem");
+    let server = FakeRedis::start(FakeRedisOptions {
+        tls: Some((pem("server.crt"), pem("server.key"))),
+        ..FakeRedisOptions::default()
+    })
+    .expect("fake");
+    let clone = support::clone_of(FIXTURE_SQL_WS);
+    let secure = format!("rediss://{}", server.address());
+    write_connections(&clone.root, &redis_entry(&secure));
+    personal_environment(&clone.root, "qc", "  - key: cachePw\n    value: s3cret\n");
+    let place = server.address();
+    let test = test_cache(&clone.root);
+    assert!(!test.ok);
+    let unreachable = Some(format!("could not connect to Redis at {place}"));
+    assert_eq!(test.message, unreachable);
+    drop(server);
+    let test = test_cache(&clone.root);
+    assert_eq!(test.message, unreachable);
+    assert_eq!(test.field, None);
 }

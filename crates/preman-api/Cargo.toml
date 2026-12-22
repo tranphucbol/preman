@@ -46,6 +46,7 @@ preman-kafka-fake.workspace = true
 futures.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
 tempfile.workspace = true
+preman-redis-fake.workspace = true
 
 [lints]
 workspace = true

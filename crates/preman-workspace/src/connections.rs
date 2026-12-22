@@ -1,5 +1,5 @@
-//! `.postman/connections.yaml`: the databases and Kafka clusters a workspace's requests name
-//! (records 131 and 137).
+//! `.postman/connections.yaml`: the databases, Kafka clusters and Redis servers a workspace's
+//! requests name (records 131, 137 and 138).
 //!
 //! A request names a connection instead of holding its address and login, so the `{{vars}}` in
 //! them (a password in a personal environment, say) are written once and the committed request
@@ -7,7 +7,9 @@
 
 use std::fs::File;
 
-use preman_connection::{ConnectionKind, ConnectionSpec, KafkaConnection, SqlConnection};
+use preman_connection::{
+    ConnectionKind, ConnectionSpec, KafkaConnection, RedisConnection, SqlConnection,
+};
 use preman_errors::PremanError;
 use preman_yaml::check::{Issue, safe_parse};
 use preman_yaml::edit_in::{Step, delete_in, rename_key_in};
@@ -58,6 +60,11 @@ impl Connections {
     /// The cluster a Kafka request names.
     pub fn kafka(&self, name: &str) -> Result<&KafkaConnection, PremanError> {
         self.of_kind(name, ConnectionKind::Kafka, ConnectionSpec::as_kafka)
+    }
+
+    /// The server a Redis request names.
+    pub fn redis(&self, name: &str) -> Result<&RedisConnection, PremanError> {
+        self.of_kind(name, ConnectionKind::Redis, ConnectionSpec::as_redis)
     }
 
     fn find(&self, name: &str) -> Option<&Connection> {

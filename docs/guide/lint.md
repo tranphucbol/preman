@@ -65,6 +65,18 @@ adds that Postman refuses. A `preman` that only names a connection is not warned
 | `kafka-read-unbounded`     | error | `preman.stopAfter: never` without `stopAfter.maxDurationMs`; the CLI would read until its `--timeout-request`                 |
 | `kafka-header-repeated`    | warn  | a message names the same header twice; the record keeps only the last value (record 124)                                      |
 
+For a Redis request, lint reports what the run would refuse before it connects. A command whose name
+is a `{{token}}` is left to the run:
+
+| Rule                       | Level | When                                                                                         |
+| -------------------------- | ----- | -------------------------------------------------------------------------------------------- |
+| `redis-connection-unknown` | error | `connection` names no Redis connection in `.postman/connections.yaml`                        |
+| `redis-no-command`         | error | `command` is empty, or holds only comments                                                   |
+| `redis-syntax`             | error | a quote in `command` is never closed, or text follows a closing quote without a space        |
+| `redis-multiple-commands`  | error | `command` holds a second command; one request holds one (record 138)                         |
+| `redis-read-only`          | error | the command changes data, or preman does not know it, and `settings.mutationsEnabled` is off |
+| `redis-stream-command`     | error | the command keeps the connection open, such as `SUBSCRIBE` or `MONITOR`                      |
+
 It also parses the text preman parses before a request goes out, and the text a request's own
 scripts hold:
 

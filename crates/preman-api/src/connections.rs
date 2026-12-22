@@ -176,6 +176,7 @@ fn place_of(spec: &ConnectionSpec) -> (Option<&'static str>, Option<String>) {
             )
         }
         ConnectionSpec::Kafka(kafka) => (None, cluster_place(kafka)),
+        ConnectionSpec::Redis(redis) => (None, redis.place().map(str::to_owned)),
         ConnectionSpec::Unknown { .. } => (None, None),
     }
 }

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use preman_connection::{
-    ConnectionFacts, ConnectionSpec, KafkaConnection, RegistryFacts, SqlConnection,
+    ConnectionFacts, ConnectionSpec, KafkaConnection, RedisConnection, RegistryFacts, SqlConnection,
 };
 use preman_errors::{Exit, PremanError};
 use preman_kafka::probe::{ClusterProbe, ProbeFailure, probe};
@@ -23,6 +23,9 @@ use super::{Layers, URL_SCOPES, VariableSource, layers, resolve, resolve_spec, s
 const TEST_TIMEOUT_MS: u64 = 10_000;
 /// The server codes that mean the credentials were refused, so the password is the one to blame.
 const AUTH_CODES: [&str; 3] = ["1045", "28P01", "28000"];
+/// How a Redis server's words start when the login is what it refused; the last is what servers
+/// without users say.
+const REDIS_LOGIN_ERRORS: [&str; 3] = ["WRONGPASS", "NOAUTH", "ERR invalid password"];
 const CONFIG_CERT_LABEL: &str = ".postman/preman.yaml";
 const PASSWORD_FIELD: &str = "password";
 const TLS_OFF: &str = "Off";
@@ -77,6 +80,9 @@ pub fn test(
         }
         (ConnectionSpec::Kafka(written), ConnectionSpec::Kafka(resolved)) => {
             test_kafka(&layers, written, resolved, certs)
+        }
+        (ConnectionSpec::Redis(written), ConnectionSpec::Redis(resolved)) => {
+            test_redis(&layers, written, resolved, &certs)
         }
         _ => Err(spec
             .check()
@@ -322,4 +328,70 @@ fn blamed_in_cluster(written: &KafkaConnection, refused: bool) -> Option<(&'stat
         )
     };
     token.map(|token| (field, token.to_owned()))
+}
+
+fn test_redis(
+    layers: &Layers,
+    written: &RedisConnection,
+    resolved: &RedisConnection,
+    certs: &TlsCertOptions,
+) -> Result<ConnectionTest, PremanError> {
+    let outcome = block_on(preman_redis::probe(
+        &resolved.url,
+        certs,
+        TEST_TIMEOUT_MS,
+        Box::pin(std::future::pending()),
+    ))?;
+    let reached = Some(resolved.masked_url());
+    Ok(match outcome.result {
+        Ok(probe) => ConnectionTest {
+            ok: true,
+            duration_ms: outcome.duration_ms,
+            facts: ConnectionFacts {
+                server: Some(probe.server),
+                reached,
+                tls: Some(
+                    probe
+                        .tls
+                        .map_or_else(|| TLS_OFF.to_owned(), |tls| tls.describe()),
+                ),
+                ..ConnectionFacts::default()
+            },
+            ..ConnectionTest::default()
+        },
+        Err(error) => {
+            let detail = error.details.first().cloned();
+            let blamed = blamed_in_redis(written, error.exit_code, detail.as_deref());
+            ConnectionTest {
+                duration_ms: outcome.duration_ms,
+                facts: ConnectionFacts {
+                    reached,
+                    ..ConnectionFacts::default()
+                },
+                message: Some(error.message),
+                ..blame(layers, blamed)
+            }
+            .with_detail(detail)
+        }
+    })
+}
+
+/// A refused login points at the password, a server that did not answer at its host.
+fn blamed_in_redis(
+    written: &RedisConnection,
+    code: Exit,
+    words: Option<&str>,
+) -> Option<(&'static str, String)> {
+    let login_refused = words.is_some_and(|words| {
+        REDIS_LOGIN_ERRORS
+            .iter()
+            .any(|refusal| words.starts_with(refusal))
+    });
+    let (field, text) = match code {
+        Exit::Business if login_refused => (PASSWORD_FIELD, written.password()),
+        Exit::Transport => ("host", written.host()),
+        _ => return None,
+    };
+    text.and_then(token_name)
+        .map(|token| (field, token.to_owned()))
 }

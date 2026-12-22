@@ -417,6 +417,21 @@ fn given_a_consumer_topic_that_is_a_pattern_when_linted_then_it_is_an_error() {
     );
 }
 
+const CACHE: &str = "cache:\n  kind: redis\n  url: redis://localhost:6379\n";
+
+/// The http fixture with one Redis request, and the connection it names.
+fn redis_with(request: &str) -> support::Clone {
+    redis_beside(request, CACHE)
+}
+
+fn redis_beside(request: &str, connections: &str) -> support::Clone {
+    let ws = http_with("Orders", request);
+    let postman = format!("{}/.postman", ws.root);
+    std::fs::create_dir_all(&postman).unwrap();
+    std::fs::write(format!("{postman}/connections.yaml"), connections).unwrap();
+    ws
+}
+
 fn redis_request(command: &str, settings: &str) -> String {
     let command: String = command.lines().map(|line| format!("  {line}\n")).collect();
     format!(
@@ -434,14 +449,14 @@ fn given_a_redis_request_that_only_reads_when_linted_then_it_has_no_findings() {
         "{{command}} x",
         "CONFIG {{word}} x",
     ] {
-        let ws = http_with("Orders", &redis_request(command, ""));
+        let ws = redis_with(&redis_request(command, ""));
         assert_eq!(rules_of(&findings_of(&ws.root, "Orders")), [], "{command}");
     }
 }
 
 #[test]
 fn given_a_redis_write_when_linted_then_it_is_an_error_only_while_mutations_are_off() {
-    let ws = http_with("Orders", &redis_request("# lock\nSET {{key}} 1", ""));
+    let ws = redis_with(&redis_request("# lock\nSET {{key}} 1", ""));
     let findings = findings_of(&ws.root, "Orders");
     assert_eq!(rules_of(&findings), [("redis-read-only", Some("command"))]);
     assert_eq!(findings[0].severity, LintSeverity::Error);
@@ -451,7 +466,7 @@ fn given_a_redis_write_when_linted_then_it_is_an_error_only_while_mutations_are_
     );
     assert_eq!(findings[0].at, Some(LintAt { line: 2, column: 1 }));
 
-    let ws = http_with("Orders", &redis_request("SET {{key}} 1", WRITES_ON));
+    let ws = redis_with(&redis_request("SET {{key}} 1", WRITES_ON));
     assert_eq!(rules_of(&findings_of(&ws.root, "Orders")), []);
 }
 
@@ -463,9 +478,26 @@ fn given_a_redis_text_that_cannot_run_when_linted_then_the_place_is_named() {
         ("GET \"😀\"x", "redis-syntax", 1, 9),
         ("# nothing yet", "redis-no-command", 1, 1),
     ] {
-        let ws = http_with("Orders", &redis_request(command, WRITES_ON));
+        let ws = redis_with(&redis_request(command, WRITES_ON));
         let findings = findings_of(&ws.root, "Orders");
         assert_eq!(rules_of(&findings), [(rule, Some("command"))]);
         assert_eq!(findings[0].at, Some(LintAt { line, column }), "{command}");
     }
+}
+
+#[test]
+fn given_a_redis_connection_that_is_not_there_when_linted_then_it_is_an_error() {
+    let ws = redis_beside(
+        &redis_request("GET a", ""),
+        "shop:\n  url: sqlite:shop.db\ncache:\n  url: sqlite:cache.db\n",
+    );
+    let findings = findings_of(&ws.root, "Orders");
+    assert_eq!(
+        rules_of(&findings),
+        [("redis-connection-unknown", Some("connection"))]
+    );
+    assert_eq!(
+        findings[0].message,
+        "\"cache\" is a SQL connection, not a Redis one"
+    );
 }

@@ -90,6 +90,7 @@ pub mod rules {
     pub const REDIS_MULTIPLE_COMMANDS: &str = "redis-multiple-commands";
     pub const REDIS_READ_ONLY: &str = "redis-read-only";
     pub const REDIS_STREAM_COMMAND: &str = "redis-stream-command";
+    pub const REDIS_CONNECTION_UNKNOWN: &str = "redis-connection-unknown";
     pub const MOCK_LEGACY: &str = "mock-legacy";
     pub const MOCK_MANIFEST: &str = "mock-manifest";
     pub const MOCK_NEEDS_NODE: &str = "mock-needs-node";
@@ -168,7 +169,6 @@ const NO_AUTH: &str = "noauth";
 const INHERIT_AUTH: &str = "inherit";
 const KAFKA_CONSUMER_MODE: &str = "consumer";
 const KAFKA_NEVER_STOP: &str = "never";
-const SQL_CONNECTION_FIELD: &str = "connection";
 const SQL_QUERY_FIELD: &str = "query";
 const REDIS_COMMAND_FIELD: &str = "command";
 /// What starts a Postman topic name that is a regular expression.
@@ -949,7 +949,7 @@ fn lint_request(entry: &RequestEntry, root: &str, specs: &DeclaredSpecs) -> Vec<
             findings
         }
         Protocol::Redis => {
-            let mut findings = lint_redis(request);
+            let mut findings = lint_redis(request, root);
             findings.extend(lint_scripts(request, chain::Protocol::Redis));
             findings
         }
@@ -961,7 +961,7 @@ fn lint_request(entry: &RequestEntry, root: &str, specs: &DeclaredSpecs) -> Vec<
 fn lint_sql(request: &Value, root: &str) -> Vec<LintFinding> {
     let mut findings = Vec::new();
     let name = request
-        .get(SQL_CONNECTION_FIELD)
+        .get(CONNECTION_FIELD)
         .and_then(Value::as_str)
         .unwrap_or_default();
     let mut dialect = Dialect::Mysql;
@@ -983,7 +983,7 @@ fn lint_sql(request: &Value, root: &str) -> Vec<LintFinding> {
         Err(error) => findings.push(finding(
             rules::SQL_CONNECTION_UNKNOWN,
             LintSeverity::Error,
-            Some(SQL_CONNECTION_FIELD),
+            Some(CONNECTION_FIELD),
             error.message,
             error.details.join("; "),
         )),
@@ -1026,8 +1026,31 @@ fn lint_sql(request: &Value, root: &str) -> Vec<LintFinding> {
     findings
 }
 
-/// A Redis request: a text that is not one command, and a command a run will refuse (record 138).
-fn lint_redis(request: &Value) -> Vec<LintFinding> {
+/// A Redis request: a connection the workspace does not define, a text that is not one command,
+/// and a command a run will refuse (record 138).
+fn lint_redis(request: &Value, root: &str) -> Vec<LintFinding> {
+    let name = request
+        .get(CONNECTION_FIELD)
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let mut findings = Vec::new();
+    // A templated name is only known once an environment resolves it, at run time.
+    if !is_templated(name)
+        && let Err(error) = load_connections(root).and_then(|all| all.redis(name).map(|_| ()))
+    {
+        findings.push(finding(
+            rules::REDIS_CONNECTION_UNKNOWN,
+            LintSeverity::Error,
+            Some(CONNECTION_FIELD),
+            error.message,
+            error.details.join("; "),
+        ));
+    }
+    findings.extend(lint_redis_command(request));
+    findings
+}
+
+fn lint_redis_command(request: &Value) -> Vec<LintFinding> {
     let text = request
         .get(REDIS_COMMAND_FIELD)
         .and_then(Value::as_str)

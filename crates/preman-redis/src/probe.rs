@@ -20,6 +20,17 @@ pub struct Tls {
     pub verified_host: Option<String>,
 }
 
+impl Tls {
+    /// The line the test pane shows, worded as a database's (`preman_sql::TlsFacts::describe`).
+    pub fn describe(&self) -> String {
+        let version = self.version.as_deref().unwrap_or("TLS");
+        match &self.verified_host {
+            Some(host) => format!("{version}, certificate matches {host}"),
+            None => format!("{version}, certificate not checked"),
+        }
+    }
+}
+
 /// A test that reached the server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Probe {

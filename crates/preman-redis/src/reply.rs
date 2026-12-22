@@ -31,7 +31,31 @@ pub enum Reply {
     },
 }
 
+/// `4 items`, `1 item`: `noun` in the number `count` needs.
+fn counted(count: usize, noun: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {noun}{plural}")
+}
+
 impl Reply {
+    /// The reply's kind and size in a few words, such as `String, 70 bytes`.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Status(_) => "Status".to_owned(),
+            Self::Error(_) => "Error".to_owned(),
+            Self::Integer(_) | Self::BigNumber(_) => "Integer".to_owned(),
+            Self::Bulk(bytes) | Self::Verbatim { text: bytes, .. } => {
+                format!("String, {}", counted(bytes.len(), "byte"))
+            }
+            Self::Null => "Nil".to_owned(),
+            Self::Array(items) => format!("Array, {}", counted(items.len(), "item")),
+            Self::Map(pairs) => format!("Map, {}", counted(pairs.len(), "field")),
+            Self::Set(items) => format!("Set, {}", counted(items.len(), "member")),
+            Self::Double(_) => "Double".to_owned(),
+            Self::Boolean(_) => "Boolean".to_owned(),
+        }
+    }
+
     /// What a script reads: a map as an object when its keys are text, an error as
     /// `{ "error": text }`, bytes that are not UTF-8 as base64.
     pub fn plain(&self) -> Value {
@@ -266,6 +290,23 @@ mod tests {
             );
             assert_eq!(reply.field("proto"), Some(&Reply::Integer(3)));
             assert_eq!(reply.field("redis"), None);
+        }
+    }
+
+    #[test]
+    fn given_replies_when_summed_up_then_kind_and_size_are_named() {
+        for (reply, summary) in [
+            (Reply::Bulk(b"a".to_vec()), "String, 1 byte"),
+            (Reply::Bulk(Vec::new()), "String, 0 bytes"),
+            (Reply::Null, "Nil"),
+            (Reply::Integer(3), "Integer"),
+            (
+                Reply::Array(vec![Reply::Null, Reply::Null]),
+                "Array, 2 items",
+            ),
+            (Reply::Map(vec![(Reply::Null, Reply::Null)]), "Map, 1 field"),
+        ] {
+            assert_eq!(reply.summary(), summary);
         }
     }
 }

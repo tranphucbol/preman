@@ -10,11 +10,13 @@ use preman_sql_url::masked;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ConnectionKind, ConnectionSpec, KafkaConnection, KafkaSasl, SASL_MECHANISMS, SchemaRegistry,
-    known_kinds, shown,
+    ConnectionKind, ConnectionSpec, KafkaConnection, KafkaSasl, RedisConnection, SASL_MECHANISMS,
+    SchemaRegistry, known_kinds, shown,
 };
 
 const NO_LOGIN: &str = "none";
+const SQL_EXAMPLE: &str = "mysql://app:{{ordersPw}}@localhost:3306/orders";
+const REDIS_EXAMPLE: &str = "redis://app:{{cachePw}}@localhost:6379/0";
 const TLS_OFF: &str = "off";
 const TLS_ENCRYPT: &str = "encrypt";
 const TLS_VERIFY: &str = "verify";
@@ -63,7 +65,7 @@ impl fmt::Debug for ConnectionFields {
 /// The fields a connection of `kind` has.
 fn takes(kind: ConnectionKind) -> &'static [&'static str] {
     match kind {
-        ConnectionKind::Sql => &["url"],
+        ConnectionKind::Sql | ConnectionKind::Redis => &["url"],
         ConnectionKind::Kafka => &["brokers", "tls", "sasl", "username", "password", "registry"],
     }
 }
@@ -106,15 +108,13 @@ impl ConnectionFields {
         let spec = match kind {
             ConnectionKind::Sql => {
                 let saved = saved.and_then(ConnectionSpec::as_sql).map(|sql| &sql.url);
-                let url = self.url.as_ref().or(saved).cloned().unwrap_or_default();
-                if url.trim().is_empty() {
-                    return Err(
-                        PremanError::new("a SQL connection needs a url").with_details([
-                            "for example mysql://app:{{ordersPw}}@localhost:3306/orders",
-                        ]),
-                    );
-                }
-                ConnectionSpec::sql(url)
+                ConnectionSpec::sql(self.url_of(kind, saved, SQL_EXAMPLE)?)
+            }
+            ConnectionKind::Redis => {
+                let saved = saved
+                    .and_then(ConnectionSpec::as_redis)
+                    .map(|redis| &redis.url);
+                ConnectionSpec::redis(self.url_of(kind, saved, REDIS_EXAMPLE)?)
             }
             ConnectionKind::Kafka => {
                 let mut kafka = saved
@@ -129,7 +129,25 @@ impl ConnectionFields {
         Ok(spec)
     }
 
-    /// The kind of the saved connection, the one named, or the one whose fields are given.
+    /// The url given, or the one `saved` holds.
+    fn url_of(
+        &self,
+        kind: ConnectionKind,
+        saved: Option<&String>,
+        example: &str,
+    ) -> Result<String, PremanError> {
+        let url = self.url.as_ref().or(saved).cloned().unwrap_or_default();
+        if url.trim().is_empty() {
+            return Err(
+                PremanError::new(format!("a {} connection needs a url", kind.label()))
+                    .with_details([format!("for example {example}")]),
+            );
+        }
+        Ok(url)
+    }
+
+    /// The kind of the saved connection, the one named, or the one whose fields are given. Two
+    /// kinds are one url each, and its scheme says which.
     fn kind_of(&self, saved: Option<&ConnectionSpec>) -> Result<ConnectionKind, PremanError> {
         let named = match &self.kind {
             Some(name) => Some(ConnectionKind::of_name(name).ok_or_else(|| {
@@ -156,6 +174,9 @@ impl ConnectionFields {
         }
         if let Some(named) = named {
             return Ok(named);
+        }
+        if self.url.as_deref().is_some_and(RedisConnection::owns) {
+            return Ok(ConnectionKind::Redis);
         }
         let given = self.given();
         ConnectionKind::ALL
@@ -320,6 +341,38 @@ mod tests {
             ConnectionSpec::Kafka(KafkaConnection::with_brokers([
                 "a:9093", "b:9093", "{{more}}"
             ]))
+        );
+    }
+
+    #[test]
+    fn given_a_redis_url_when_new_then_its_kind_needs_no_naming() {
+        let of = |kind: Option<&str>, url: &str| {
+            ConnectionFields {
+                kind: kind.map(str::to_owned),
+                url: some(url),
+                ..ConnectionFields::default()
+            }
+            .apply(None)
+            .map_err(|error| error.message)
+        };
+        for url in ["redis://localhost:6379", "rediss://app:{{pw}}@h/2"] {
+            assert_eq!(of(None, url), Ok(ConnectionSpec::redis(url)));
+        }
+        assert_eq!(
+            of(None, "{{cacheUrl}}"),
+            Ok(ConnectionSpec::sql("{{cacheUrl}}"))
+        );
+        assert_eq!(
+            of(Some("redis"), "{{cacheUrl}}"),
+            Ok(ConnectionSpec::redis("{{cacheUrl}}"))
+        );
+        assert_eq!(
+            of(Some("redis"), ""),
+            Err("a Redis connection needs a url".into())
+        );
+        assert_eq!(
+            of(Some("redis"), "mysql://h/db"),
+            Err("connection url \"mysql://h/db\" is not a Redis url".into())
         );
     }
 

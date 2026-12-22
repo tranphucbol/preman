@@ -113,6 +113,7 @@ fn of_kind<'a>(
     match kind {
         ConnectionKind::Sql => connections.sql(name).map(drop),
         ConnectionKind::Kafka => connections.kafka(name).map(drop),
+        ConnectionKind::Redis => connections.redis(name).map(drop),
     }?;
     connections.named(name)
 }

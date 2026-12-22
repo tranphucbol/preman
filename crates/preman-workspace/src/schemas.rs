@@ -342,6 +342,13 @@ pub static KAFKA_CONNECTION: Schema = Object(&[
     optional("label", Str),
 ]);
 
+/// A Redis server's entry (record 138).
+pub static REDIS_CONNECTION: Schema = Object(&[
+    field("kind", Str),
+    field("url", Str),
+    optional("label", Str),
+]);
+
 /// What can be read of an entry whose `kind` this preman does not know.
 pub static UNKNOWN_CONNECTION: Schema = Object(&[field("kind", Str)]);
 
