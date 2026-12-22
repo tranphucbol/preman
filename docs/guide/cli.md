@@ -199,7 +199,7 @@ descriptor` when it fell back to the embedded descriptor, or `schema reflection`
 - SQL requests on MySQL, TiDB, Postgres and SQLite, one statement each, through the connections in
   `.postman/connections.yaml`. A table of the rows is printed; a request with `mutationsEnabled`
   rolls back unless `--commit` is passed. See [Querying a database](sql.md)
-- Redis requests, one command each, on a [saved connection](connections.md#redis). A request with
+- [Redis requests](redis.md), one command each, on a [saved connection](connections.md#redis). A request with
   `mutationsEnabled` may change data, and there is no rollback: `--commit` does not apply
 - Collections and folders in Postman order
 - Repeated collection runs with JSON or CSV iteration data

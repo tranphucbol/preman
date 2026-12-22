@@ -1,0 +1,128 @@
+# Sending a Redis command
+
+A Redis request sends one command to a Redis server and shows its reply, from the desktop app or
+with `preman run`. Its scripts and tests read the reply the way an HTTP request's read its body.
+[Decision 138](../decisions/138-a-redis-request-holds-one-command.md) explains why it is built this
+way. Postman has no Redis request, so it does not open these files.
+
+## A request
+
+The server is a [saved connection](connections.md#redis) in `.postman/connections.yaml`, and the
+request names it:
+
+```yaml
+$kind: redis-request
+name: Session By User
+connection: sessions
+command: HGETALL session:{{userId}}
+settings:
+  timeoutMs: 30000
+  mutationsEnabled: false
+scripts:
+  - type: afterResponse
+    code: |
+      pm.test("the session is on iOS", () => pm.expect(pm.response.json().device).to.equal("ios"));
+```
+
+`connection` may be a `{{variable}}` too, to point the same requests at another server per
+environment.
+
+| Setting            | Default | What it does                                                                          |
+| ------------------ | ------- | ------------------------------------------------------------------------------------- |
+| `timeoutMs`        | `30000` | how long preman waits for the reply. `0` waits for ever                               |
+| `mutationsEnabled` | `false` | off, a command that changes data is refused; on, it is sent and cannot be rolled back |
+
+## The command
+
+Words are split and quoted as `redis-cli` does it: `"..."` with escapes such as `\n` and `\x00`,
+and `'...'` for text taken as it is. Blank lines and lines that start with `#` may stand around the
+command.
+
+A request holds one command. A line break inside quotes is part of the argument; any other line
+break ends the command, and a second one is an error that names its line. To send several commands,
+make a folder of requests. Each request opens its own connection, so `MULTI`, `WATCH` and `SELECT`
+have no effect on the next one; steps that must happen together go in a script with `EVAL`.
+
+The command is split before its `{{variables}}` are filled in, so a value with a space or a quote
+stays inside the argument it is written in.
+
+## Commands that change data
+
+With `mutationsEnabled` off, preman refuses these before it connects, with exit `3`:
+
+- a command that writes, such as `SET`, `DEL`, `PUBLISH` or `FLUSHALL`;
+- a script (`EVAL`, `EVALSHA`, `FCALL`), since it may write. `EVAL_RO`, `EVALSHA_RO` and `FCALL_RO`
+  run;
+- server administration, such as `CONFIG`, `SHUTDOWN` or `ACL SETUSER`;
+- a command preman does not know.
+
+With it on, the command is sent as it is. `--commit` does not apply, because Redis has no
+transaction to roll back. Over [MCP](mcp.md) a Redis request is always read-only, whatever its
+settings say.
+
+This guards against a slip. A server that must not be written to needs a user that cannot write.
+
+`SUBSCRIBE`, `PSUBSCRIBE`, `SSUBSCRIBE` and `MONITOR` are always refused: they keep the connection
+open, and a request waits for one reply.
+
+## In the app
+
+**New request** → **Redis** makes one. The bar holds the connection's name and **Run**, which turns
+into **Cancel** while the command waits. The tabs are **Command**, **Scripts**, **Settings**, with
+**Allow writes** and the timeout, and **YAML**.
+
+**Reply** says what kind of value came back and shows it:
+
+| Reply                    | Shown as                                                                           |
+| ------------------------ | ---------------------------------------------------------------------------------- |
+| a string                 | its text; JSON is laid out and highlighted, and **Copy reply** copies the original |
+| a number                 | the figure                                                                         |
+| nothing, for no such key | `nil`, which is not an empty string                                                |
+| a list or a set          | one value per row                                                                  |
+| a hash                   | a row per field                                                                    |
+| a stream's entries       | a row per entry, with a column for each field any of them has                      |
+
+Click a cell to see its whole value. A server older than Redis 6 answers a hash as a flat list;
+preman shows the reply to `HGETALL` as fields all the same.
+
+When the server answers with an error, its code, such as `WRONGTYPE`, stands beside the message.
+
+## From the terminal
+
+```console
+$ preman run "shop/Order Fields" -e local
+shop/Order Fields  →  REDIS cache
+Redis 7.4.1 at redis://127.0.0.1:6379/2
+
+✓ OK Map, 2 fields 1ms
+note    gift wrap, "fragile"
+status  paid
+
+✓ the order is paid
+1 test · 1 passed
+```
+
+`--json` carries the reply with the type of each value.
+
+## Scripts and tests
+
+| In a script           | Is                                                                    |
+| --------------------- | --------------------------------------------------------------------- |
+| `pm.response.json()`  | the reply: a string, a number, `null`, a list, or a hash as an object |
+| `pm.response.text()`  | a string reply as it is; any other as JSON                            |
+| `pm.request.body.raw` | the command; a pre-request script that changes it runs that           |
+
+Integers past 2^53 arrive as strings, so no digit is lost, and bytes that are not UTF-8 arrive as
+base64. After an error reply the post-response scripts are skipped.
+
+A reply is read up to 10 MiB. Past that preman stops reading and shows the start.
+
+## Exit codes
+
+| Code | When                                                                                      |
+| ---- | ----------------------------------------------------------------------------------------- |
+| `0`  | the server replied, `nil` included                                                        |
+| `1`  | the request, its connection or a token is wrong, or the command is one that is never sent |
+| `2`  | the server could not be reached, TLS failed, or no reply came within the timeout          |
+| `3`  | the server answered with an error or refused the login, or preman refused a write         |
+| `4`  | the server replied and a `pm.test` failed                                                 |

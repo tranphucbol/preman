@@ -81,11 +81,7 @@ connection: order_cache
 command: HGETALL order:{{orderId}}
 ```
 
-It may be quoted as in `redis-cli`, and a `{{variable}}` always stays inside the argument it is
-written in. A command that changes data is refused unless the request sets
-`settings.mutationsEnabled: true`, and an agent's run refuses it even then. A command that keeps the
-connection open, such as `SUBSCRIBE` or `MONITOR`, is always refused.
-[Decision 138](../decisions/138-a-redis-request-holds-one-command.md) explains these rules.
+See [Sending a Redis command](redis.md) for what it may send and how the reply reads.
 
 ## In the window
 

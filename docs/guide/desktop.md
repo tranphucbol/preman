@@ -120,6 +120,13 @@ The sidebar's **Connections** section lists databases and Kafka clusters. It ope
 edit its fields, **Test** it and see the requests that use it
 ([Editing connections](sql.md#editing-connections), [Kafka in the window](connections.md#in-the-window)).
 
+## A Redis request
+
+A Redis request shows **REDIS** where an HTTP request shows its method. Its bar holds the
+connection's name and **Run**. **Command** holds one command, **Settings** the timeout and **Allow
+writes**, and **Reply** shows a string, a figure, or a grid for a list, a hash or a stream. A write
+that is allowed cannot be rolled back. See [Sending a Redis command](redis.md).
+
 ## A Kafka request
 
 A Kafka request shows **PRODUCE** or **CONSUME** where an HTTP request shows its method, in the

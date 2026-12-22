@@ -43,6 +43,9 @@ kind it runs. Everything Redis lives in one engine crate, `preman-redis`. Plan 0
   that does not know it. TLS is preman-tls's config, as for HTTP and gRPC.
 - **A reply is read up to 10 MiB**, the size history keeps. Past that preman stops reading, returns
   the start and marks it cut.
+- **The window shapes the reply by its type.** A string is shown as text, a number as a figure, and a
+  list, a hash and a stream in SQL's grid. Over RESP2, where a hash is a flat list, the page reads
+  the command's name (`HGETALL`) and an entry's shape (an id and its fields) instead.
 - **One node.** Cluster and Sentinel are out. A `MOVED` or `ASK` is shown as the error it is, with a
   detail that says preman does not follow it.
 
@@ -84,7 +87,7 @@ reads, because it returns the server's password.
   needs an ACL user that cannot write.
 - A write that times out may have run. The error says so and names the command.
 - Over RESP2 a map arrives as a flat array, so `HGETALL` has one shape on Redis 6 and later and another
-  before it. The result names the protocol; plan 041 has the display shape such replies by command.
+  before it. The result names the protocol, and a script sees the list: only the window reshapes it.
 - Sockets on a path, a client-side cache, Cluster and Sentinel are not supported. A Sentinel's own port
   answers its commands like any server.
 - Tests run against `preman-redis-fake`, a server in the test process. The live tests are

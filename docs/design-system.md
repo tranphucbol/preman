@@ -322,7 +322,7 @@ same violations when it writes the themes. A theme is not a set of
 preferences; it is a set of numbers that pass. Decision 20 is why.
 
 What that buys the rules below: they still hold. `text-glyph` clears 3:1 in every theme because the
-generator solves for it rather than reading it, and the method colours stay seven recognisably
+generator solves for it rather than reading it, and the method colours stay nine recognisably
 different things because the generator repairs them until they are.
 
 **`text-glyph` is never text.** It clears 3:1, which is WCAG 1.4.11 for a non-text control and is
@@ -341,7 +341,9 @@ alone too: a glyph is the regular weight, and the one filled path, `WARNING_FILL
 Phosphor has no mark per protocol, so `HTTP_REQUEST` (a request out, a response back),
 `GRPC_REQUEST` (one plug) and `KAFKA_REQUEST` (a broker and its topics) are drawn for preman on
 Phosphor's grid: 256 units, a 16-unit stroke with round ends, one filled path. A new kind glyph is
-drawn the same way and checked at 16px beside its Phosphor neighbours. The tint is the kind's method
+drawn the same way and checked at 16px beside its Phosphor neighbours. `REDIS_REQUEST` is the one
+product's mark among them, scaled to the same grid: that kind reaches one product, and the mark
+wears the verb's colour like the others. The tint is the kind's method
 token: HTTP takes `GET`'s, since a new HTTP request starts as one. The sidebar's **New request**
 submenu, the `+` form's Type and a flow's request card all read it, so a kind looks the same
 wherever it is picked or shown.
@@ -357,7 +359,8 @@ and three copies of the map is how one of them ends up a shade off.
 `--color-method-kafka` is the seventh verb, Kafka's `PRODUCE` and `CONSUME`. It lives in
 `VERB_TOKENS`, not `COLOR_TOKENS`, because the six there are frozen against the TypeScript
 generator; `generate.rs` picks it after the six without moving them — the palette's orange when it
-stands apart, else the nearest colour that does — and the audit holds all seven pairwise distinct.
+stands apart, else the nearest colour that does. `--color-method-sql` and `--color-method-redis`, a
+rose, are picked after it in the same way, and the audit holds all nine pairwise distinct.
 
 The five `--color-brand-*` tokens are the databases a SQL request reaches: MySQL, MariaDB, TiDB,
 Postgres and SQLite, in `BRAND_TOKENS` (record 133). A logo is drawn in its product's colour, so
