@@ -5089,6 +5089,7 @@ dependencies = [
  "indexmap 2.14.2",
  "notify",
  "preman-auth",
+ "preman-connection",
  "preman-errors",
  "preman-grpc",
  "preman-http",
@@ -5129,6 +5130,16 @@ dependencies = [
  "preman-golden",
  "preman-vars",
  "preman-yaml",
+ "serde_json",
+]
+
+[[package]]
+name = "preman-connection"
+version = "0.1.0"
+dependencies = [
+ "preman-errors",
+ "preman-sql-url",
+ "serde",
  "serde_json",
 ]
 
@@ -5348,6 +5359,7 @@ version = "0.1.0"
 dependencies = [
  "apache-avro",
  "base64 0.22.1",
+ "preman-connection",
  "preman-errors",
  "preman-http",
  "preman-json",
@@ -5450,6 +5462,7 @@ dependencies = [
 name = "preman-protocol"
 version = "0.1.0"
 dependencies = [
+ "preman-connection",
  "preman-flow",
  "preman-history",
  "preman-mock",
@@ -5607,6 +5620,7 @@ version = "0.1.0"
 dependencies = [
  "icu_collator",
  "indexmap 2.14.2",
+ "preman-connection",
  "preman-errors",
  "preman-golden",
  "preman-tls",

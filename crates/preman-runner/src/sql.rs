@@ -117,7 +117,7 @@ pub(crate) fn run_sql_request(
     let mut warnings = chain.warnings.clone();
     let connections = load_connections(&options.workspace.root)?;
     let name = resolve(&connection_authored, store, CONNECTION_LABEL)?;
-    let connection = connections.named(&name)?;
+    let connection = connections.sql(&name)?;
     let url = resolve(&connection.url, store, CONNECTION_LABEL)?;
     let dialect = Dialect::of_url(&url)?;
     let bound = preman_sql::bind::bind(&query_text, dialect, &mut |token| {

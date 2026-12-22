@@ -128,7 +128,7 @@ fn mask_hops(authored_url: &str, hops: &mut [SqlHop]) {
     }
 }
 
-/// Every connection the workspace at `root` names, in the file's order, each url read in
+/// Every database the workspace at `root` names, in the file's order, each url read in
 /// `environment` so the picker can name the product a `{{variable}}` url reaches.
 pub fn list_connections(
     root: &str,
@@ -142,8 +142,9 @@ pub fn list_connections(
     connections
         .list
         .iter()
-        .map(|connection| {
-            let url = read_in(&store, &connection.url)?;
+        .filter_map(|connection| Some((connection, connection.spec.as_sql()?)))
+        .map(|(connection, sql)| {
+            let url = read_in(&store, &sql.url)?;
             Ok(SqlConnectionInfo {
                 name: connection.name.clone(),
                 label: connection.label.clone(),
@@ -153,7 +154,7 @@ pub fn list_connections(
                     .then(|| Brand::of_url(&url.text))
                     .flatten()
                     .map(Brand::slug),
-                url: mask_password(&connection.url),
+                url: mask_password(&sql.url),
             })
         })
         .collect()
@@ -187,8 +188,11 @@ fn target_in(
     if !name.known() || name.text.trim().is_empty() {
         return Ok(target);
     }
-    let connection = match connections.named(&name.text) {
-        Ok(connection) => connection,
+    let named = connections
+        .sql(&name.text)
+        .and_then(|sql| Ok((connections.named(&name.text)?, sql)));
+    let (connection, sql) = match named {
+        Ok(named) => named,
         Err(error) => {
             target.connection = Some(name.text);
             target.problem = Some(error.message);
@@ -197,9 +201,9 @@ fn target_in(
     };
     target.connection = Some(connection.name.clone());
     target.label = connection.label.clone();
-    let url = read_in(store, &connection.url)?;
+    let url = read_in(store, &sql.url)?;
     let mut url_hops = url.hops.clone();
-    mask_hops(&connection.url, &mut url_hops);
+    mask_hops(&sql.url, &mut url_hops);
     target.hops.extend(url_hops);
     target.missing.extend(url.missing.iter().cloned());
     if !url.known() {

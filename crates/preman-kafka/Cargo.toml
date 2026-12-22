@@ -30,6 +30,7 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 url.workspace = true
 
 [dev-dependencies]
+preman-connection.workspace = true
 preman-kafka-fake.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "macros"] }

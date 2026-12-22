@@ -1,5 +1,6 @@
 //! Catalogs to show before there is an engine to build one.
 
+use crate::connection::ConnectionSpec;
 use crate::mock::{
     AmbiguousCandidate, AnswerKind, BodyEncoding, CapturedCall, CapturedHeader, CapturedResponse, MOCK_PREVIEW_BYTES,
     MockConflict, MockRoute, MockRouteExample, MockRouteTable, MockSettings, MockState, MockStatus, SavedExample,
@@ -267,8 +268,8 @@ pub fn sql_target(connection: &str) -> crate::SqlTarget {
     }
 }
 
-/// The sample's connections read in an environment, as `sql-connection-places` answers.
-pub fn sql_connection_places() -> Vec<crate::connection::ConnectionPlace> {
+/// The sample's connections read in an environment, as `connection-places` answers.
+pub fn connection_places() -> Vec<crate::connection::ConnectionPlace> {
     sql_connections()
         .into_iter()
         .map(|connection| crate::connection::ConnectionPlace {
@@ -276,34 +277,36 @@ pub fn sql_connection_places() -> Vec<crate::connection::ConnectionPlace> {
             database: connection.dialect,
             name: connection.name,
             label: connection.label,
-            url: connection.url,
+            spec: ConnectionSpec::sql(connection.url),
             missing: Vec::new(),
         })
         .collect()
 }
 
 /// One sample connection as its tab reads it; the sample keeps no password.
-pub fn sql_connection(name: &str) -> Option<crate::connection::ConnectionDetail> {
+pub fn connection(name: &str) -> Option<crate::connection::ConnectionDetail> {
     sql_connections()
         .into_iter()
         .find(|connection| connection.name == name)
         .map(|connection| crate::connection::ConnectionDetail {
             name: connection.name,
             label: connection.label,
-            url: connection
-                .url
-                .replace(crate::connection::url::MASKED_PASSWORD, "{{ordersPw}}"),
+            spec: ConnectionSpec::sql(
+                connection
+                    .url
+                    .replace(crate::connection::url::MASKED_PASSWORD, "{{ordersPw}}"),
+            ),
             variables: Vec::new(),
         })
 }
 
-/// What a test of any url finds in the sample: a server that answered.
-pub fn sql_connection_test(url: &str) -> crate::connection::ConnectionTest {
+/// What a test of any connection finds in the sample: a server that answered.
+pub fn connection_test(spec: &ConnectionSpec) -> crate::connection::ConnectionTest {
     crate::connection::ConnectionTest {
         ok: true,
         duration_ms: 38,
         server: Some("MySQL 8.4.13".to_owned()),
-        reached: Some(crate::connection::url::masked(url)),
+        reached: spec.masked().as_sql().map(|sql| sql.url.clone()),
         tls: Some("Off".to_owned()),
         message: None,
         detail: None,
@@ -312,22 +315,16 @@ pub fn sql_connection_test(url: &str) -> crate::connection::ConnectionTest {
     }
 }
 
-/// The sample moves no file: the url with the variable in the password's place.
-pub fn sql_moved_password(name: &str, url: &str) -> crate::connection::MovedPassword {
+/// The sample moves no file: the connection with the variable in the password's place.
+pub fn moved_password(name: &str, mut spec: ConnectionSpec) -> crate::connection::MovedPassword {
     let variable = crate::connection::url::password_variable(name);
-    let url = match crate::connection::url::parse(url) {
-        Some(mut parts) => {
-            parts.password = format!("{{{{{variable}}}}}");
-            parts.compose()
-        }
-        None => url.to_owned(),
-    };
-    crate::connection::MovedPassword { variable, url }
+    spec.set_password(&format!("{{{{{variable}}}}}"));
+    crate::connection::MovedPassword { variable, spec }
 }
 
-/// In the sample every variable of a url is set in the environment, which is personal.
-pub fn sql_connection_sources(url: &str, environment: Option<&str>) -> Vec<crate::connection::VariableSource> {
-    crate::connection::url::token_names(url)
+/// In the sample every variable of a connection is set in the environment, which is personal.
+pub fn connection_sources(spec: &ConnectionSpec, environment: Option<&str>) -> Vec<crate::connection::VariableSource> {
+    spec.token_names()
         .into_iter()
         .map(|token| crate::connection::VariableSource {
             token,

@@ -175,8 +175,8 @@ impl Engine {
             EngineCall::SqlFinish { commit, .. } => {
                 EngineResponse::ok(id, &if commit { "committed" } else { "rolled-back" })
             }
-            EngineCall::SqlConnectionPlaces { .. } => EngineResponse::ok(id, &sample::sql_connection_places()),
-            EngineCall::SqlConnectionRead { name, .. } => match sample::sql_connection(&name) {
+            EngineCall::ConnectionPlaces { .. } => EngineResponse::ok(id, &sample::connection_places()),
+            EngineCall::ConnectionRead { name, .. } => match sample::connection(&name) {
                 Some(detail) => EngineResponse::ok(id, &detail),
                 None => EngineResponse::err(
                     id,
@@ -188,19 +188,17 @@ impl Engine {
                 ),
             },
             // The sample writes no file: a save, a copy or a delete is answered as done.
-            EngineCall::SqlConnectionSave { .. } | EngineCall::SqlConnectionDelete { .. } => {
-                EngineResponse::ok(id, &())
-            }
-            EngineCall::SqlConnectionDuplicate { name } => EngineResponse::ok(id, &format!("{name}_copy")),
-            EngineCall::SqlConnectionTest { url, .. } => EngineResponse::ok(id, &sample::sql_connection_test(&url)),
-            EngineCall::SqlConnectionUsedBy { .. } => {
+            EngineCall::ConnectionSave { .. } | EngineCall::ConnectionDelete { .. } => EngineResponse::ok(id, &()),
+            EngineCall::ConnectionDuplicate { name } => EngineResponse::ok(id, &format!("{name}_copy")),
+            EngineCall::ConnectionTest { spec, .. } => EngineResponse::ok(id, &sample::connection_test(&spec)),
+            EngineCall::ConnectionUsedBy { .. } => {
                 EngineResponse::ok(id, &Vec::<protocol::connection::ConnectionUse>::new())
             }
-            EngineCall::SqlConnectionMovePassword { name, url, .. } => {
-                EngineResponse::ok(id, &sample::sql_moved_password(&name, &url))
+            EngineCall::ConnectionMovePassword { name, spec, .. } => {
+                EngineResponse::ok(id, &sample::moved_password(&name, spec))
             }
-            EngineCall::SqlConnectionSources { url, environment } => {
-                EngineResponse::ok(id, &sample::sql_connection_sources(&url, environment.as_deref()))
+            EngineCall::ConnectionSources { spec, environment } => {
+                EngineResponse::ok(id, &sample::connection_sources(&spec, environment.as_deref()))
             }
             EngineCall::Variables { environment, .. } => {
                 EngineResponse::ok(id, &sample::variables(environment.as_deref()))

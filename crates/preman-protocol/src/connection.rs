@@ -1,9 +1,13 @@
-//! What the engine answers about the connections of `.postman/connections.yaml` (record 134),
-//! mirroring `preman_api::connections`. The url's fields and their sync with the url are
-//! `preman-sql-url`, re-exported here so the page splits and composes a url without a round trip.
+//! What the engine answers about the connections of `.postman/connections.yaml` (records 134 and
+//! 137), mirroring `preman_api::connections`. What a connection holds is `preman-connection`, the
+//! same type in the engine and the page, and a url's fields and their sync with it are
+//! `preman-sql-url`: both re-exported here, so the page edits either without a round trip.
 
 use serde::{Deserialize, Serialize};
 
+pub use preman_connection::{
+    ConnectionKind, ConnectionSpec, KafkaConnection, KafkaSasl, SASL_MECHANISMS, SchemaRegistry, SqlConnection,
+};
 pub use preman_sql_url as url;
 
 /// Where a `{{variable}}` takes its value from.
@@ -27,12 +31,12 @@ pub struct ConnectionPlace {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// As written, the password masked.
-    pub url: String,
-    /// The resolved url's database: `mysql`, `mariadb`, `tidb`, `postgres` or `sqlite`.
+    /// As written, its passwords masked.
+    pub spec: ConnectionSpec,
+    /// The database of a SQL connection's resolved url: `mysql`, `mariadb`, `tidb`, `postgres` or `sqlite`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
-    /// `host:port`, or a SQLite connection's file.
+    /// `host:port`, a SQLite connection's file, or a cluster's first broker (`host:port +2`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<String>,
     #[serde(default)]
@@ -46,8 +50,8 @@ pub struct ConnectionDetail {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// As written, password included: the tab writes it back and masks it itself.
-    pub url: String,
+    /// As written, passwords included: the tab writes it back and masks it itself.
+    pub spec: ConnectionSpec,
     #[serde(default)]
     pub variables: Vec<VariableSource>,
 }
@@ -76,7 +80,7 @@ pub struct ConnectionTest {
     pub variable: Option<VariableSource>,
 }
 
-/// A SQL request that reaches a connection.
+/// A request that reaches a connection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionUse {
@@ -89,10 +93,11 @@ pub struct ConnectionUse {
     pub through: Option<String>,
 }
 
-/// A password moved into a personal environment: the variable that holds it, and the url naming it.
+/// A password moved into a personal environment: the variable that holds it, and the
+/// connection naming it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MovedPassword {
     pub variable: String,
-    pub url: String,
+    pub spec: ConnectionSpec,
 }

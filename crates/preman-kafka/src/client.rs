@@ -289,6 +289,11 @@ mod tests {
     const REFUSED: &str = "IO error: Connection refused (os error 61)";
 
     #[test]
+    fn given_the_mechanisms_a_connection_offers_when_compared_then_the_client_speaks_the_same() {
+        assert_eq!(preman_connection::SASL_MECHANISMS, SASL_MECHANISMS);
+    }
+
+    #[test]
     fn given_a_refused_attempt_when_the_timeout_ends_the_connect_then_it_could_not_connect() {
         let error = gave_up(BROKER, TIMEOUT, Some(REFUSED.to_owned()));
 

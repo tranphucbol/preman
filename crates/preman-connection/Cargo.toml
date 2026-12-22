@@ -1,0 +1,19 @@
+[package]
+name = "preman-connection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "A saved connection of .postman/connections.yaml as one value per kind (record 137): what a database and a Kafka cluster hold, where their {{variables}} and passwords are, and what a save refuses. Pure, so the page builds it for wasm"
+
+[dependencies]
+preman-errors.workspace = true
+preman-sql-url.workspace = true
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

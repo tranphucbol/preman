@@ -8,6 +8,7 @@ license.workspace = true
 description = "Rust port of `packages/core/src/workspace/`"
 
 [dependencies]
+preman-connection.workspace = true
 preman-tls.workspace = true
 preman-errors.workspace = true
 preman-yaml.workspace = true

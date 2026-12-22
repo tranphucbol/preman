@@ -1,16 +1,20 @@
-//! `.postman/connections.yaml`: the databases a workspace's SQL requests name (record 131).
+//! `.postman/connections.yaml`: the databases and Kafka clusters a workspace's requests name
+//! (records 131 and 137).
 //!
-//! A request names a connection instead of holding its url, so the url's `{{vars}}` (a password
-//! in a personal environment, say) are written once and the committed request carries no host.
+//! A request names a connection instead of holding its address and login, so the `{{vars}}` in
+//! them (a password in a personal environment, say) are written once and the committed request
+//! carries no host.
 
+use preman_connection::{ConnectionKind, ConnectionSpec, KafkaConnection, SqlConnection};
 use preman_errors::PremanError;
-use preman_yaml::check::safe_parse;
-use preman_yaml::edit_in::{Step, delete_in, rename_key_in, set_in};
-use preman_yaml::emit::{self, Ctx, stringify};
-use preman_yaml::parse::{Kind, Mode, parse, parse_document};
+use preman_yaml::check::{Issue, safe_parse};
+use preman_yaml::edit_in::{Step, delete_in, rename_key_in};
+use preman_yaml::emit::stringify;
+use preman_yaml::parse::{Mode, parse};
 use preman_yaml::{Map, Value};
 
 use super::atomic::write_file_atomic;
+use super::connection_entry;
 use super::discover::{ROOT_PATH, or_empty};
 use super::path;
 use super::paths::DOT_POSTMAN_DIR;
@@ -22,9 +26,9 @@ pub const CONNECTIONS_FILE_NAME: &str = "connections.yaml";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Connection {
     pub name: String,
-    /// The url as written, `{{vars}}` unresolved.
-    pub url: String,
     pub label: Option<String>,
+    /// What it reaches and how, as written: `{{vars}}` unresolved.
+    pub spec: ConnectionSpec,
 }
 
 /// The connections in file order, and the directory a relative `sqlite:` path resolves against:
@@ -36,26 +40,78 @@ pub struct Connections {
 }
 
 impl Connections {
-    /// The connection a request names; an unknown name lists the ones there are.
+    /// The connection called `name`, of any kind; an unknown name lists the ones there are.
     pub fn named(&self, name: &str) -> Result<&Connection, PremanError> {
-        self.list.iter().find(|c| c.name == name).ok_or_else(|| {
-            let known = if self.list.is_empty() {
-                format!("{DOT_POSTMAN_DIR}/{CONNECTIONS_FILE_NAME} defines no connections")
-            } else {
-                format!(
-                    "connections: {}",
-                    self.list
-                        .iter()
-                        .map(|c| c.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            };
-            PremanError::new(format!("no connection named \"{name}\"")).with_details([
-                known,
-                format!("add it to {DOT_POSTMAN_DIR}/{CONNECTIONS_FILE_NAME} with a url"),
-            ])
+        self.find(name)
+            .ok_or_else(|| self.not_found(name, None, ConnectionKind::Sql))
+    }
+
+    /// The database a SQL request names.
+    pub fn sql(&self, name: &str) -> Result<&SqlConnection, PremanError> {
+        self.of_kind(name, ConnectionKind::Sql, ConnectionSpec::as_sql)
+    }
+
+    /// The cluster a Kafka request names.
+    pub fn kafka(&self, name: &str) -> Result<&KafkaConnection, PremanError> {
+        self.of_kind(name, ConnectionKind::Kafka, ConnectionSpec::as_kafka)
+    }
+
+    fn find(&self, name: &str) -> Option<&Connection> {
+        self.list.iter().find(|c| c.name == name)
+    }
+
+    fn of_kind<'a, T>(
+        &'a self,
+        name: &str,
+        kind: ConnectionKind,
+        typed: impl Fn(&'a ConnectionSpec) -> Option<&'a T>,
+    ) -> Result<&'a T, PremanError> {
+        let Some(connection) = self.find(name) else {
+            return Err(self.not_found(name, Some(kind), kind));
+        };
+        typed(&connection.spec).ok_or_else(|| {
+            PremanError::new(format!(
+                "\"{name}\" is a {} connection, not a {} one",
+                connection.spec.kind_label(),
+                kind.label()
+            ))
+            .with_details([self.known(Some(kind))])
         })
+    }
+
+    /// `only` limits the names listed to one kind; `wanted` is what the hint says to add.
+    fn not_found(
+        &self,
+        name: &str,
+        only: Option<ConnectionKind>,
+        wanted: ConnectionKind,
+    ) -> PremanError {
+        PremanError::new(format!("no connection named \"{name}\"")).with_details([
+            self.known(only),
+            format!(
+                "add it to {DOT_POSTMAN_DIR}/{CONNECTIONS_FILE_NAME} with {}",
+                wanted.needs()
+            ),
+        ])
+    }
+
+    fn known(&self, only: Option<ConnectionKind>) -> String {
+        let names: Vec<&str> = self
+            .list
+            .iter()
+            .filter(|c| only.is_none() || c.spec.kind() == only)
+            .map(|c| c.name.as_str())
+            .collect();
+        match (names.is_empty(), only) {
+            (false, _) => format!("connections: {}", names.join(", ")),
+            (true, Some(kind)) if !self.list.is_empty() => format!(
+                "{DOT_POSTMAN_DIR}/{CONNECTIONS_FILE_NAME} defines no {} connections",
+                kind.label()
+            ),
+            (true, _) => {
+                format!("{DOT_POSTMAN_DIR}/{CONNECTIONS_FILE_NAME} defines no connections")
+            }
+        }
     }
 }
 
@@ -77,34 +133,33 @@ pub fn load_connections(root: &str) -> Result<Connections, PremanError> {
     let raw = read_utf8(&file)
         .and_then(|text| parse(&text, Mode::Strict))
         .map_err(|message| PremanError::new(format!("failed to parse {file}: {message}")))?;
-    let data = safe_parse(&CONNECTIONS_FILE, &or_empty(raw)).map_err(|issues| {
+    let unexpected = |issues: Vec<Issue>| {
         PremanError::new(format!("unexpected shape in {file}"))
             .with_details(issues.iter().map(|i| i.line(ROOT_PATH)))
-    })?;
-    let list = data
-        .as_map()
-        .map(|map| {
-            map.iter()
-                .map(|(name, entry)| Connection {
-                    name: name.clone(),
-                    url: entry
-                        .get("url")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    label: entry
-                        .get("label")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    Ok(Connections { list, base_dir })
+    };
+    let data = safe_parse(&CONNECTIONS_FILE, &or_empty(raw)).map_err(unexpected)?;
+    let mut list = Vec::new();
+    let mut issues = Vec::new();
+    for (name, entry) in data.as_map().into_iter().flat_map(Map::iter) {
+        match connection_entry::read(entry) {
+            Ok((spec, label)) => list.push(Connection {
+                name: name.clone(),
+                label,
+                spec,
+            }),
+            Err(found) => issues.extend(found.into_iter().map(|mut issue| {
+                issue.path.insert(0, name.clone());
+                issue
+            })),
+        }
+    }
+    if issues.is_empty() {
+        Ok(Connections { list, base_dir })
+    } else {
+        Err(unexpected(issues))
+    }
 }
 
-const URL_KEY: &str = "url";
-const LABEL_KEY: &str = "label";
 const COPY_SUFFIX: &str = "_copy";
 const FIRST_NUMBERED_COPY: u32 = 2;
 const COPY_LIMIT: u32 = 100;
@@ -113,7 +168,8 @@ const COPY_LIMIT: u32 = 100;
 const TOKEN_BRACES: [&str; 2] = ["{{", "}}"];
 
 /// Creates a connection (`previous` is `None`) or saves an existing one under `previous`, renamed
-/// when `connection.name` differs. Only the values that changed are spliced, so every other byte of
+/// when `connection.name` differs. A saved connection keeps its kind: the requests that name it
+/// are of that kind. Only the values that changed are spliced, so every other byte of
 /// `.postman/connections.yaml` stays as it was (record 069).
 pub fn save_connection(
     root: &str,
@@ -121,6 +177,7 @@ pub fn save_connection(
     connection: &Connection,
 ) -> Result<(), PremanError> {
     let name = checked_name(&connection.name)?;
+    connection.spec.check()?;
     let existing = load_connections(root)?;
     let file = connections_path(root);
     let mut text = current_text(&file)?;
@@ -128,6 +185,9 @@ pub fn save_connection(
     let before = match previous {
         Some(previous) => {
             let found = existing.named(previous)?.clone();
+            if found.spec.kind() != connection.spec.kind() {
+                return Err(other_kind(&found, &connection.spec));
+            }
             if previous != name {
                 if taken(name) {
                     return Err(already_exists(name));
@@ -144,30 +204,23 @@ pub fn save_connection(
         }
     };
     let label = connection.label.as_deref().filter(|l| !l.trim().is_empty());
-    let Some(before) = before else {
-        write_file_atomic(&file, &appended(&text, name, &connection.url, label))?;
-        return Ok(());
+    let after = connection_entry::written(&connection.spec, label);
+    let written = match before {
+        Some(before) => {
+            let before = connection_entry::written(&before.spec, before.label.as_deref());
+            edit(
+                &file,
+                connection_entry::splice(&text, name, &before, &after),
+            )?
+        }
+        None => appended(&text, name, after),
     };
-    if before.url != connection.url {
-        text = set_value(&file, &text, name, URL_KEY, &connection.url)?;
-    }
-    if label != before.label.as_deref() {
-        text = match label {
-            Some(label) => set_value(&file, &text, name, LABEL_KEY, label)?,
-            None => edit(&file, delete_in(&text, &[key(name), key(LABEL_KEY)]))?,
-        };
-    }
-    write_file_atomic(&file, &text)
+    write_file_atomic(&file, &written)
 }
 
 /// `text` with a new entry after its last line, every byte before it kept: the splice would carry
 /// a comment on the last line down to the new entry's.
-fn appended(text: &str, name: &str, url: &str, label: Option<&str>) -> String {
-    let mut entry = Map::new();
-    entry.insert(URL_KEY, Value::Str(url.to_owned()));
-    if let Some(label) = label {
-        entry.insert(LABEL_KEY, Value::Str(label.to_owned()));
-    }
+fn appended(text: &str, name: &str, entry: Map) -> String {
     let mut document = Map::new();
     document.insert(name, Value::Map(entry));
     let block = stringify(&Value::Map(document));
@@ -176,49 +229,6 @@ fn appended(text: &str, name: &str, url: &str, label: Option<&str>) -> String {
     }
     let separator = if text.ends_with('\n') { "" } else { "\n" };
     format!("{text}{separator}{block}")
-}
-
-/// Replaces the scalar under `name.field` in its own quoting style, or adds the field when the
-/// entry has none.
-fn set_value(
-    file: &str,
-    text: &str,
-    name: &str,
-    field: &str,
-    value: &str,
-) -> Result<String, PremanError> {
-    let doc = parse_document(text, Mode::Strict)
-        .map_err(|message| PremanError::new(format!("failed to parse {file}: {message}")))?;
-    let scalar = doc
-        .root
-        .as_ref()
-        .and_then(|root| root.pair(name))
-        .and_then(|(_, entry)| entry.pair(field))
-        .map(|(_, node)| node)
-        .filter(|node| matches!(node.kind, Kind::Scalar { .. }));
-    let Some(node) = scalar else {
-        return edit(
-            file,
-            set_in(
-                text,
-                &[key(name), key(field)],
-                &Value::Str(value.to_owned()),
-            ),
-        );
-    };
-    let Kind::Scalar { style } = node.kind else {
-        unreachable!("filtered to scalars")
-    };
-    let column = text[..node.start]
-        .rfind('\n')
-        .map_or(node.start, |line| node.start - line - 1);
-    let written = emit::string(value, Some(style), &Ctx::block(&" ".repeat(column)));
-    Ok(format!(
-        "{}{}{}",
-        &text[..node.start],
-        written,
-        &text[node.end..]
-    ))
 }
 
 /// Copies `name` to the first free `<name>_copy`, `<name>_copy_2`, ... at the end of the file, and
@@ -296,6 +306,16 @@ fn already_exists(name: &str) -> PremanError {
         .with_details(["pick another name, or edit the one there is"])
 }
 
+fn other_kind(saved: &Connection, spec: &ConnectionSpec) -> PremanError {
+    PremanError::new(format!(
+        "\"{}\" is a {} connection and cannot become a {} one",
+        saved.name,
+        saved.spec.kind_label(),
+        spec.kind_label()
+    ))
+    .with_details(["add a new connection, and name it in the requests that should use it"])
+}
+
 /// The name as a request will write it: trimmed, not empty, no `{{ }}`, on one line.
 fn checked_name(name: &str) -> Result<&str, PremanError> {
     let trimmed = name.trim();
@@ -338,7 +358,10 @@ mod tests {
         let connections = load_connections(&ws).unwrap();
         let names: Vec<_> = connections.list.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["orders", "local"]);
-        assert_eq!(connections.list[0].url, "mysql://app:{{pw}}@db:3306/orders");
+        assert_eq!(
+            connections.list[0].spec.as_sql().unwrap().url,
+            "mysql://app:{{pw}}@db:3306/orders"
+        );
         assert_eq!(connections.list[0].label.as_deref(), Some("Orders"));
     }
 
@@ -372,8 +395,8 @@ mod tests {
     fn connection(name: &str, url: &str, label: Option<&str>) -> Connection {
         Connection {
             name: name.into(),
-            url: url.into(),
             label: label.map(str::to_owned),
+            spec: ConnectionSpec::sql(url),
         }
     }
 
@@ -391,7 +414,11 @@ mod tests {
             "orders_db:\n  url: mysql://app:{{ordersPw}}@h:3306/orders\n"
         );
         assert_eq!(
-            load_connections(&ws).unwrap().list[0].url,
+            load_connections(&ws).unwrap().list[0]
+                .spec
+                .as_sql()
+                .unwrap()
+                .url,
             "mysql://app:{{ordersPw}}@h:3306/orders"
         );
     }
@@ -526,13 +553,15 @@ mod tests {
     #[test]
     fn given_a_plain_url_when_replaced_by_a_token_then_it_is_quoted_to_stay_a_string() {
         let (dir, ws) = workspace(Some("shop:\n  url: sqlite:shop.db\n"));
-        let connection = Connection {
-            name: "shop".into(),
-            url: "{{shopUrl}}".into(),
-            label: None,
-        };
-        save_connection(&ws, Some("shop"), &connection).unwrap();
-        assert_eq!(load_connections(&ws).unwrap().list[0].url, "{{shopUrl}}");
+        save_connection(&ws, Some("shop"), &connection("shop", "{{shopUrl}}", None)).unwrap();
+        assert_eq!(
+            load_connections(&ws).unwrap().list[0]
+                .spec
+                .as_sql()
+                .unwrap()
+                .url,
+            "{{shopUrl}}"
+        );
         assert!(read(&dir).contains("url: "), "{}", read(&dir));
     }
 

@@ -21,7 +21,7 @@ use crate::dom;
 use crate::editor::{self, CodeEditor, EditorEvent, FormatReply};
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::model::body::CodeLanguage;
-use crate::model::connection::place_reach;
+use crate::model::connection::{place_reach, url_of};
 use crate::model::kafka::{number_or_text, text_or_absent};
 use crate::model::request::edit;
 use crate::model::runs::RequestStatus;
@@ -188,7 +188,7 @@ pub fn SqlRequestBar(node_id: String, data: Value, dirty: bool) -> Element {
                                 button {
                                     r#type: "button",
                                     class: "col-span-3 grid grid-cols-subgrid items-center py-1.5 text-left",
-                                    title: "{place.url}",
+                                    title: url_of(&place.spec),
                                     onclick: {
                                         let node_id = node_id.clone();
                                         let name = place.name.clone();

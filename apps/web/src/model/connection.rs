@@ -4,7 +4,7 @@
 //! The url is the one value: a field edit rewrites the url, and the fields are read from it.
 
 use protocol::connection::url::{self, Database, MASKED_PASSWORD, Tls, UrlParts, token_name};
-use protocol::connection::{ConnectionPlace, ConnectionTest, ConnectionUse, VariableSource};
+use protocol::connection::{ConnectionPlace, ConnectionSpec, ConnectionTest, ConnectionUse, VariableSource};
 use protocol::{DocumentKind, FieldEdit, NodeDocument, PathStep};
 use serde_json::{Value, json};
 
@@ -85,6 +85,11 @@ impl Draft {
     pub fn database(&self) -> Option<Database> {
         self.parts().and_then(|parts| parts.database)
     }
+}
+
+/// The url of a database; the page edits no other kind yet.
+pub fn url_of(spec: &ConnectionSpec) -> String {
+    spec.as_sql().map(|sql| sql.url.clone()).unwrap_or_default()
 }
 
 pub fn edit(key: &str, value: &str) -> FieldEdit {
@@ -527,7 +532,7 @@ mod tests {
         let place = ConnectionPlace {
             name: "perf_db".to_owned(),
             label: None,
-            url: "{{perfUrl}}".to_owned(),
+            spec: ConnectionSpec::sql("{{perfUrl}}"),
             database: None,
             place: None,
             missing: vec!["perfUrl".to_owned()],

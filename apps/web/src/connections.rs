@@ -6,14 +6,16 @@ use std::rc::Rc;
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
-use protocol::connection::{ConnectionDetail, ConnectionPlace, ConnectionTest, ConnectionUse, MovedPassword};
+use protocol::connection::{
+    ConnectionDetail, ConnectionKind, ConnectionPlace, ConnectionSpec, ConnectionTest, ConnectionUse, MovedPassword,
+};
 use protocol::{DocumentKind, EngineCall};
 
 use crate::brand::brand_glyph;
 use crate::bridge;
 use crate::icons::ICON_SIZE;
 use crate::model::connection::{
-    self, Draft, NEW_TITLE, Tested, URL, delete_body, document, edit, is_new_tab, tab_id, use_path,
+    self, Draft, NEW_TITLE, Tested, URL, delete_body, document, edit, is_new_tab, tab_id, url_of, use_path,
 };
 use crate::model::tabs::SubTab;
 use crate::session::{Ask, Overlay, SessionStore};
@@ -46,9 +48,11 @@ pub fn use_connection_places(workspace: WorkspaceStore, session: SessionStore) {
             return;
         }
         spawn(async move {
-            if let Ok(places) =
-                bridge::engine::<Vec<ConnectionPlace>>(EngineCall::SqlConnectionPlaces { environment }).await
+            if let Ok(mut places) =
+                bridge::engine::<Vec<ConnectionPlace>>(EngineCall::ConnectionPlaces { environment }).await
             {
+                // The sidebar, the tab and the picker draw databases only.
+                places.retain(|place| place.spec.kind() == Some(ConnectionKind::Sql));
                 let mut connections = workspace.connections;
                 if *connections.peek() != places {
                     connections.set(places);
@@ -79,7 +83,7 @@ pub fn open(workspace: WorkspaceStore, session: SessionStore, name: &str) {
 fn load(workspace: WorkspaceStore, session: SessionStore, id: String, name: String) {
     let environment = environment_now(session);
     spawn_forever(async move {
-        let answer = bridge::engine::<ConnectionDetail>(EngineCall::SqlConnectionRead { name, environment }).await;
+        let answer = bridge::engine::<ConnectionDetail>(EngineCall::ConnectionRead { name, environment }).await;
         let mut tabs = workspace.tabs;
         match answer {
             Ok(detail) => tabs.write().loaded(document(
@@ -87,7 +91,7 @@ fn load(workspace: WorkspaceStore, session: SessionStore, id: String, name: Stri
                 &Draft {
                     name: detail.name,
                     label: detail.label.unwrap_or_default(),
-                    url: detail.url,
+                    url: url_of(&detail.spec),
                 },
             )),
             Err(error) => tabs.write().failed(&id, error),
@@ -126,10 +130,10 @@ pub async fn save(session: SessionStore, workspace: WorkspaceStore, node_id: &st
         .map(|saved| Draft::of(&saved.data).name)
         .filter(|name| !name.is_empty() && !is_new_tab(node_id));
     let label = draft.label.trim().to_owned();
-    let written = bridge::engine::<serde_json::Value>(EngineCall::SqlConnectionSave {
+    let written = bridge::engine::<serde_json::Value>(EngineCall::ConnectionSave {
         previous,
         name: draft.name.clone(),
-        url: draft.url.clone(),
+        spec: ConnectionSpec::sql(draft.url.clone()),
         label: (!label.is_empty()).then(|| label.clone()),
     })
     .await;
@@ -179,8 +183,8 @@ pub fn test(workspace: WorkspaceStore, session: SessionStore, node_id: &str) {
         },
     );
     spawn_forever(async move {
-        let answer = bridge::engine::<ConnectionTest>(EngineCall::SqlConnectionTest {
-            url: url.clone(),
+        let answer = bridge::engine::<ConnectionTest>(EngineCall::ConnectionTest {
+            spec: ConnectionSpec::sql(url.clone()),
             environment: environment.clone(),
         })
         .await;
@@ -220,16 +224,16 @@ pub fn move_password(workspace: WorkspaceStore, session: SessionStore, node_id: 
     let clean = !tab.dirty();
     let node_id = node_id.to_owned();
     spawn_forever(async move {
-        let moved = bridge::engine::<MovedPassword>(EngineCall::SqlConnectionMovePassword {
+        let moved = bridge::engine::<MovedPassword>(EngineCall::ConnectionMovePassword {
             name: draft.name,
-            url: draft.url,
+            spec: ConnectionSpec::sql(draft.url),
             environment,
         })
         .await;
         match moved {
             Ok(moved) => {
                 let mut tabs = workspace.tabs;
-                tabs.write().set_field(&node_id, edit(URL, &moved.url));
+                tabs.write().set_field(&node_id, edit(URL, &url_of(&moved.spec)));
                 let mut variables = session.variable_writes;
                 variables += 1;
                 if clean {
@@ -252,7 +256,7 @@ pub fn ask_delete(workspace: WorkspaceStore, session: SessionStore, name: &str) 
     let name = name.to_owned();
     let environment = environment_now(session);
     spawn_forever(async move {
-        let uses = bridge::engine::<Vec<ConnectionUse>>(EngineCall::SqlConnectionUsedBy {
+        let uses = bridge::engine::<Vec<ConnectionUse>>(EngineCall::ConnectionUsedBy {
             name: name.clone(),
             environment,
         })
@@ -270,7 +274,7 @@ pub fn ask_delete(workspace: WorkspaceStore, session: SessionStore, name: &str) 
 
 fn delete(workspace: WorkspaceStore, session: SessionStore, name: String) {
     spawn_forever(async move {
-        match bridge::engine::<serde_json::Value>(EngineCall::SqlConnectionDelete { name: name.clone() }).await {
+        match bridge::engine::<serde_json::Value>(EngineCall::ConnectionDelete { name: name.clone() }).await {
             Ok(_) => {
                 let id = tab_id(&name);
                 workspace.close(&id);
@@ -287,7 +291,7 @@ fn delete(workspace: WorkspaceStore, session: SessionStore, name: String) {
 pub fn duplicate(workspace: WorkspaceStore, session: SessionStore, name: &str) {
     let name = name.to_owned();
     spawn_forever(async move {
-        match bridge::engine::<String>(EngineCall::SqlConnectionDuplicate { name }).await {
+        match bridge::engine::<String>(EngineCall::ConnectionDuplicate { name }).await {
             Ok(copy) => {
                 wrote(workspace);
                 open(workspace, session, &copy);
@@ -308,7 +312,7 @@ pub fn ask_rename(workspace: WorkspaceStore, session: SessionStore, name: &str) 
             let from = from.clone();
             Box::pin(async move {
                 let environment = environment_now(session);
-                let detail = match bridge::engine::<ConnectionDetail>(EngineCall::SqlConnectionRead {
+                let detail = match bridge::engine::<ConnectionDetail>(EngineCall::ConnectionRead {
                     name: from.clone(),
                     environment,
                 })
@@ -317,10 +321,10 @@ pub fn ask_rename(workspace: WorkspaceStore, session: SessionStore, name: &str) 
                     Ok(detail) => detail,
                     Err(error) => return Some(error.message),
                 };
-                let saved = bridge::engine::<serde_json::Value>(EngineCall::SqlConnectionSave {
+                let saved = bridge::engine::<serde_json::Value>(EngineCall::ConnectionSave {
                     previous: Some(from.clone()),
                     name: to.clone(),
-                    url: detail.url.clone(),
+                    spec: detail.spec.clone(),
                     label: detail.label.clone(),
                 })
                 .await;
@@ -337,7 +341,7 @@ pub fn ask_rename(workspace: WorkspaceStore, session: SessionStore, name: &str) 
                     let draft = Draft {
                         name: to.clone(),
                         label: detail.label.unwrap_or_default(),
-                        url: detail.url,
+                        url: url_of(&detail.spec),
                     };
                     let dirty = tabs.get(&new).is_some_and(crate::model::tabs::Tab::dirty);
                     if dirty {

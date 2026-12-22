@@ -950,7 +950,7 @@ fn lint_sql(request: &Value, root: &str) -> Vec<LintFinding> {
     // A templated name is only known once an environment resolves it, at run time.
     let named = load_connections(root).and_then(|all| {
         (!is_templated(name))
-            .then(|| all.named(name).cloned())
+            .then(|| all.sql(name).cloned())
             .transpose()
     });
     match named {

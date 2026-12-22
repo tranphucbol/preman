@@ -7,7 +7,7 @@
 
 use dioxus::prelude::*;
 use protocol::connection::url::{self, Database, Tls, UrlParts};
-use protocol::connection::{ConnectionTest, ConnectionUse, VariableSource};
+use protocol::connection::{ConnectionSpec, ConnectionTest, ConnectionUse, VariableSource};
 use protocol::{DialogAsk, EngineCall};
 
 use crate::bridge;
@@ -112,7 +112,7 @@ pub fn ConnectionEditor(node_id: String) -> Element {
         if fresh || saved_name.is_empty() {
             return Ok(Vec::new());
         }
-        bridge::engine::<Vec<ConnectionUse>>(EngineCall::SqlConnectionUsedBy {
+        bridge::engine::<Vec<ConnectionUse>>(EngineCall::ConnectionUsedBy {
             name: saved_name,
             environment,
         })
@@ -317,8 +317,8 @@ fn ConnectionForm(node_id: String, draft: Draft, environment: Option<String>) ->
         if url::token_names(&current).is_empty() {
             return Vec::new();
         }
-        bridge::engine::<Vec<VariableSource>>(EngineCall::SqlConnectionSources {
-            url: current,
+        bridge::engine::<Vec<VariableSource>>(EngineCall::ConnectionSources {
+            spec: ConnectionSpec::sql(current),
             environment,
         })
         .await

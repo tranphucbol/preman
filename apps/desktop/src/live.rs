@@ -235,51 +235,55 @@ impl Live {
                 id,
                 preman_api::sql::finish_transaction(*hold_id, *commit).map_err(engine_error),
             ),
-            EngineCall::SqlConnectionPlaces { environment } => respond(
+            EngineCall::ConnectionPlaces { environment } => respond(
                 id,
                 connections::places(host.root(), environment.as_deref()).map_err(engine_error),
             ),
-            EngineCall::SqlConnectionRead { name, environment } => respond(
+            EngineCall::ConnectionRead { name, environment } => respond(
                 id,
                 connections::read(host.root(), name, environment.as_deref()).map_err(engine_error),
             ),
-            EngineCall::SqlConnectionSave {
+            EngineCall::ConnectionSave {
                 previous,
                 name,
-                url,
+                spec,
                 label,
             } => respond(
                 id,
-                host.locked_write(|root| connections::save(root, previous.as_deref(), name, url, label.as_deref()))
+                host.locked_write(|root| connections::save(root, previous.as_deref(), name, spec, label.as_deref()))
                     .map_err(engine_error),
             ),
-            EngineCall::SqlConnectionDuplicate { name } => respond(
+            EngineCall::ConnectionDuplicate { name } => respond(
                 id,
                 host.locked_write(|root| connections::duplicate(root, name))
                     .map_err(engine_error),
             ),
-            EngineCall::SqlConnectionDelete { name } => respond(
+            EngineCall::ConnectionDelete { name } => respond(
                 id,
                 host.locked_write(|root| connections::delete(root, name))
                     .map_err(engine_error),
             ),
             // Connects, so it holds no lock: a slow server must not stall a save.
-            EngineCall::SqlConnectionTest { url, environment } => respond(
+            EngineCall::ConnectionTest { spec, environment } => respond(
                 id,
-                connections::test(host.root(), url, environment.as_deref()).map_err(engine_error),
+                connections::test(host.root(), spec, environment.as_deref()).map_err(engine_error),
             ),
-            EngineCall::SqlConnectionUsedBy { name, environment } => respond(
+            EngineCall::ConnectionUsedBy { name, environment } => respond(
                 id,
                 connections::used_by(host.root(), name, environment.as_deref()).map_err(engine_error),
             ),
-            EngineCall::SqlConnectionMovePassword { name, url, environment } => respond(
+            EngineCall::ConnectionMovePassword {
+                name,
+                spec,
+                environment,
+            } => respond(
                 id,
-                host.locked_write(|root| connections::move_password(root, name, url, Some(environment)))
+                host.locked_write(|root| connections::move_password(root, name, spec, Some(environment)))
                     .map_err(engine_error),
             ),
-            EngineCall::SqlConnectionSources { url, environment } => respond(
+            EngineCall::ConnectionSources { spec, environment } => respond(
                 id,
-                connections::sources(host.root(), url, environment.as_deref()).map_err(engine_error),
+                connections::sources(host.root(), spec, environment.as_deref()).map_err(engine_error),
             ),
             EngineCall::FlowSchemaFromExample { json } => respond(id, crate::flows::schema_from_example(json)),
             EngineCall::FlowScriptsWrite { flow, value } => {
