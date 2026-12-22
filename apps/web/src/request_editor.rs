@@ -37,7 +37,7 @@ use crate::model::body::CodeLanguage;
 use crate::model::breadcrumb::{ancestors, breadcrumb_path};
 use crate::model::command::{HIDE_LABEL, command_title, draft_of, format_for};
 use crate::model::format::format_json_template;
-use crate::model::kafka::{HEADERS as KAFKA_HEADERS_FIELD, message_base};
+use crate::model::kafka::{HEADERS as KAFKA_HEADERS_FIELD, message_base, on_connection};
 use crate::model::palette::{
     FAILED_GROUP, PaletteItem, PaletteKind, PickerNotice, RowAction, method_choice_id, method_items, picker_notice,
     proto_failure,
@@ -182,7 +182,7 @@ const PROTO_PLACEHOLDER: &str = "../../proto/service.proto";
 const EMBEDDED_DESCRIPTOR: &str =
     "This request carries an embedded descriptor, so it runs without the proto file. preman never rewrites it.";
 const NO_DESCRIPTOR: &str = "No embedded descriptor. The proto file above is how this method is resolved.";
-const NO_SETTINGS: &str = "None set, so core applies its defaults.";
+pub const NO_SETTINGS: &str = "None set, so core applies its defaults.";
 
 /// The id a sub-tab is reachable by in e2e: `request-tab-<id>`.
 fn sub_tab_id(tab: SubTab) -> &'static str {
@@ -257,6 +257,7 @@ pub fn RequestEditor(node_id: String) -> Element {
     let kafka = is_kafka(&data);
     let consumer = kafka && is_kafka_consumer(&data);
     let sql = is_sql(&data);
+    let named_connection = kafka && on_connection(&data);
     let entries: &[SubTabEntry] = match (grpc, kafka, consumer) {
         _ if sql => &SQL_SUB_TABS,
         (true, ..) => &GRPC_SUB_TABS,
@@ -264,7 +265,13 @@ pub fn RequestEditor(node_id: String) -> Element {
         (_, true, false) => &KAFKA_PRODUCER_SUB_TABS,
         _ => &HTTP_SUB_TABS,
     };
-    let sub_tab = resolve_sub_tab(entries, tab.sub_tab);
+    // The connection holds the login, so the request has none to edit.
+    let entries: Vec<SubTabEntry> = entries
+        .iter()
+        .copied()
+        .filter(|entry| !(named_connection && entry.id == SubTab::Auth))
+        .collect();
+    let sub_tab = resolve_sub_tab(&entries, tab.sub_tab);
     let dirty = tab.dirty();
     let unsaved_scripts: Vec<usize> = tab
         .edits

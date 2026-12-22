@@ -57,6 +57,8 @@ pub enum Ask {
         on_confirm: Rc<dyn Fn(String)>,
         /// Asked before the dialog closes; `Some(message)` keeps it open showing why.
         check: Option<NameCheck>,
+        /// What the answer does elsewhere, below the name.
+        note: Option<Element>,
     },
     Confirm {
         title: String,
@@ -373,12 +375,18 @@ impl SessionStore {
             submit: submit.to_owned(),
             on_confirm: Rc::new(on_confirm),
             check: None,
+            note: None,
         });
     }
 
     /// A name the shell may refuse: the dialog stays open on the refusal's message until the
     /// reader changes the name or cancels (`createNewWorkspace`'s `{ ok: false, message }`).
     pub fn ask_checked_name(self, title: String, submit: &str, initial: String, check: NameCheck) {
+        self.ask_noted_name(title, submit, initial, None, check);
+    }
+
+    /// The same, saying below the field what else the answer does.
+    pub fn ask_noted_name(self, title: String, submit: &str, initial: String, note: Option<Element>, check: NameCheck) {
         self.ask(Ask::Name {
             title,
             label: "Name".to_owned(),
@@ -386,6 +394,7 @@ impl SessionStore {
             submit: submit.to_owned(),
             on_confirm: Rc::new(|_| {}),
             check: Some(check),
+            note,
         });
     }
 

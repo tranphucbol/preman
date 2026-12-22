@@ -13,11 +13,10 @@ use protocol::connection::url::token_name;
 use protocol::{EngineCall, SqlTarget};
 use serde_json::Value;
 
-use crate::body_preview::NO_ENVIRONMENT_LABEL;
 use crate::brand::{UNKNOWN_GLYPH, brand, brand_class, brand_glyph};
 use crate::bridge;
 use crate::connection_picker::ConnectionPicker;
-use crate::connections;
+use crate::connections::{self, ResolvedRows};
 use crate::controls::{Button, CopyButton, CopyRead, Field, IconButton, Labelled, Switch, Variant};
 use crate::dom;
 use crate::editor::{self, CodeEditor, EditorEvent, FormatReply};
@@ -265,9 +264,6 @@ fn SqlTargetChip(node_id: String, connection: String) -> Element {
         brand_label(slug)
     };
     let shown = if unset && server.is_none() { None } else { slug };
-    let in_environment = environment
-        .as_deref()
-        .map_or_else(|| format!(" with {NO_ENVIRONMENT_LABEL}"), |name| format!(" in {name}"));
     rsx! {
         div {
             id: "sql-target",
@@ -293,20 +289,7 @@ fn SqlTargetChip(node_id: String, connection: String) -> Element {
                                 }
                             }
                         }
-                        for hop in target.hops.iter() {
-                            p { key: "{hop.token}", "data-hop": "{hop.token}", class: "flex items-baseline gap-1.5 text-2xs text-ink-dim",
-                                span { class: "font-mono text-ink", "{{{{{hop.token}}}}}" }
-                                span { "is" }
-                                span { class: "min-w-0 truncate font-mono text-ink", "{hop.value}" }
-                                span { class: "shrink-0", "from {hop.scope}" }
-                            }
-                        }
-                        for name in target.missing.iter() {
-                            p { key: "{name}", "data-missing": "{name}", class: "text-2xs text-warn",
-                                span { class: "font-mono", "{{{{{name}}}}}" }
-                                " is not set{in_environment}"
-                            }
-                        }
+                        ResolvedRows { hops: target.hops.clone(), missing: target.missing.clone(), environment: environment.clone() }
                         if let Some(url) = &target.url {
                             p { class: "truncate font-mono text-2xs text-ink-dim", title: "{url}", "{url}" }
                         }

@@ -9,8 +9,9 @@ use dioxus::prelude::*;
 use protocol::connection::{
     ConnectionDetail, ConnectionKind, ConnectionPlace, ConnectionTest, ConnectionUse, MovedPassword,
 };
-use protocol::{DocumentKind, EngineCall};
+use protocol::{DocumentKind, EngineCall, SqlHop};
 
+use crate::body_preview::NO_ENVIRONMENT_LABEL;
 use crate::brand::brand_glyph;
 use crate::bridge;
 use crate::icons::{self, ICON_SIZE, glyph};
@@ -378,4 +379,28 @@ pub fn ask_rename(workspace: WorkspaceStore, session: SessionStore, name: &str) 
             })
         }),
     );
+}
+
+/// The `{{tokens}}` between what a request names and what it reaches, for the card over its bar.
+#[component]
+pub fn ResolvedRows(hops: Vec<SqlHop>, missing: Vec<String>, environment: Option<String>) -> Element {
+    let in_environment = environment
+        .as_deref()
+        .map_or_else(|| format!(" with {NO_ENVIRONMENT_LABEL}"), |name| format!(" in {name}"));
+    rsx! {
+        for hop in hops {
+            p { key: "{hop.token}", "data-hop": "{hop.token}", class: "flex items-baseline gap-1.5 text-2xs text-ink-dim",
+                span { class: "font-mono text-ink", "{{{{{hop.token}}}}}" }
+                span { "is" }
+                span { class: "min-w-0 truncate font-mono text-ink", "{hop.value}" }
+                span { class: "shrink-0", "from {hop.scope}" }
+            }
+        }
+        for name in missing {
+            p { key: "{name}", "data-missing": "{name}", class: "text-2xs text-warn",
+                span { class: "font-mono", "{{{{{name}}}}}" }
+                " is not set{in_environment}"
+            }
+        }
+    }
 }

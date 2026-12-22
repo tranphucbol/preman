@@ -37,6 +37,7 @@ mod history_pane;
 mod history_settings;
 mod icons;
 mod import_pane;
+mod kafka_connection;
 mod kafka_editor;
 mod kafka_view;
 mod key_value_grid;

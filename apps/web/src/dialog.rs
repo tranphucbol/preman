@@ -87,6 +87,7 @@ fn NameForm(ask: Rc<Ask>) -> Element {
         submit,
         on_confirm,
         check,
+        note,
         ..
     } = &*ask
     else {
@@ -133,6 +134,9 @@ fn NameForm(ask: Rc<Ask>) -> Element {
                 onmounted: autofocus,
             }
             p { id: "ask-name-refusal", class: "mt-1 text-2xs text-danger", "aria-live": "polite", "{refusal}" }
+            if let Some(note) = note {
+                p { id: "ask-name-note", class: "mt-2 text-xs leading-relaxed text-ink-dim", {note.clone()} }
+            }
             Actions { submit: submit.clone(), disabled: trimmed.is_empty(), danger: false }
         }
     }
