@@ -3,15 +3,15 @@
 
 use preman_connection::{ConnectionKind, ConnectionSpec};
 use preman_errors::PremanError;
-use preman_sql_url::MASKED_PASSWORD;
 use preman_vars::store::VariableStore;
 use preman_workspace::connections::{Connection, Connections, load_connections};
 use serde::Serialize;
 
-use crate::sql::{SqlHop, mask_hops, read_in};
+use crate::shown::shown_store;
+use crate::sql::{SqlHop, read_in};
 use crate::variables::reader_stores;
 
-const PASSWORD_FIELD_END: &str = "password";
+const NAME_FIELD: &str = "connection";
 
 /// The connection a request reaches, its passwords masked.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -71,35 +71,36 @@ fn target_in(
     let name = read_in(store, authored)?;
     let mut target = ConnectionTarget::default();
     let known = name.known() && !name.text.trim().is_empty();
-    target.learn(name.hops, name.missing);
+    let unnamed = |mut target: ConnectionTarget| -> Result<ConnectionTarget, PremanError> {
+        let shown = shown_store(store, &[(NAME_FIELD, authored.to_owned())]);
+        let name = read_in(&shown, authored)?;
+        target.learn(name.hops, name.missing);
+        Ok(target)
+    };
     if !known {
-        return Ok(target);
+        return unnamed(target);
     }
     let connection = match of_kind(connections, kind, &name.text) {
         Ok(connection) => connection,
         Err(error) => {
             target.connection = Some(name.text);
             target.problem = Some(error.message);
-            return Ok(target);
+            return unnamed(target);
         }
     };
     target.connection = Some(connection.name.clone());
     target.label = connection.label.clone();
-    for (field, text) in connection.spec.texts() {
-        let mut reading = read_in(store, &text)?;
-        if field.ends_with(PASSWORD_FIELD_END) {
-            for hop in &mut reading.hops {
-                MASKED_PASSWORD.clone_into(&mut hop.value);
-            }
-        } else {
-            mask_hops(&text, &mut reading.hops);
-        }
+    let mut texts = vec![(NAME_FIELD, authored.to_owned())];
+    texts.extend(connection.spec.texts());
+    let shown = shown_store(store, &texts);
+    for (_, text) in &texts {
+        let reading = read_in(&shown, text)?;
         target.learn(reading.hops, reading.missing);
     }
-    let resolved = connection
+    let read = connection
         .spec
-        .map_texts(|text| read_in(store, text).map(|reading| reading.text))?;
-    target.spec = Some(resolved.masked());
+        .map_texts(|text| read_in(&shown, text).map(|reading| reading.text))?;
+    target.spec = Some(read.masked());
     Ok(target)
 }
 

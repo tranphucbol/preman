@@ -100,3 +100,77 @@ fn given_a_name_of_no_cluster_when_read_then_the_problem_is_the_one_a_run_report
     );
     assert_eq!(target("", None), ConnectionTarget::default());
 }
+
+const ODD: &str = r#"r1:
+  kind: kafka
+  brokers: [h:1]
+  schemaRegistry:
+    url: "https://key:{{slashPw}}@reg.example"
+r2:
+  kind: kafka
+  brokers: [h:1]
+  schemaRegistry:
+    url: "https://{{login}}@reg.example"
+r3:
+  kind: kafka
+  brokers: [h:1]
+  sasl:
+    mechanism: plain
+    username: "{{same}}"
+    password: "{{same}}"
+r4:
+  kind: kafka
+  brokers: [h:1]
+  schemaRegistry:
+    url: "https://reg.example?password={{same}}"
+r5:
+  kind: kafka
+  brokers: [h:1]
+  schemaRegistry:
+    url: "{{whole}}"
+s1:
+  url: "mysql://{{login}}@h/db"
+s2:
+  url: "postgres://app@h/db?password={{same}}"
+s3:
+  url: "mysql://app:{{slashPw}}@h/db"
+"#;
+const ODD_ENVIRONMENT: &str = "name: QC
+values:
+  - key: slashPw
+    value: SEC/ret
+  - key: login
+    value: key:SECRET
+  - key: same
+    value: SECsame
+  - key: whole
+    value: https://k:SEC/x@reg.example
+";
+
+#[test]
+fn given_a_variable_that_holds_a_password_in_any_way_when_shown_then_its_value_does_not() {
+    let clone = workspace();
+    std::fs::write(format!("{}/.postman/connections.yaml", clone.root), ODD).expect("connections");
+    std::fs::write(
+        format!("{}/postman/environments/QC.environment.yaml", clone.root),
+        ODD_ENVIRONMENT,
+    )
+    .expect("environment");
+    for name in ["r1", "r2", "r3", "r4", "r5"] {
+        let shown = connections::target(&clone.root, ConnectionKind::Kafka, name, Some("QC"), None)
+            .expect("target");
+        assert!(shown.spec.is_some() && !shown.hops.is_empty(), "{shown:?}");
+        assert!(!format!("{shown:?}").contains("SEC"), "{name}: {shown:?}");
+    }
+    for name in ["s1", "s2", "s3"] {
+        let of_kind = connections::target(&clone.root, ConnectionKind::Sql, name, Some("QC"), None)
+            .expect("target");
+        assert!(
+            !format!("{of_kind:?}").contains("SEC"),
+            "{name}: {of_kind:?}"
+        );
+        let shown = preman_api::sql::target(&clone.root, name, Some("QC"), None).expect("target");
+        assert!(shown.url.is_some() && !shown.hops.is_empty(), "{shown:?}");
+        assert!(!format!("{shown:?}").contains("SEC"), "{name}: {shown:?}");
+    }
+}

@@ -5,8 +5,7 @@
 use std::collections::BTreeMap;
 
 use preman_errors::PremanError;
-use preman_sql::{Brand, Dialect, MASKED_PASSWORD, mask_password};
-use preman_sql_url::password_tokens;
+use preman_sql::{Brand, Dialect, mask_password};
 use preman_vars::interpolate::{interpolate, next_token};
 use preman_vars::store::VariableStore;
 use preman_workspace::connections::load_connections;
@@ -16,9 +15,11 @@ use preman_yaml::parse::{Mode, parse};
 use serde::Serialize;
 
 use crate::catalog::{CatalogNode, Protocol};
+use crate::shown::shown_store;
 use crate::variables::{reader_stores, scope_holding};
 
 const CONNECTION_FIELD: &str = "connection";
+const URL_FIELD: &str = "url";
 const DYNAMIC_PREFIX: char = '$';
 
 /// A connection of `.postman/connections.yaml`, its password masked.
@@ -116,19 +117,6 @@ pub(crate) fn read_in(store: &VariableStore, text: &str) -> Result<Reading, Prem
     })
 }
 
-/// A url's hops as they may be shown: a token in the url's password is masked whole, and a value
-/// that is itself a url has its own password masked.
-pub(crate) fn mask_hops(authored_url: &str, hops: &mut [SqlHop]) {
-    let secret = password_tokens(authored_url);
-    for hop in hops {
-        hop.value = if secret.contains(&hop.token) {
-            MASKED_PASSWORD.to_owned()
-        } else {
-            mask_password(&hop.value)
-        };
-    }
-}
-
 /// Every database the workspace at `root` names, in the file's order, each url read in
 /// `environment` so the picker can name the product a `{{variable}}` url reaches.
 pub fn list_connections(
@@ -181,8 +169,9 @@ fn target_in(
     authored: &str,
 ) -> Result<SqlTarget, PremanError> {
     let name = read_in(store, authored)?;
+    let mut texts = vec![(CONNECTION_FIELD, authored.to_owned())];
     let mut target = SqlTarget {
-        hops: name.hops.clone(),
+        hops: read_in(&shown_store(store, &texts), authored)?.hops,
         missing: name.missing.clone(),
         ..SqlTarget::default()
     };
@@ -203,17 +192,21 @@ fn target_in(
     target.connection = Some(connection.name.clone());
     target.label = connection.label.clone();
     let url = read_in(store, &sql.url)?;
-    let mut url_hops = url.hops.clone();
-    mask_hops(&sql.url, &mut url_hops);
-    target.hops.extend(url_hops);
+    texts.push((URL_FIELD, sql.url.clone()));
+    let shown = shown_store(store, &texts);
+    let shown_url = read_in(&shown, &sql.url)?;
+    target.hops = read_in(&shown, authored)?.hops;
+    target.hops.extend(shown_url.hops);
     target.missing.extend(url.missing.iter().cloned());
     if !url.known() {
         return Ok(target);
     }
-    target.url = Some(mask_password(&url.text));
+    target.url = Some(mask_password(&shown_url.text));
     target.brand = Brand::of_url(&url.text).map(Brand::slug);
     if target.brand.is_none() {
-        target.problem = Dialect::of_url(&url.text).err().map(|error| error.message);
+        target.problem = Dialect::of_url(&shown_url.text)
+            .err()
+            .map(|error| error.message);
     }
     Ok(target)
 }
@@ -286,6 +279,8 @@ pub fn finish_transaction(hold_id: u64, commit: bool) -> Result<&'static str, Pr
 
 #[cfg(test)]
 mod tests {
+    use preman_sql::MASKED_PASSWORD;
+
     use super::*;
 
     const CONNECTIONS: &str = "orders_db:\n  url: mysql://app:secret@db:3306/orders\n  label: Orders on QC\nshop:\n  url: sqlite:./shop.db\nwarehouse:\n  url: \"{{warehouseUrl}}\"\nlocked:\n  url: \"postgres://app:{{dbPassword}}@pg:5432/locked\"\nodd:\n  url: redis://cache:6379\n";
