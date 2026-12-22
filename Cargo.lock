@@ -5478,6 +5478,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "preman-redis"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "preman-errors",
+ "preman-redis-fake",
+ "preman-tls",
+ "preman-vars",
+ "rustls",
+ "rustls-pki-types",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
+name = "preman-redis-fake"
+version = "0.1.0"
+dependencies = [
+ "rustls",
+ "rustls-pki-types",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "preman-report"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,294 @@
+//! One connection to one server: TCP or TLS, the login, the database, then a command at a time.
+
+use std::fmt::Display;
+use std::io;
+use std::sync::Arc;
+
+use bytes::BytesMut;
+use preman_errors::{Exit, PremanError};
+use preman_tls::certs::TlsCertOptions;
+use rustls::ProtocolVersion;
+use rustls_pki_types::ServerName;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+
+use crate::address::{Address, mask_password};
+use crate::probe::Tls;
+use crate::reply::Reply;
+use crate::resp::{Decoded, Decoder, encode};
+
+/// The protocol asked for first. A server that does not know `HELLO` is spoken to in RESP2.
+const NEWEST_PROTOCOL: u8 = 3;
+const OLDEST_PROTOCOL: u8 = 2;
+/// The user a password alone logs in as.
+const DEFAULT_USER: &str = "default";
+/// The error codes of a server that will not switch protocol, and still answers RESP2: it does not
+/// know `HELLO`, does not know RESP3, or does not let this user call it.
+const NO_HELLO: [&str; 3] = ["ERR", "NOPROTO", "NOPERM"];
+const NO_LOGIN: &str = "NOAUTH";
+/// The error codes that say the key or the slot is another node's.
+const CLUSTER_CODES: [&str; 5] = ["MOVED", "ASK", "TRYAGAIN", "CLUSTERDOWN", "CROSSSLOT"];
+const READ_CHUNK_BYTES: usize = 64 * 1024;
+const REDIS: &str = "Redis";
+const VALKEY: &str = "Valkey";
+
+trait Transport: AsyncRead + AsyncWrite + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Unpin> Transport for T {}
+
+pub(crate) struct Connection {
+    stream: Box<dyn Transport>,
+    input: BytesMut,
+    decoder: Decoder,
+    /// `Redis 7.4.1`, or `Redis` when the server did not say.
+    pub server: String,
+    /// 2 or 3.
+    pub protocol: u8,
+    /// `None` on a plain connection.
+    pub tls: Option<Tls>,
+}
+
+impl Connection {
+    /// Connects to `address`, logs in and selects the database. Replies may take `budget` bytes.
+    pub async fn open(
+        address: &Address,
+        url: &str,
+        certs: &TlsCertOptions,
+        budget: usize,
+    ) -> Result<Self, PremanError> {
+        let tcp = TcpStream::connect((address.host.as_str(), address.port))
+            .await
+            .map_err(|error| unreachable(url, [error.to_string()]))?;
+        // A command waits for its reply, so there is nothing to gather into one packet.
+        let _ = tcp.set_nodelay(true);
+        let (stream, tls): (Box<dyn Transport>, _) = if address.tls {
+            let (stream, tls) = secure(tcp, address, url, certs).await?;
+            (Box::new(stream), Some(tls))
+        } else {
+            (Box::new(tcp), None)
+        };
+        let mut connection = Self {
+            stream,
+            input: BytesMut::new(),
+            decoder: Decoder::new(budget),
+            server: REDIS.to_owned(),
+            protocol: OLDEST_PROTOCOL,
+            tls,
+        };
+        connection.greet(address, url).await?;
+        if address.database != 0 {
+            let number = address.database.to_string();
+            let answer = connection.handshake(&["SELECT", &number], url).await?;
+            if let Some(error) = answer.error {
+                return Err(rejected(
+                    &error,
+                    vec![format!(
+                        "selecting database {number}, which the connection url names"
+                    )],
+                ));
+            }
+        }
+        Ok(connection)
+    }
+
+    /// Logs in and agrees on the protocol.
+    async fn greet(&mut self, address: &Address, url: &str) -> Result<(), PremanError> {
+        let newest = NEWEST_PROTOCOL.to_string();
+        let mut hello = vec!["HELLO", &newest];
+        if let Some(password) = &address.password {
+            let user = address.user.as_deref().unwrap_or(DEFAULT_USER);
+            hello.extend(["AUTH", user, password]);
+        }
+        let answer = self.handshake(&hello, url).await?;
+        let Some(error) = answer.error else {
+            self.protocol = NEWEST_PROTOCOL;
+            self.server = greeted(&answer.reply);
+            return Ok(());
+        };
+        if !NO_HELLO.contains(&code_of(&error)) {
+            return Err(refused(&error));
+        }
+        let Some(password) = &address.password else {
+            return Ok(());
+        };
+        let auth = match &address.user {
+            Some(user) => vec!["AUTH", user.as_str(), password],
+            None => vec!["AUTH", password],
+        };
+        match self.handshake(&auth, url).await?.error {
+            Some(error) => Err(refused(&error)),
+            None => Ok(()),
+        }
+    }
+
+    async fn handshake(&mut self, words: &[&str], url: &str) -> Result<Decoded, PremanError> {
+        let arguments = words
+            .iter()
+            .map(|word| word.as_bytes().to_vec())
+            .collect::<Vec<_>>();
+        self.call(&arguments).await.map_err(|cause| {
+            let mut details = vec![cause];
+            if self.tls.is_none() {
+                details.push(
+                    "if the server expects TLS, write the connection url with rediss://".to_owned(),
+                );
+            }
+            unreachable(url, details)
+        })
+    }
+
+    /// Sends one command and reads its reply. The error is why there is none.
+    pub async fn call(&mut self, arguments: &[Vec<u8>]) -> Result<Decoded, String> {
+        let sent = async {
+            self.stream.write_all(&encode(arguments)).await?;
+            self.stream.flush().await
+        }
+        .await;
+        match (self.receive().await, sent) {
+            (Ok(answer), _) => Ok(answer),
+            // A server that hangs up on a command it will not take breaks the write; when it said
+            // why, that was the answer above.
+            (Err(_), Err(error)) => Err(error.to_string()),
+            (Err(cause), Ok(())) => Err(cause),
+        }
+    }
+
+    async fn receive(&mut self) -> Result<Decoded, String> {
+        loop {
+            match self.decoder.decode(&mut self.input) {
+                Ok(Some(answer)) => return Ok(answer),
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(format!(
+                        "the server's answer is not the Redis protocol: {}",
+                        error.0
+                    ));
+                }
+            }
+            self.input.reserve(READ_CHUNK_BYTES);
+            match self.stream.read_buf(&mut self.input).await {
+                Ok(0) => return Err("the server closed the connection".to_owned()),
+                Ok(_) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+    }
+}
+
+async fn secure(
+    tcp: TcpStream,
+    address: &Address,
+    url: &str,
+    certs: &TlsCertOptions,
+) -> Result<(tokio_rustls::client::TlsStream<TcpStream>, Tls), PremanError> {
+    let config = preman_tls::config::client_config(certs, &[]).map_err(|error| {
+        PremanError::new("could not load the TLS material".to_owned()).with_details([error])
+    })?;
+    let name = ServerName::try_from(address.host.clone()).map_err(|_| {
+        unreachable(
+            url,
+            [format!(
+                "\"{}\" is not a name a certificate can carry",
+                address.host
+            )],
+        )
+    })?;
+    let stream = TlsConnector::from(Arc::new(config))
+        .connect(name, tcp)
+        .await
+        .map_err(|error| unreachable(url, tls_details(&error)))?;
+    let version = stream
+        .get_ref()
+        .1
+        .protocol_version()
+        .map(|version| match version {
+            ProtocolVersion::TLSv1_3 => "TLS 1.3".to_owned(),
+            ProtocolVersion::TLSv1_2 => "TLS 1.2".to_owned(),
+            other => format!("{other:?}"),
+        });
+    let verified_host = (!certs.insecure).then(|| address.host.clone());
+    Ok((
+        stream,
+        Tls {
+            version,
+            verified_host,
+        },
+    ))
+}
+
+fn tls_details(error: &io::Error) -> Vec<String> {
+    let hints = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        .map(preman_tls::config::failure_hints)
+        .unwrap_or_default();
+    let mut details = vec![error.to_string()];
+    if hints.is_empty() {
+        details
+            .push("if the server does not use TLS, write the connection url with redis://".into());
+    }
+    details.extend(hints);
+    details
+}
+
+/// The server as `HELLO` names it.
+fn greeted(hello: &Reply) -> String {
+    let text = |name: &str| hello.field(name).and_then(Reply::text);
+    server_label(text("server").as_deref(), text("version").as_deref())
+}
+
+/// `Redis 7.4.1`, from what the server says of itself.
+pub(crate) fn server_label(name: Option<&str>, version: Option<&str>) -> String {
+    let name = match name {
+        None => REDIS,
+        Some(name) if name.eq_ignore_ascii_case(REDIS) => REDIS,
+        Some(name) if name.eq_ignore_ascii_case(VALKEY) => VALKEY,
+        Some(other) => other,
+    };
+    match version {
+        Some(version) => format!("{name} {version}"),
+        None => name.to_owned(),
+    }
+}
+
+/// The word an error reply starts with: `WRONGTYPE`, `ERR`.
+pub(crate) fn code_of(error: &str) -> &str {
+    error.split_whitespace().next().unwrap_or_default()
+}
+
+/// The server could not be reached, or did not answer as a Redis server.
+pub(crate) fn unreachable<D: Display>(
+    url: &str,
+    details: impl IntoIterator<Item = D>,
+) -> PremanError {
+    PremanError::new(format!(
+        "could not connect to {REDIS} at {}",
+        mask_password(url)
+    ))
+    .with_exit_code(Exit::Transport)
+    .with_details(details.into_iter().map(|detail| detail.to_string()))
+}
+
+/// The server refused the login.
+fn refused(error: &str) -> PremanError {
+    rejected(error, Vec::new())
+}
+
+/// An error reply: exit 3, with the server's own words, and what preman knows about its code.
+pub(crate) fn rejected(error: &str, mut details: Vec<String>) -> PremanError {
+    let code = code_of(error);
+    if code == NO_LOGIN {
+        details.push(
+            "the server wants a login: write it in the connection url, redis://user:password@host"
+                .to_owned(),
+        );
+    } else if CLUSTER_CODES.contains(&code) {
+        details.push(
+            "the server is one node of a Redis Cluster, and preman speaks to the one node the connection names: connect to the node that holds the key"
+                .to_owned(),
+        );
+    }
+    PremanError::new(error.trim().to_owned())
+        .with_exit_code(Exit::Business)
+        .with_details(details)
+}

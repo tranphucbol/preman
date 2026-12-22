@@ -1,0 +1,26 @@
+[package]
+name = "preman-redis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Redis requests for preman (record 138): the text of a request split into commands as redis-cli splits them, each classed as a read or a write, sent over one RESP2 or RESP3 connection with a time and a size limit"
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+preman-errors.workspace = true
+preman-tls.workspace = true
+preman-vars.workspace = true
+rustls = { workspace = true, features = ["ring", "std", "tls12"] }
+rustls-pki-types.workspace = true
+serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip", "unbounded_depth"] }
+tokio = { workspace = true, features = ["rt", "net", "io-util", "time", "macros"] }
+tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
+
+[dev-dependencies]
+preman-redis-fake.workspace = true
+
+[lints]
+workspace = true

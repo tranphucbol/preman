@@ -1,0 +1,17 @@
+[package]
+name = "preman-redis-fake"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+description = "Test support only: an in-process Redis server, so Redis tests need no Docker and no server (record 138). A dev-dependency, never a dependency."
+
+[dependencies]
+rustls = { workspace = true, features = ["ring", "std", "tls12"] }
+rustls-pki-types.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "io-util", "macros", "sync", "time"] }
+tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
+
+[lints]
+workspace = true
