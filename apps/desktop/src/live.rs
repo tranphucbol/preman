@@ -266,7 +266,7 @@ impl Live {
             // Connects, so it holds no lock: a slow server must not stall a save.
             EngineCall::ConnectionTest { spec, environment } => respond(
                 id,
-                connections::test(host.root(), spec, environment.as_deref()).map_err(engine_error),
+                connections::test(host.root(), spec, environment.as_deref(), None).map_err(engine_error),
             ),
             EngineCall::ConnectionUsedBy { name, environment } => respond(
                 id,

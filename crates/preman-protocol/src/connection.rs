@@ -6,7 +6,8 @@
 use serde::{Deserialize, Serialize};
 
 pub use preman_connection::{
-    ConnectionKind, ConnectionSpec, KafkaConnection, KafkaSasl, SASL_MECHANISMS, SchemaRegistry, SqlConnection,
+    ConnectionFacts, ConnectionKind, ConnectionSpec, FactRow, KafkaConnection, KafkaSasl, RegistryFacts,
+    SASL_MECHANISMS, SchemaRegistry, SqlConnection,
 };
 pub use preman_sql_url as url;
 
@@ -62,18 +63,14 @@ pub struct ConnectionDetail {
 pub struct ConnectionTest {
     pub ok: bool,
     pub duration_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub server: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reached: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tls: Option<String>,
+    #[serde(flatten)]
+    pub facts: ConnectionFacts,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     /// The line under the message: the server's code, or the cause of an unreachable server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// The url field a failure points at when a variable fills it: `password`, `host`.
+    /// The field a failure points at when a variable fills it: `password`, `host`, `brokers`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

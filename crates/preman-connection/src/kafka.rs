@@ -95,7 +95,7 @@ impl KafkaConnection {
         texts
     }
 
-    pub(crate) fn password(&self) -> Option<&str> {
+    pub fn password(&self) -> Option<&str> {
         self.sasl.as_ref().map(|sasl| sasl.password.as_str())
     }
 

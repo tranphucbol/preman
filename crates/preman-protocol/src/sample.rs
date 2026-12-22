@@ -305,9 +305,12 @@ pub fn connection_test(spec: &ConnectionSpec) -> crate::connection::ConnectionTe
     crate::connection::ConnectionTest {
         ok: true,
         duration_ms: 38,
-        server: Some("MySQL 8.4.13".to_owned()),
-        reached: spec.masked().as_sql().map(|sql| sql.url.clone()),
-        tls: Some("Off".to_owned()),
+        facts: crate::connection::ConnectionFacts {
+            server: Some("MySQL 8.4.13".to_owned()),
+            reached: spec.masked().as_sql().map(|sql| sql.url.clone()),
+            tls: Some("Off".to_owned()),
+            ..Default::default()
+        },
         message: None,
         detail: None,
         field: None,

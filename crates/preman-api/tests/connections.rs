@@ -198,6 +198,7 @@ fn given_a_missing_variable_when_tested_then_it_fails_before_connecting() {
         &clone.root,
         &ConnectionSpec::sql("{{mysqlUrl}}"),
         Some("local"),
+        None,
     )
     .expect("test");
     assert!(!test.ok);
@@ -214,12 +215,17 @@ fn given_a_missing_variable_when_tested_then_it_fails_before_connecting() {
 #[test]
 fn given_the_sqlite_file_when_tested_then_the_server_answers_without_tls() {
     let clone = support::clone_of(FIXTURE_SQL_WS);
-    let test =
-        connections::test(&clone.root, &ConnectionSpec::sql("sqlite:shop.db"), None).expect("test");
+    let test = connections::test(
+        &clone.root,
+        &ConnectionSpec::sql("sqlite:shop.db"),
+        None,
+        None,
+    )
+    .expect("test");
     assert!(test.ok, "{test:?}");
-    assert!(test.server.expect("server").starts_with("SQLite 3."));
-    assert_eq!(test.tls, None);
-    assert_eq!(test.reached.as_deref(), Some("sqlite:shop.db"));
+    assert!(test.facts.server.expect("server").starts_with("SQLite 3."));
+    assert_eq!(test.facts.tls, None);
+    assert_eq!(test.facts.reached.as_deref(), Some("sqlite:shop.db"));
 }
 
 #[test]
@@ -228,6 +234,7 @@ fn given_a_closed_port_when_tested_then_the_cause_reads_under_the_message() {
     let test = connections::test(
         &clone.root,
         &ConnectionSpec::sql("mysql://root:pw@127.0.0.1:1/shop"),
+        None,
         None,
     )
     .expect("test");
@@ -247,10 +254,11 @@ fn given_a_url_with_a_query_when_tested_then_where_it_reached_leaves_the_query_o
         &clone.root,
         &ConnectionSpec::sql("postgres://app:pw@127.0.0.1:1/ledger?sslmode=disable"),
         None,
+        None,
     )
     .expect("test");
     assert_eq!(
-        test.reached.as_deref(),
+        test.facts.reached.as_deref(),
         Some("postgres://app:•••••@127.0.0.1:1/ledger")
     );
 }

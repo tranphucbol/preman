@@ -2,15 +2,12 @@
 //! 137): where each one points in an environment, its edits, one test that connects and reads the
 //! version, the requests that name it, and moving a literal password into a personal environment.
 //!
-//! What differs between kinds is in [`place_of`] and [`test`]; the rest works on any
+//! What differs between kinds is in [`place_of`] and [`probe`]; the rest works on any
 //! [`ConnectionSpec`].
 
-use std::path::PathBuf;
-
-use preman_connection::{ConnectionSpec, KafkaConnection, SqlConnection};
-use preman_errors::{Exit, PremanError};
-use preman_sql_url::{UrlParts, masked, parse, password_variable, token_name, token_names};
-use preman_tls::certs::TlsCertOptions;
+use preman_connection::{ConnectionSpec, KafkaConnection};
+use preman_errors::PremanError;
+use preman_sql_url::{UrlParts, parse, password_variable, token_names};
 use preman_vars::interpolate::interpolate;
 use preman_vars::store::{Scope, VariableStore};
 use preman_workspace::collections::list_requests;
@@ -24,10 +21,10 @@ use preman_yaml::Value;
 use preman_yaml::parse::{Mode, parse as parse_yaml};
 use serde::Serialize;
 
-/// How long a test waits for the server before it calls the connection unreachable.
-const TEST_TIMEOUT_MS: u64 = 10_000;
-/// The server codes that mean the credentials were refused, so the password is the one to blame.
-const AUTH_CODES: [&str; 3] = ["1045", "28P01", "28000"];
+mod probe;
+
+pub use probe::{ConnectionTest, test};
+
 /// The layers a connection reads outside a request, lowest precedence first.
 const URL_SCOPES: [Scope; 2] = [Scope::Globals, Scope::Environment];
 
@@ -77,35 +74,6 @@ pub struct ConnectionDetail {
     pub spec: ConnectionSpec,
     /// Where each `{{variable}}` in it takes its value in the environment.
     pub variables: Vec<VariableSource>,
-}
-
-/// What one test of a connection found.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConnectionTest {
-    pub ok: bool,
-    pub duration_ms: u64,
-    /// `MySQL 8.4.13`, `TiDB v8.5.1`, `Postgres 16.4`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub server: Option<String>,
-    /// The resolved url, password masked.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reached: Option<String>,
-    /// `TLS 1.3, certificate matches host`, or `Off`; absent for a file.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tls: Option<String>,
-    /// The server's message, or why it could not be reached.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    /// The line under the message: the server's code (`MySQL 1045, SQLSTATE 28000`) when it
-    /// refused, the cause when it was not reached.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-    /// The url field a failure points at when a variable fills it: `password`, `host`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub field: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub variable: Option<VariableSource>,
 }
 
 /// A request that reaches a connection.
@@ -307,130 +275,6 @@ pub fn duplicate(root: &str, name: &str) -> Result<String, PremanError> {
 
 pub fn delete(root: &str, name: &str) -> Result<(), PremanError> {
     file::delete_connection(root, name)
-}
-
-/// Where the test went, password masked: the TLS facts read on their own row, so the query that
-/// asked for them is left off.
-fn where_reached(resolved: &str) -> String {
-    parse(resolved).map_or_else(
-        || masked(resolved),
-        |mut parts| {
-            parts.clear_params();
-            parts.masked()
-        },
-    )
-}
-
-/// The url field a failure of `code` points at, and the variable that fills it in `url`.
-fn blamed(url: &str, code: Option<&str>, refused: bool) -> Option<(&'static str, String)> {
-    let parts = parse(url)?;
-    let credentials = code.is_some_and(|code| AUTH_CODES.iter().any(|auth| code.contains(auth)));
-    let field = if credentials {
-        ("password", &parts.password)
-    } else if !refused {
-        ("host", &parts.host)
-    } else {
-        return None;
-    };
-    token_name(field.1).map(|token| (field.0, token.to_owned()))
-}
-
-/// Connects once to `spec` read in `environment`, with the client a run uses, reads the server's
-/// version and closes. Nothing else runs on the server.
-pub fn test(
-    root: &str,
-    spec: &ConnectionSpec,
-    environment: Option<&str>,
-) -> Result<ConnectionTest, PremanError> {
-    let layers = layers(root, environment)?;
-    let (resolved, missing) = resolve_spec(&layers.store, spec)?;
-    if let Some(token) = missing.first() {
-        let where_ = layers.env.as_ref().map_or_else(
-            || "with no environment selected".to_owned(),
-            |env| format!("in {}", env.name),
-        );
-        return Ok(ConnectionTest {
-            ok: false,
-            duration_ms: 0,
-            server: None,
-            reached: None,
-            tls: None,
-            message: Some(format!("{token} is not set {where_}")),
-            detail: None,
-            field: None,
-            variable: Some(source(&layers, &layers.store, &URL_SCOPES, token)),
-        });
-    }
-    match (spec, &resolved) {
-        (ConnectionSpec::Sql(written), ConnectionSpec::Sql(resolved)) => {
-            test_sql(root, &layers, written, &resolved.url)
-        }
-        (ConnectionSpec::Kafka(_), _) => Err(PremanError::new(
-            "preman cannot test a Kafka connection yet",
-        )),
-        _ => Err(spec
-            .check()
-            .err()
-            .unwrap_or_else(|| PremanError::new("preman cannot test this connection"))),
-    }
-}
-
-fn test_sql(
-    root: &str,
-    layers: &Layers,
-    written: &SqlConnection,
-    resolved: &str,
-) -> Result<ConnectionTest, PremanError> {
-    let connections = load_connections(root)?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| {
-            PremanError::new("could not start the connection test")
-                .with_details([error.to_string()])
-        })?;
-    let outcome = runtime.block_on(preman_sql::probe(
-        resolved.to_owned(),
-        PathBuf::from(&connections.base_dir),
-        TlsCertOptions::default(),
-        TEST_TIMEOUT_MS,
-        Box::pin(std::future::pending()),
-    ));
-    let reached = Some(where_reached(resolved));
-    Ok(match outcome.result {
-        Ok(probe) => ConnectionTest {
-            ok: true,
-            duration_ms: outcome.duration_ms,
-            server: Some(probe.server),
-            reached,
-            tls: probe.tls.as_ref().map(preman_sql::TlsFacts::describe),
-            message: None,
-            detail: None,
-            field: None,
-            variable: None,
-        },
-        Err(error) => {
-            let refused = error.exit_code == Exit::Business;
-            let detail = error.details.first().cloned();
-            let blame = blamed(
-                &written.url,
-                refused.then_some(detail.as_deref()).flatten(),
-                refused,
-            );
-            ConnectionTest {
-                ok: false,
-                duration_ms: outcome.duration_ms,
-                server: None,
-                reached,
-                tls: None,
-                message: Some(error.message),
-                detail,
-                field: blame.as_ref().map(|(field, _)| *field),
-                variable: blame
-                    .map(|(_, token)| source(layers, &layers.store, &URL_SCOPES, &token)),
-            }
-        }
-    })
 }
 
 /// The connection a request file names under `field`; a file that does not read names none.

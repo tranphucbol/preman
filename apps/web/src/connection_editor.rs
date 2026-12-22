@@ -664,9 +664,9 @@ enum TestBody {
 fn Reached(test: ConnectionTest) -> Element {
     // A SQLite file has no TLS to report, so its row is left off.
     let rows = [
-        Some(("Server", test.server.clone().unwrap_or_default(), false)),
-        Some(("Reached", test.reached.clone().unwrap_or_default(), true)),
-        test.tls.clone().map(|tls| ("TLS", tls, false)),
+        Some(("Server", test.facts.server.clone().unwrap_or_default(), false)),
+        Some(("Reached", test.facts.reached.clone().unwrap_or_default(), true)),
+        test.facts.tls.clone().map(|tls| ("TLS", tls, false)),
     ]
     .into_iter()
     .flatten();

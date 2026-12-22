@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+mod facts;
 mod kafka;
 mod sql;
 pub mod url_login;
@@ -17,6 +18,7 @@ use preman_errors::PremanError;
 use preman_sql_url::{MASKED_PASSWORD, token_names};
 use serde::{Deserialize, Serialize};
 
+pub use facts::{ConnectionFacts, FactRow, RegistryFacts};
 pub use kafka::{KafkaConnection, KafkaSasl, SASL_MECHANISMS, SchemaRegistry};
 pub use sql::SqlConnection;
 
