@@ -4,7 +4,7 @@
 mod support;
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
 use preman_errors::Exit;
@@ -630,15 +630,33 @@ const AFTER_CONSUME: &str = "scripts:\n  - type: afterConsume\n    language: tex
                              code: |-\n      pm.test(\"ran\", () => {});\n";
 const SKIPPED_NOT_READ: &str = "afterConsume scripts skipped: the read never started";
 const SKIPPED_CANCELLED: &str = "afterConsume scripts skipped: the run was stopped";
-/// Long enough that a stop always lands while the read or its connect is still waiting.
-const STOP_AFTER: Duration = Duration::from_millis(300);
+/// How often [`run_stopped_when`] looks, and how long before it stops the run regardless.
+const STOP_POLL: Duration = Duration::from_millis(5);
+const STOP_DEADLINE: Duration = Duration::from_secs(20);
 
-/// Fires `signal` after [`STOP_AFTER`], as the window's stop button would mid-run.
-fn stop_later(signal: &AbortSignal) -> std::thread::JoinHandle<()> {
-    let signal = signal.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(STOP_AFTER);
-        signal.abort();
+/// Runs `args` and stops it once `ready` says so, as the window's stop button would mid-run. A
+/// fixed delay would land before the read on a busy machine.
+fn run_stopped_when(
+    args: &RunSelectionArgs,
+    mut ready: impl FnMut() -> bool + Send,
+) -> Result<RunSelectionResult, Failure> {
+    let signal = AbortSignal::new();
+    let stop = signal.clone();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let deadline = Instant::now() + STOP_DEADLINE;
+            while !ready() && Instant::now() < deadline {
+                std::thread::sleep(STOP_POLL);
+            }
+            stop.abort();
+        });
+        Ok(run_selection(
+            args,
+            RunPorts {
+                signal: Some(signal),
+                ..RunPorts::default()
+            },
+        )?)
     })
 }
 
@@ -809,17 +827,10 @@ fn given_a_stop_while_reading_when_read_then_it_is_cancelled_and_its_scripts_do_
              preman:\n  stopAfter: never\n{AFTER_CONSUME}"
         ),
     )?;
-    let signal = AbortSignal::new();
-    let stopper = stop_later(&signal);
 
-    let result = run_selection(
-        &args(&ws, "shop/Read", &broker),
-        RunPorts {
-            signal: Some(signal),
-            ..RunPorts::default()
-        },
-    )?;
-    stopper.join().map_err(|_| "the stopper panicked")?;
+    let result = run_stopped_when(&args(&ws, "shop/Read", &broker), || {
+        broker.fetches_asked() > 0
+    })?;
 
     let outcome = kafka(&result);
     assert_eq!(result.exit_code, Exit::Transport);
@@ -854,17 +865,13 @@ fn given_a_stop_while_connecting_when_read_then_it_says_the_run_was_stopped() ->
     run_args
         .vars
         .insert("kafkaBrokers".to_owned(), silent.local_addr()?.to_string());
-    let signal = AbortSignal::new();
-    let stopper = stop_later(&signal);
+    silent.set_nonblocking(true)?;
+    let mut held = None;
 
-    let result = run_selection(
-        &run_args,
-        RunPorts {
-            signal: Some(signal),
-            ..RunPorts::default()
-        },
-    )?;
-    stopper.join().map_err(|_| "the stopper panicked")?;
+    let result = run_stopped_when(&run_args, || {
+        held = silent.accept().ok();
+        held.is_some()
+    })?;
 
     let outcome = kafka(&result);
     assert!(outcome.read.is_none());
