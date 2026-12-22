@@ -96,6 +96,8 @@ pub struct RunOptions<'a> {
     /// What a SQL write's transaction becomes (record 131). A Redis write has none: it is sent as
     /// it is unless this is `Refuse` (record 138).
     pub sql_writes: crate::run::SqlWrites,
+    /// Refuses a Redis write whatever the file says (record 138).
+    pub redis_read_only: bool,
 }
 
 /// What a run owns for as long as it runs: the sandbox its scripts share (so a library one

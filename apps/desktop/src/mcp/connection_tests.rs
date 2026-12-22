@@ -6,7 +6,7 @@ use protocol::mcp::McpSettings;
 use serde_json::json;
 
 use super::connections::CONNECTION_EDIT_TOOLS;
-use super::end_to_end::{Serving, serving_in};
+use super::end_to_end::{Serving, http_fixture, serving_in};
 
 const FILE: &str = ".postman/connections.yaml";
 const TOPIC: &str = "orders";
@@ -14,6 +14,10 @@ const PARTITIONS: i32 = 3;
 const USER: &str = "orders_app";
 const PASSWORD: &str = "s3cret-pw";
 const PRODUCE: &str = "postman/collections/shop/Order Created.request.yaml";
+/// The request both of the http fixture's flows below run: `nested` in a block of its own,
+/// `with-module` through a module that holds `nested`.
+const FLOW_REQUEST: &str = "postman/collections/admin/Echo Get Body.request.yaml";
+const FLOWS: [&str; 2] = ["nested", "with-module"];
 
 fn kafka_serving(allow_edit: bool, write_collection: bool) -> Serving {
     let dir = tempfile::tempdir().unwrap();
@@ -244,4 +248,46 @@ fn given_a_redis_request_allowed_to_write_when_an_agent_runs_it_then_only_a_read
     assert!(!format!("{write}{read}").contains(PASSWORD), "{write}{read}");
     let received = server.received();
     assert!(!received.iter().any(|sent| sent.starts_with("SET")), "{received:?}");
+}
+
+/// The http fixture with the request its flows run replaced by `request`, on `connections`.
+fn flow_serving(connections: &str, request: &str) -> Serving {
+    let (dir, root) = http_fixture();
+    std::fs::create_dir_all(format!("{root}/.postman")).unwrap();
+    std::fs::write(format!("{root}/{FILE}"), connections).unwrap();
+    std::fs::write(format!("{root}/{FLOW_REQUEST}"), request).unwrap();
+    serving_in(false, (dir, root))
+}
+
+fn run_flow(serving: &Serving, flow: &str) -> serde_json::Value {
+    let (run, error) = serving.tool(
+        "run_flow",
+        json!({ "flow": flow, "inputs": { "http_url": "unused" }, "wait_seconds": 30 }),
+    );
+    assert!(!error, "{flow}: {run}");
+    assert_eq!(run["done"], true, "{flow}: {run}");
+    run
+}
+
+#[test]
+fn given_a_flow_whose_redis_request_may_write_when_an_agent_runs_it_then_the_write_is_refused() {
+    let server = FakeRedis::start(FakeRedisOptions::default()).expect("a fake server");
+    let serving = flow_serving(
+        &format!("cache:\n  kind: redis\n  url: redis://{}/0\n", server.address()),
+        "$kind: redis-request\nname: Echo Get Body\nconnection: cache\ncommand: SET order:1 paid\nsettings:\n  mutationsEnabled: true\n",
+    );
+    for flow in FLOWS {
+        let run = run_flow(&serving, flow);
+        let received = server.received();
+        assert!(
+            !received.iter().any(|sent| sent.starts_with("SET")),
+            "{flow}: {received:?}"
+        );
+        assert_eq!(run["exitCode"], 3, "{flow}: {run}");
+        assert!(
+            run.to_string()
+                .contains("SET changes data, and this request is read-only"),
+            "{flow}: {run}"
+        );
+    }
 }

@@ -113,7 +113,7 @@ fn serving(allow_edit: bool) -> Serving {
 }
 
 /// The HTTP fixture workspace, the one with flows.
-fn http_fixture() -> (tempfile::TempDir, String) {
+pub(super) fn http_fixture() -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/http-ws");
     crate::live::tests::copy(&source, dir.path());

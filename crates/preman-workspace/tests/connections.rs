@@ -398,6 +398,26 @@ fn given_a_redis_connection_when_edited_then_only_its_url_changes() {
     assert_eq!(ws.text(), text.replace("6380/1", "6380/2"));
 }
 
+#[test]
+fn given_a_redis_url_written_as_a_block_when_edited_then_the_next_connection_stays() {
+    for style in ["|", "|-", "|+", ">", ">-"] {
+        let text = format!(
+            "cache:\n  kind: redis\n  url: {style}\n    redis://app@localhost:6379/1\nsessions:\n  kind: redis\n  url: redis://localhost:6379/2 # kept\n"
+        )
+        .replace("app@", "app:{{cachePw}}@");
+        let ws = Workspace::new(&text);
+        let mut cache = ws.connection("cache");
+        let ConnectionSpec::Redis(redis) = &mut cache.spec else {
+            panic!("a Redis connection");
+        };
+        redis.url = redis.url.replace("6379/1", "6380/3");
+        save_connection(&ws.root, Some("cache"), &cache).expect(style);
+        assert_eq!(ws.connection("cache").spec, cache.spec, "{style}");
+        let sessions = text.find("sessions:").expect("the next connection");
+        assert!(ws.text().ends_with(&text[sessions..]), "{}", ws.text());
+    }
+}
+
 const BLOCK_SCALARS: &str = "orders_db:
   url: >-
     mysql://app@localhost:3306/orders

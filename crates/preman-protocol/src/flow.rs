@@ -44,6 +44,10 @@ pub struct FlowRunRequest {
     /// Stop at the first packet an output node receives.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub until_output: bool,
+    /// Every Redis request the flow runs, a module's included, is refused its write. Only an
+    /// agent's run through MCP sets it (record 138).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redis_read_only: bool,
 }
 
 impl FlowRunRequest {
@@ -56,6 +60,7 @@ impl FlowRunRequest {
             timeout_ms: None,
             idle_ms: None,
             until_output: false,
+            redis_read_only: false,
         }
     }
 }
@@ -83,10 +88,11 @@ mod tests {
         request.environment = Some(None);
         request.inputs.insert("user".to_owned(), Value::from("ann"));
         request.until_output = true;
+        request.redis_read_only = true;
         let text = serde_json::to_string(&request).unwrap();
         assert_eq!(
             text,
-            r#"{"nodeId":"postman/flows/a.flow","environment":null,"inputs":{"user":"ann"},"untilOutput":true}"#
+            r#"{"nodeId":"postman/flows/a.flow","environment":null,"inputs":{"user":"ann"},"untilOutput":true,"redisReadOnly":true}"#
         );
         assert_eq!(serde_json::from_str::<FlowRunRequest>(&text).unwrap(), request);
     }
