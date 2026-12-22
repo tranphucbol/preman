@@ -1,4 +1,4 @@
-//! One connection to one server: TCP or TLS, the login, the database, then a command at a time.
+//! One connection to one server: TCP or TLS, the login, the database, then the command.
 
 use std::fmt::Display;
 use std::io;
@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-use crate::address::{Address, mask_password};
+use crate::address::Address;
 use crate::probe::Tls;
 use crate::reply::Reply;
 use crate::resp::{Decoded, Decoder, encode};
@@ -27,6 +27,11 @@ const DEFAULT_USER: &str = "default";
 /// know `HELLO`, does not know RESP3, or does not let this user call it.
 const NO_HELLO: [&str; 3] = ["ERR", "NOPROTO", "NOPERM"];
 const NO_LOGIN: &str = "NOAUTH";
+/// The error codes that say the greeting's login, or its absence, is the trouble.
+const LOGIN_CODES: [&str; 2] = [NO_LOGIN, "WRONGPASS"];
+/// What to do about [`NO_LOGIN`].
+const LOGIN_HINT: &str =
+    "the server wants a login: write it in the connection url, redis://user:password@host";
 /// The error codes that say the key or the slot is another node's.
 const CLUSTER_CODES: [&str; 5] = ["MOVED", "ASK", "TRYAGAIN", "CLUSTERDOWN", "CROSSSLOT"];
 const READ_CHUNK_BYTES: usize = 64 * 1024;
@@ -52,17 +57,16 @@ impl Connection {
     /// Connects to `address`, logs in and selects the database. Replies may take `budget` bytes.
     pub async fn open(
         address: &Address,
-        url: &str,
         certs: &TlsCertOptions,
         budget: usize,
     ) -> Result<Self, PremanError> {
         let tcp = TcpStream::connect((address.host.as_str(), address.port))
             .await
-            .map_err(|error| unreachable(url, [error.to_string()]))?;
+            .map_err(|error| unreachable(address, [error.to_string()]))?;
         // A command waits for its reply, so there is nothing to gather into one packet.
         let _ = tcp.set_nodelay(true);
         let (stream, tls): (Box<dyn Transport>, _) = if address.tls {
-            let (stream, tls) = secure(tcp, address, url, certs).await?;
+            let (stream, tls) = secure(tcp, address, certs).await?;
             (Box::new(stream), Some(tls))
         } else {
             (Box::new(tcp), None)
@@ -75,11 +79,10 @@ impl Connection {
             protocol: OLDEST_PROTOCOL,
             tls,
         };
-        connection.greet(address, url).await?;
+        connection.greet(address).await?;
         if address.database != 0 {
             let number = address.database.to_string();
-            let answer = connection.handshake(&["SELECT", &number], url).await?;
-            if let Some(error) = answer.error {
+            if let Err(error) = connection.handshake(address, &["SELECT", &number]).await? {
                 return Err(rejected(
                     &error,
                     vec![format!(
@@ -92,21 +95,27 @@ impl Connection {
     }
 
     /// Logs in and agrees on the protocol.
-    async fn greet(&mut self, address: &Address, url: &str) -> Result<(), PremanError> {
+    async fn greet(&mut self, address: &Address) -> Result<(), PremanError> {
         let newest = NEWEST_PROTOCOL.to_string();
         let mut hello = vec!["HELLO", &newest];
         if let Some(password) = &address.password {
             let user = address.user.as_deref().unwrap_or(DEFAULT_USER);
             hello.extend(["AUTH", user, password]);
         }
-        let answer = self.handshake(&hello, url).await?;
-        let Some(error) = answer.error else {
-            self.protocol = NEWEST_PROTOCOL;
-            self.server = greeted(&answer.reply);
-            return Ok(());
+        let error = match self.handshake(address, &hello).await? {
+            Ok(greeting) => {
+                self.protocol = NEWEST_PROTOCOL;
+                self.server = greeted(&greeting);
+                return Ok(());
+            }
+            Err(error) => error,
         };
-        if !NO_HELLO.contains(&code_of(&error)) {
-            return Err(refused(&error));
+        let code = code_of(&error);
+        if LOGIN_CODES.contains(&code) {
+            return Err(refused(address, &error));
+        }
+        if !NO_HELLO.contains(&code) {
+            return Err(rejected(&error, Vec::new()));
         }
         let Some(password) = &address.password else {
             return Ok(());
@@ -115,25 +124,34 @@ impl Connection {
             Some(user) => vec!["AUTH", user.as_str(), password],
             None => vec!["AUTH", password],
         };
-        match self.handshake(&auth, url).await?.error {
-            Some(error) => Err(refused(&error)),
-            None => Ok(()),
+        match self.handshake(address, &auth).await? {
+            Ok(_) => Ok(()),
+            Err(error) => Err(refused(address, &error)),
         }
     }
 
-    async fn handshake(&mut self, words: &[&str], url: &str) -> Result<Decoded, PremanError> {
+    /// Sends one command of the greeting; the error reply when it was refused.
+    async fn handshake(
+        &mut self,
+        address: &Address,
+        words: &[&str],
+    ) -> Result<Result<Reply, String>, PremanError> {
         let arguments = words
             .iter()
             .map(|word| word.as_bytes().to_vec())
             .collect::<Vec<_>>();
-        self.call(&arguments).await.map_err(|cause| {
+        let answer = self.call(&arguments).await.map_err(|cause| {
             let mut details = vec![cause];
             if self.tls.is_none() {
                 details.push(
                     "if the server expects TLS, write the connection url with rediss://".to_owned(),
                 );
             }
-            unreachable(url, details)
+            unreachable(address, details)
+        })?;
+        Ok(match answer.reply {
+            Reply::Error(error) => Err(error),
+            reply => Ok(reply),
         })
     }
 
@@ -178,7 +196,6 @@ impl Connection {
 async fn secure(
     tcp: TcpStream,
     address: &Address,
-    url: &str,
     certs: &TlsCertOptions,
 ) -> Result<(tokio_rustls::client::TlsStream<TcpStream>, Tls), PremanError> {
     let config = preman_tls::config::client_config(certs, &[]).map_err(|error| {
@@ -186,7 +203,7 @@ async fn secure(
     })?;
     let name = ServerName::try_from(address.host.clone()).map_err(|_| {
         unreachable(
-            url,
+            address,
             [format!(
                 "\"{}\" is not a name a certificate can carry",
                 address.host
@@ -196,7 +213,7 @@ async fn secure(
     let stream = TlsConnector::from(Arc::new(config))
         .connect(name, tcp)
         .await
-        .map_err(|error| unreachable(url, tls_details(&error)))?;
+        .map_err(|error| unreachable(address, tls_details(&error)))?;
     let version = stream
         .get_ref()
         .1
@@ -258,30 +275,36 @@ pub(crate) fn code_of(error: &str) -> &str {
 
 /// The server could not be reached, or did not answer as a Redis server.
 pub(crate) fn unreachable<D: Display>(
-    url: &str,
+    address: &Address,
     details: impl IntoIterator<Item = D>,
 ) -> PremanError {
     PremanError::new(format!(
         "could not connect to {REDIS} at {}",
-        mask_password(url)
+        address.authority()
     ))
     .with_exit_code(Exit::Transport)
     .with_details(details.into_iter().map(|detail| detail.to_string()))
 }
 
-/// The server refused the login.
-fn refused(error: &str) -> PremanError {
-    rejected(error, Vec::new())
+/// The server refused the login: exit 3, as any error reply.
+pub(crate) fn refused(address: &Address, error: &str) -> PremanError {
+    let mut details = vec![error.trim().to_owned()];
+    if code_of(error) == NO_LOGIN {
+        details.push(LOGIN_HINT.to_owned());
+    }
+    PremanError::new(format!(
+        "the {REDIS} server at {} refused the login",
+        address.authority()
+    ))
+    .with_exit_code(Exit::Business)
+    .with_details(details)
 }
 
 /// An error reply: exit 3, with the server's own words, and what preman knows about its code.
 pub(crate) fn rejected(error: &str, mut details: Vec<String>) -> PremanError {
     let code = code_of(error);
     if code == NO_LOGIN {
-        details.push(
-            "the server wants a login: write it in the connection url, redis://user:password@host"
-                .to_owned(),
-        );
+        details.push(LOGIN_HINT.to_owned());
     } else if CLUSTER_CODES.contains(&code) {
         details.push(
             "the server is one node of a Redis Cluster, and preman speaks to the one node the connection names: connect to the node that holds the key"

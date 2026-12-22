@@ -1,7 +1,7 @@
-//! The text of a request as commands: one a line, split as redis-cli splits them.
+//! The text of a request as its one command, split as redis-cli splits a line.
 //!
-//! A line is split before its `{{tokens}}` are resolved, so a value holding spaces or quotes stays
-//! the one argument it stands in and can never add another (record 138).
+//! The text is split before its `{{tokens}}` are resolved, so a value holding spaces, quotes or
+//! line breaks stays the one argument it stands in and can never add another (record 138).
 
 use std::fmt;
 
@@ -23,9 +23,36 @@ const SECRET_PARAMETERS: [&str; 5] = [
     "tls-client-key-file-pass",
 ];
 
-/// A line that does not split. Lines and columns are 1-based, columns in characters.
+/// Why a text is not one command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// Nothing but blank lines and comments.
+    Empty,
+    /// A quote that is never closed, or text glued to a closing one.
+    Quoting,
+    /// More text on a line after the command's own, outside quotes.
+    SecondCommand,
+}
+
+impl Fault {
+    /// What to do about it.
+    pub fn remedy(self) -> &'static str {
+        match self {
+            Self::Empty => "write the command, such as GET order:1",
+            Self::Quoting => {
+                "quote an argument the way redis-cli does; inside double quotes a quote is \\\""
+            }
+            Self::SecondCommand => {
+                "move it to a request of its own, or join the lines when they are one command"
+            }
+        }
+    }
+}
+
+/// A text that is not one command. The place is 1-based, its column in characters.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyntaxError {
+    pub fault: Fault,
     pub line: usize,
     pub column: usize,
     pub message: String,
@@ -33,15 +60,13 @@ pub struct SyntaxError {
 
 impl fmt::Display for SyntaxError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "line {}: {}", self.line, self.message)
+        f.write_str(&self.message)
     }
 }
 
 impl From<SyntaxError> for PremanError {
     fn from(error: SyntaxError) -> Self {
-        PremanError::new(error.to_string()).with_details([
-            "a request holds one command per line; quote an argument with spaces, and write a line break inside double quotes as \\n",
-        ])
+        PremanError::new(error.message).with_details([error.fault.remedy()])
     }
 }
 
@@ -52,10 +77,10 @@ enum Piece {
     Token(String),
 }
 
-/// One command as written, its `{{tokens}}` unresolved.
+/// The command as written, its `{{tokens}}` unresolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CommandLine {
-    /// 1-based, counting comments and blank lines.
+pub struct CommandText {
+    /// The 1-based line its name stands on.
     pub line: usize,
     /// The 1-based column of the command's name, in characters.
     pub column: usize,
@@ -65,7 +90,7 @@ pub struct CommandLine {
 /// Resolves one token, given as written (`{{name}}`), to its value.
 pub type Resolve<'a> = dyn FnMut(&str) -> Result<String, PremanError> + 'a;
 
-impl CommandLine {
+impl CommandText {
     /// The command with each token replaced by what `resolve` gives for it.
     pub fn bind(&self, resolve: &mut Resolve<'_>) -> Result<Command, PremanError> {
         let arguments = self
@@ -82,10 +107,7 @@ impl CommandLine {
                 Ok(bytes)
             })
             .collect::<Result<_, PremanError>>()?;
-        Ok(Command {
-            line: self.line,
-            arguments,
-        })
+        Ok(Command { arguments })
     }
 
     /// The command with its tokens left as written, for a reader that resolves nothing.
@@ -104,10 +126,7 @@ impl CommandLine {
                     .collect()
             })
             .collect();
-        Command {
-            line: self.line,
-            arguments,
-        }
+        Command { arguments }
     }
 
     /// Whether the first `count` arguments, the name included, hold no token: what a reader needs
@@ -122,11 +141,9 @@ impl CommandLine {
     }
 }
 
-/// One command, ready to send.
+/// A command ready to send.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Command {
-    /// The line of the request it stands on, 1-based.
-    pub line: usize,
     /// The name and its arguments; never empty from [`parse`].
     pub arguments: Vec<Vec<u8>>,
 }
@@ -134,7 +151,7 @@ pub struct Command {
 /// As [`Command::shown`], so a password never reaches an assertion or a log.
 impl fmt::Debug for Command {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.line, self.shown())
+        f.write_str(&self.shown())
     }
 }
 
@@ -198,35 +215,62 @@ impl Command {
     }
 }
 
-/// Splits `text` into its commands. Blank lines and lines starting with `#` are skipped.
-pub fn parse(text: &str) -> Result<Vec<CommandLine>, SyntaxError> {
-    text.lines()
-        .enumerate()
-        .filter(|(_, line)| {
-            let line = line.trim();
-            !line.is_empty() && !line.starts_with(COMMENT)
-        })
-        .map(|(index, line)| split(line, index + 1))
-        .collect()
-}
-
-/// redis-cli's `sdssplitargs`: double quotes read `\n`, `\r`, `\t`, `\b`, `\a` and `\xHH`, single
-/// quotes only `\'`, and a closing quote ends its argument.
-fn split(text: &str, line: usize) -> Result<CommandLine, SyntaxError> {
-    let column_of = |at: usize| text[..at].chars().count() + 1;
-    let fail = |at: usize, message: String| SyntaxError {
-        line,
-        column: column_of(at),
-        message,
+/// Reads `text` as one command. Blank lines and lines starting with `#` around it are skipped.
+///
+/// The words are redis-cli's `sdssplitargs`: double quotes read `\n`, `\r`, `\t`, `\b`, `\a` and
+/// `\xHH`, single quotes only `\'`, and a closing quote ends its argument. A line break inside
+/// quotes is part of the argument; one outside them ends the command, because a next line could
+/// as well be a second command as more of this one.
+pub fn parse(text: &str) -> Result<CommandText, SyntaxError> {
+    let place = |at: usize| {
+        let before = &text[..at];
+        let line = before.matches('\n').count() + 1;
+        let column = before
+            .rsplit('\n')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .count()
+            + 1;
+        (line, column)
+    };
+    let fail = |fault: Fault, at: usize, message: String| {
+        let (line, column) = place(at);
+        SyntaxError {
+            fault,
+            line,
+            column,
+            message,
+        }
+    };
+    let shown_place = |at: usize| {
+        let (line, column) = place(at);
+        format!("line {line}, column {column}")
     };
     let bytes = text.as_bytes();
     let mut arguments = Vec::new();
     let mut start = None;
     let mut at = 0;
     loop {
-        at += text[at..].len() - text[at..].trim_start().len();
+        let gap = text[at..].len() - text[at..].trim_start().len();
+        let starts_line = start.is_none() || text[at..at + gap].contains('\n');
+        at += gap;
         if at == text.len() {
             break;
+        }
+        if starts_line && text[at..].starts_with(COMMENT) {
+            at += text[at..].find('\n').unwrap_or(text.len() - at);
+            continue;
+        }
+        if starts_line && start.is_some() {
+            return Err(fail(
+                Fault::SecondCommand,
+                at,
+                format!(
+                    "one Redis request holds one command, and line {} starts a second",
+                    place(at).0
+                ),
+            ));
         }
         start.get_or_insert(at);
         let mut argument = Pieces::default();
@@ -258,10 +302,11 @@ fn split(text: &str, line: usize) -> Result<CommandLine, SyntaxError> {
                     at += 1;
                     if text[at..].starts_with(|c: char| !c.is_whitespace()) {
                         return Err(fail(
+                            Fault::Quoting,
                             at,
                             format!(
-                                "a space must follow the closing quote at column {}",
-                                column_of(at - 1)
+                                "a space must follow the closing quote at {}",
+                                shown_place(at - 1)
                             ),
                         ));
                     }
@@ -300,18 +345,27 @@ fn split(text: &str, line: usize) -> Result<CommandLine, SyntaxError> {
         if let Some((open, opened)) = quote {
             let name = if open == b'"' { "double" } else { "single" };
             return Err(fail(
+                Fault::Quoting,
                 opened,
                 format!(
-                    "the {name} quote at column {} is never closed",
-                    column_of(opened)
+                    "the {name} quote at {} is never closed",
+                    shown_place(opened)
                 ),
             ));
         }
         arguments.push(argument.0);
     }
-    Ok(CommandLine {
+    let Some(start) = start else {
+        return Err(fail(
+            Fault::Empty,
+            0,
+            "the request holds no command".to_owned(),
+        ));
+    };
+    let (line, column) = place(start);
+    Ok(CommandText {
         line,
-        column: column_of(start.unwrap_or_default()),
+        column,
         arguments,
     })
 }
@@ -401,51 +455,72 @@ fn quoted(argument: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    fn arguments(text: &str) -> Vec<Vec<String>> {
+    fn arguments(text: &str) -> Vec<String> {
         parse(text)
             .unwrap_or_else(|error| panic!("{text}: {error}"))
+            .as_written()
+            .arguments
             .iter()
-            .map(|line| {
-                line.as_written()
-                    .arguments
-                    .iter()
-                    .map(|word| String::from_utf8_lossy(word).into_owned())
-                    .collect()
-            })
+            .map(|word| String::from_utf8_lossy(word).into_owned())
             .collect()
     }
 
     fn command(words: &[&str]) -> Command {
         Command {
-            line: 1,
             arguments: words.iter().map(|word| word.as_bytes().to_vec()).collect(),
         }
     }
 
     #[test]
-    fn given_several_lines_when_parsed_then_comments_and_blanks_are_skipped_and_lines_kept() {
-        let lines =
-            parse("# read one order\r\n\r\n  GET order:1\r\n\t# more\nHGETALL order:1#lines")
-                .unwrap();
+    fn given_comments_and_blank_lines_when_parsed_then_the_command_between_them_is_read() {
+        let text = "# read one order\r\n\r\n  GET order:1#lines # x\r\n\t# done\n\n#";
+        let read = parse(text).unwrap();
+        assert_eq!((read.line, read.column), (3, 3));
+        assert_eq!(arguments(text), ["GET", "order:1#lines", "#", "x"]);
+        for text in ["", " \n# nothing\n"] {
+            let error = parse(text).unwrap_err();
+            assert_eq!(error.fault, Fault::Empty);
+            assert_eq!(error.message, "the request holds no command");
+        }
+    }
+
+    #[test]
+    fn given_a_second_line_when_parsed_then_it_is_refused_and_named() {
+        for text in [
+            "GET a\n# then\n  DEL b",
+            "XADD orders *\n\n  id 1",
+            "GET 'a'\nx",
+        ] {
+            let error = parse(text).unwrap_err();
+            assert_eq!(error.fault, Fault::SecondCommand, "{text}");
+        }
+        let error = parse("GET a\n# then\n  DEL b").unwrap_err();
+        assert_eq!((error.line, error.column), (3, 3));
+        let error = PremanError::from(error);
         assert_eq!(
-            lines
-                .iter()
-                .map(|line| (line.line, line.column))
-                .collect::<Vec<_>>(),
-            [(3, 3), (5, 1)]
+            error.message,
+            "one Redis request holds one command, and line 3 starts a second"
+        );
+        assert_eq!(error.exit_code, preman_errors::Exit::Cli);
+    }
+
+    #[test]
+    fn given_a_line_break_inside_quotes_when_parsed_then_it_is_part_of_the_argument() {
+        assert_eq!(
+            arguments("EVAL \"local a = 1\n# not a comment\nreturn a\" 0\n"),
+            ["EVAL", "local a = 1\n# not a comment\nreturn a", "0"]
         );
         assert_eq!(
-            lines[1].as_written().arguments[1],
-            b"order:1#lines".to_vec()
+            arguments("SET k '{\n}' EX 5"),
+            ["SET", "k", "{\n}", "EX", "5"]
         );
-        assert_eq!(parse(" \n# nothing\n").unwrap(), []);
     }
 
     #[test]
     fn given_quotes_when_parsed_then_they_read_as_redis_cli_reads_them() {
         assert_eq!(
             arguments(r#"SET "a key" 'it\'s \n' "say \"hi\"\t\q" "" b\n k"v w""#),
-            [[
+            [
                 "SET",
                 "a key",
                 r"it's \n",
@@ -453,37 +528,36 @@ mod tests {
                 "",
                 r"b\n",
                 "kv w"
-            ]]
+            ]
         );
-        let bytes = parse(r#"SET k "\x00\xfF\xzz""#).unwrap()[0].as_written();
+        let bytes = parse(r#"SET k "\x00\xfF\xzz""#).unwrap().as_written();
         assert_eq!(bytes.arguments[2], b"\x00\xffxzz");
-        assert_eq!(arguments("SET k \"é ü\""), [["SET", "k", "é ü"]]);
+        assert_eq!(arguments("SET k \"é ü\""), ["SET", "k", "é ü"]);
     }
 
     #[test]
-    fn given_a_line_that_does_not_split_when_parsed_then_the_error_names_it() {
-        let open = parse("PING\nSET é \"abc").unwrap_err();
-        assert_eq!((open.line, open.column), (2, 7));
+    fn given_quotes_that_do_not_split_when_parsed_then_the_error_names_the_place() {
+        let open = parse("# one\nSET é \"abc\nGET b").unwrap_err();
+        assert_eq!((open.fault, open.line, open.column), (Fault::Quoting, 2, 7));
         assert_eq!(
             open.to_string(),
-            "line 2: the double quote at column 7 is never closed"
+            "the double quote at line 2, column 7 is never closed"
         );
-        let glued = parse("SET k 'a'b").unwrap_err();
+        let glued = parse("SET k 'a\n'b").unwrap_err();
         assert_eq!(
             glued.to_string(),
-            "line 1: a space must follow the closing quote at column 9"
+            "a space must follow the closing quote at line 2, column 1"
         );
-        assert_eq!(glued.column, 10);
-        let error = PremanError::from(glued);
-        assert!(error.details[0].contains("one command per line"));
+        assert_eq!((glued.line, glued.column), (2, 2));
+        assert!(PremanError::from(glued).details[0].contains("redis-cli"));
         assert!(parse("GET \"a\\").is_err());
         assert!(parse("GET \"a\\\"").is_err());
     }
 
     #[test]
     fn given_tokens_when_bound_then_a_value_stays_inside_its_argument() {
-        let lines = parse(r#"SET order:{{ id }} "{\"note\":\"{{note}}\"}" {{open"#).unwrap();
-        let bound = lines[0]
+        let written = parse(r#"SET order:{{ id }} "{\"note\":\"{{note}}\"}" {{open"#).unwrap();
+        let bound = written
             .bind(&mut |token| {
                 Ok(match token {
                     "{{ id }}" => "1 2".to_owned(),
@@ -496,14 +570,14 @@ mod tests {
         assert_eq!(bound.arguments[1], b"order:1 2");
         assert_eq!(bound.arguments[2], b"{\"note\":\"a\" FLUSHALL\n\"}");
         assert_eq!(bound.arguments[3], b"{{open");
-        assert!(lines[0].is_literal(1));
-        assert!(!lines[0].is_literal(2));
+        assert!(written.is_literal(1));
+        assert!(!written.is_literal(2));
     }
 
     #[test]
     fn given_a_token_that_does_not_resolve_when_bound_then_its_error_comes_back() {
-        let lines = parse("GET {{key}}").unwrap();
-        let error = lines[0]
+        let written = parse("GET {{key}}").unwrap();
+        let error = written
             .bind(&mut |_| Err(PremanError::new("no such variable")))
             .unwrap_err();
         assert_eq!(error.message, "no such variable");
@@ -512,7 +586,6 @@ mod tests {
     #[test]
     fn given_a_command_when_shown_then_it_parses_back_to_itself() {
         let written = Command {
-            line: 1,
             arguments: vec![
                 b"SET".to_vec(),
                 b"a b".to_vec(),
@@ -522,7 +595,7 @@ mod tests {
             ],
         };
         assert_eq!(written.shown(), r#"SET "a b" "" "\"\\\n\x00\xff" é"#);
-        assert_eq!(parse(&written.shown()).unwrap()[0].as_written(), written);
+        assert_eq!(parse(&written.shown()).unwrap().as_written(), written);
         let long = command(&["SET", "k", &"x".repeat(500)]).shown();
         assert_eq!(long.chars().count(), "SET k ".len() + 201);
     }

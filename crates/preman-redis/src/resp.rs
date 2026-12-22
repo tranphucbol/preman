@@ -1,7 +1,7 @@
 //! The Redis protocol, RESP2 and RESP3: commands out, replies in.
 //!
-//! Replies are read as they arrive and kept up to a budget. Past it the rest of a reply is still
-//! read, and dropped, so the reply after it is matched to its own command (record 138).
+//! A reply is read as it arrives and kept up to a budget. There reading stops: a connection carries
+//! one command, so nothing after the kept part is needed (record 138).
 
 use std::mem::size_of;
 
@@ -32,10 +32,8 @@ pub(crate) fn encode(arguments: &[Vec<u8>]) -> Vec<u8> {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Decoded {
     pub reply: Reply,
-    /// Part of the reply did not fit the budget and was dropped.
+    /// The reply did not fit the budget: this is its start, and the rest was not read.
     pub truncated: bool,
-    /// The first error in the reply, at its top or inside an array, kept or dropped.
-    pub error: Option<String>,
 }
 
 /// What the server sent is not RESP.
@@ -49,8 +47,8 @@ pub(crate) struct Decoder {
     /// The aggregates the walk is inside of.
     frames: Vec<Frame>,
     text: Option<Text>,
-    truncated: bool,
-    error: Option<String>,
+    /// A value did not fit the budget.
+    full: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +63,6 @@ enum Shape {
 struct Frame {
     shape: Shape,
     left: u64,
-    kept: bool,
     items: Vec<Reply>,
 }
 
@@ -79,10 +76,11 @@ enum TextKind {
 /// A length-prefixed string being read.
 struct Text {
     kind: TextKind,
+    /// How many bytes are still to be read; a string the budget cuts is read only to the cut.
     left: u64,
     /// How many of its bytes are kept.
     cap: usize,
-    kept: bool,
+    cut: bool,
     bytes: Vec<u8>,
 }
 
@@ -92,41 +90,42 @@ impl Decoder {
             budget,
             frames: Vec::new(),
             text: None,
-            truncated: false,
-            error: None,
+            full: false,
         }
     }
 
-    /// The next whole reply in `input`, or `None` when it needs more bytes.
+    /// The next whole reply in `input`, or `None` when it needs more bytes. A truncated reply is
+    /// the last one: the rest of it is still on its way.
     pub fn decode(&mut self, input: &mut BytesMut) -> Result<Option<Decoded>, ProtocolError> {
         loop {
             let value = if self.text.is_some() {
-                match self.read_text(input)? {
-                    Some(value) => value,
-                    None => return Ok(None),
-                }
+                let Some(value) = self.read_text(input)? else {
+                    return Ok(None);
+                };
+                Some(value)
             } else {
                 let Some(line) = take_line(input)? else {
                     return Ok(None);
                 };
-                match self.read_line(&line)? {
-                    Some(value) => value,
-                    None => continue,
-                }
+                self.read_line(&line)?
             };
-            if let Some(reply) = self.place(value) {
+            let whole = value.and_then(|value| self.place(value));
+            let whole = if self.full && self.text.is_none() {
+                whole.or_else(|| self.close_all())
+            } else {
+                whole
+            };
+            if let Some(reply) = whole {
                 return Ok(Some(Decoded {
                     reply,
-                    truncated: std::mem::take(&mut self.truncated),
-                    error: self.error.take(),
+                    truncated: self.full,
                 }));
             }
         }
     }
 
-    /// Reads one line. `None` when it opened a string or an aggregate; `Some(None)` is a value that
-    /// was read and dropped.
-    fn read_line(&mut self, line: &[u8]) -> Result<Option<Option<Reply>>, ProtocolError> {
+    /// Reads one line. `None` when it opened a string or an aggregate, or did not fit.
+    fn read_line(&mut self, line: &[u8]) -> Result<Option<Reply>, ProtocolError> {
         let (kind, rest) = line
             .split_first()
             .ok_or_else(|| ProtocolError("an empty line where a reply starts".to_owned()))?;
@@ -134,10 +133,7 @@ impl Decoder {
         let unread = || ProtocolError(format!("a reply starts with {}", shown(line)));
         let scalar = match kind {
             b'+' => Reply::Status(text.into_owned()),
-            b'-' => {
-                self.note_error(&text);
-                Reply::Error(text.into_owned())
-            }
+            b'-' => Reply::Error(text.into_owned()),
             b':' => Reply::Integer(text.parse().map_err(|_| unread())?),
             b'_' => Reply::Null,
             b'#' => Reply::Boolean(match rest {
@@ -172,59 +168,58 @@ impl Decoder {
             }
             _ => return Err(unread()),
         };
-        let kept = self.keep(line.len());
-        Ok(Some(kept.then_some(scalar)))
+        Ok(self.spend(line.len()).then_some(scalar))
     }
 
-    fn open_frame(
-        &mut self,
-        shape: Shape,
-        left: u64,
-    ) -> Result<Option<Option<Reply>>, ProtocolError> {
+    fn open_frame(&mut self, shape: Shape, left: u64) -> Result<Option<Reply>, ProtocolError> {
         if self.frames.len() == MAX_DEPTH {
             return Err(ProtocolError(format!(
                 "a reply nested more than {MAX_DEPTH} deep"
             )));
         }
-        let kept = shape != Shape::Aside && self.keep(0);
+        if shape != Shape::Aside && !self.spend(0) {
+            return Ok(None);
+        }
         let frame = Frame {
             shape,
             left,
-            kept,
             items: Vec::new(),
         };
         if left > 0 {
             self.frames.push(frame);
             return Ok(None);
         }
-        Ok((shape != Shape::Aside).then(|| kept.then(|| frame.close())))
+        Ok((shape != Shape::Aside).then(|| frame.close()))
     }
 
-    fn open_text(&mut self, kind: TextKind, length: u64) -> Option<Option<Reply>> {
-        let kept = self.keep(0);
+    /// Always `None`: the string's bytes are still to be read.
+    fn open_text(&mut self, kind: TextKind, length: u64) -> Option<Reply> {
+        if !self.spend(0) {
+            return None;
+        }
         let wanted = usize::try_from(length).unwrap_or(usize::MAX);
-        let cap = if kind == TextKind::Error {
-            // Kept whatever the budget says: the error is why the run stops.
-            wanted.min(MAX_LINE_BYTES)
-        } else if kept {
+        let (cap, cut) = if self.in_aside() {
+            (0, false)
+        } else if kind == TextKind::Error {
+            // Kept whatever the budget says: it is why the request fails.
+            (wanted.min(MAX_LINE_BYTES), false)
+        } else {
             let cap = wanted.min(self.budget);
             self.budget -= cap;
-            self.truncated |= cap < wanted;
-            cap
-        } else {
-            0
+            (cap, cap < wanted)
         };
+        self.full |= cut;
         self.text = Some(Text {
             kind,
-            left: length,
+            left: if cut { cap as u64 } else { length },
             cap,
-            kept,
+            cut,
             bytes: Vec::new(),
         });
         None
     }
 
-    fn read_text(&mut self, input: &mut BytesMut) -> Result<Option<Option<Reply>>, ProtocolError> {
+    fn read_text(&mut self, input: &mut BytesMut) -> Result<Option<Reply>, ProtocolError> {
         let Some(text) = &mut self.text else {
             return Ok(None);
         };
@@ -235,32 +230,32 @@ impl Decoder {
         text.bytes.extend_from_slice(&input[..room]);
         input.advance(here);
         text.left -= here as u64;
-        if text.left > 0 || input.len() < CRLF.len() {
+        if text.left > 0 || (!text.cut && input.len() < CRLF.len()) {
             return Ok(None);
         }
-        if !input.starts_with(CRLF) {
-            return Err(ProtocolError(
-                "a string longer than the length it was sent with".to_owned(),
-            ));
+        if !text.cut {
+            if !input.starts_with(CRLF) {
+                return Err(ProtocolError(
+                    "a string longer than the length it was sent with".to_owned(),
+                ));
+            }
+            input.advance(CRLF.len());
         }
-        input.advance(CRLF.len());
-        let Some(text) = self.text.take() else {
-            return Ok(None);
-        };
-        let Text {
+        let Some(Text {
             kind,
-            kept,
+            cut,
             mut bytes,
             ..
-        } = text;
-        trim_split_character(&mut bytes);
-        let reply = match kind {
+        }) = self.text.take()
+        else {
+            return Ok(None);
+        };
+        if cut {
+            trim_split_character(&mut bytes);
+        }
+        Ok(Some(match kind {
             TextKind::Bulk => Reply::Bulk(bytes),
-            TextKind::Error => {
-                let message = String::from_utf8_lossy(&bytes).into_owned();
-                self.note_error(&message);
-                Reply::Error(message)
-            }
+            TextKind::Error => Reply::Error(String::from_utf8_lossy(&bytes).into_owned()),
             TextKind::Verbatim => {
                 let body = bytes.split_off(bytes.len().min(VERBATIM_PREFIX));
                 bytes.pop();
@@ -269,18 +264,19 @@ impl Decoder {
                     text: body,
                 }
             }
-        };
-        Ok(Some(kept.then_some(reply)))
+        }))
     }
 
     /// Puts a finished value where it belongs; the reply once its outermost value is whole.
-    fn place(&mut self, mut value: Option<Reply>) -> Option<Reply> {
+    fn place(&mut self, mut value: Reply) -> Option<Reply> {
+        let dropped = self.in_aside();
         loop {
             let Some(frame) = self.frames.last_mut() else {
-                // An outermost value is always kept.
-                return Some(value.unwrap_or(Reply::Null));
+                return Some(value);
             };
-            frame.items.extend(value);
+            if !dropped {
+                frame.items.push(value);
+            }
             frame.left -= 1;
             if frame.left > 0 {
                 return None;
@@ -289,38 +285,40 @@ impl Decoder {
             if frame.shape == Shape::Aside {
                 return None;
             }
-            value = frame.kept.then(|| frame.close());
+            value = frame.close();
         }
     }
 
-    /// Whether the value starting here is kept, and its cost taken from the budget. After the
-    /// first value that does not fit, nothing more of the reply is, so what is kept is its start.
-    fn keep(&mut self, bytes: usize) -> bool {
+    /// The reply as far as it was read, once the budget is spent.
+    fn close_all(&mut self) -> Option<Reply> {
+        let mut inner: Option<Reply> = None;
+        while let Some(mut frame) = self.frames.pop() {
+            frame.items.extend(inner);
+            inner = Some(frame.close());
+        }
+        inner
+    }
+
+    /// Takes the value starting here from the budget; `false` when it does not fit. An outermost
+    /// value always does, and one that is dropped costs nothing.
+    fn spend(&mut self, bytes: usize) -> bool {
+        if self.in_aside() {
+            return true;
+        }
         let cost = size_of::<Reply>() + bytes;
-        let Some(parent) = self.frames.last() else {
+        if self.frames.is_empty() {
             self.budget = self.budget.saturating_sub(cost);
             return true;
-        };
-        if !parent.kept || self.truncated {
-            return false;
         }
         match self.budget.checked_sub(cost) {
-            Some(left) => {
-                self.budget = left;
-                true
-            }
-            None => {
-                self.truncated = true;
-                false
-            }
+            Some(left) => self.budget = left,
+            None => self.full = true,
         }
+        !self.full
     }
 
-    fn note_error(&mut self, message: &str) {
-        let aside = self.frames.iter().any(|frame| frame.shape == Shape::Aside);
-        if !aside && self.error.is_none() {
-            self.error = Some(message.to_owned());
-        }
+    fn in_aside(&self) -> bool {
+        self.frames.iter().any(|frame| frame.shape == Shape::Aside)
     }
 }
 
@@ -330,7 +328,7 @@ impl Frame {
             Shape::Set => Reply::Set(self.items),
             Shape::Map => {
                 let mut items = self.items.into_iter();
-                // A key whose value was dropped goes with it.
+                // A key whose value did not fit goes with it.
                 Reply::Map(std::iter::from_fn(|| items.next().zip(items.next())).collect())
             }
             Shape::Array | Shape::Aside => Reply::Array(self.items),
@@ -467,8 +465,6 @@ mod tests {
         }
         assert_eq!(out, whole);
         assert_eq!(out.len(), 2);
-        assert_eq!(out[0].error.as_deref(), Some("ERR x"));
-        assert_eq!(out[1].error, None);
     }
 
     #[test]
@@ -479,53 +475,58 @@ mod tests {
             [Decoded {
                 reply: Reply::Array(vec![Reply::Integer(1), Reply::Integer(2)]),
                 truncated: false,
-                error: None,
             }]
         );
     }
 
-    #[test]
-    fn given_a_string_past_the_budget_when_decoded_then_it_is_cut_at_a_character() {
-        let text = "é".repeat(100);
-        let bytes = format!("${}\r\n{text}\r\n+OK\r\n", text.len());
-        let replies = all(bytes.as_bytes(), size_of::<Reply>() + 11);
-        assert_eq!(replies[0].reply, bulk(&"é".repeat(5)));
-        assert!(replies[0].truncated);
-        assert_eq!(replies[1].reply, Reply::Status("OK".into()));
-        assert!(!replies[1].truncated);
+    /// The reply cut out of `bytes`, of which the end was never sent.
+    fn cut(bytes: &str, budget: usize) -> Reply {
+        let decoded = Decoder::new(budget)
+            .decode(&mut BytesMut::from(bytes.as_bytes()))
+            .unwrap()
+            .expect("a cut reply waits for nothing");
+        assert!(decoded.truncated);
+        decoded.reply
     }
 
     #[test]
-    fn given_an_array_past_the_budget_when_decoded_then_its_start_is_kept_and_its_error_known() {
-        let mut bytes = "*1000\r\n".to_owned();
-        for index in 0..999 {
+    fn given_a_string_past_the_budget_when_decoded_then_it_is_cut_at_a_character() {
+        let bytes = format!("$2000000\r\n{}", "é".repeat(6));
+        assert_eq!(cut(&bytes, size_of::<Reply>() + 11), bulk(&"é".repeat(5)));
+    }
+
+    #[test]
+    fn given_bytes_that_end_like_a_split_character_when_whole_then_none_is_dropped() {
+        assert_eq!(
+            all(b"$2\r\na\xc3\r\n", ROOMY)[0].reply,
+            Reply::Bulk(b"a\xc3".to_vec())
+        );
+    }
+
+    #[test]
+    fn given_an_array_past_the_budget_when_decoded_then_its_start_is_kept_and_reading_stops() {
+        let mut bytes = "*1000000\r\n".to_owned();
+        for index in 0..20 {
             bytes.push_str(&format!("$4\r\n{index:04}\r\n"));
         }
-        bytes.push_str("-ERR late\r\n$2\r\nhi\r\n");
-        let replies = all(bytes.as_bytes(), 10 * size_of::<Reply>());
-        let Reply::Array(items) = &replies[0].reply else {
-            panic!("{:?}", replies[0]);
+        let Reply::Array(items) = cut(&bytes, 10 * size_of::<Reply>()) else {
+            panic!("not an array");
         };
-        assert!(items.len() < 10, "{}", items.len());
+        assert!((5..10).contains(&items.len()), "{}", items.len());
         assert_eq!(items[0], bulk("0000"));
-        assert!(replies[0].truncated);
-        assert_eq!(replies[0].error.as_deref(), Some("ERR late"));
-        assert_eq!(replies.len(), 2);
     }
 
     #[test]
     fn given_a_map_past_the_budget_when_decoded_then_no_key_is_left_without_its_value() {
-        let bytes = "%3\r\n+a\r\n*2\r\n:1\r\n:2\r\n+b\r\n*1\r\n:3\r\n+c\r\n:4\r\n";
+        let bytes = "%3\r\n+a\r\n*2\r\n:1\r\n:2\r\n+b\r\n:3\r\n";
         // Room for the map, a, its list of two, and b.
-        let replies = all(bytes.as_bytes(), 6 * size_of::<Reply>() + 10);
         assert_eq!(
-            replies[0].reply,
+            cut(bytes, 6 * size_of::<Reply>() + 10),
             Reply::Map(vec![(
                 Reply::Status("a".into()),
                 Reply::Array(vec![Reply::Integer(1), Reply::Integer(2)])
             )])
         );
-        assert!(replies[0].truncated);
     }
 
     #[test]

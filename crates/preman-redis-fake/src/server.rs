@@ -245,7 +245,7 @@ fn answer(state: &mut State, session: &mut Session, name: &str, command: Vec<Byt
         "HELLO" if state.options.resp2_only => return unknown(&command[0]),
         "HELLO" => return hello(state, session, arguments),
         "AUTH" => return login(state, session, arguments),
-        "QUIT" => return Out::Status("OK"),
+        "QUIT" => return execute(state, name, &command),
         _ if !session.logged_in => return Out::error(NO_LOGIN),
         "MULTI" if session.queue.is_some() => {
             return Out::error("ERR MULTI calls can not be nested");
@@ -357,6 +357,7 @@ fn execute(state: &mut State, name: &str, command: &[Bytes]) -> Out {
     let keys = &mut state.keys;
     match (name, &command[1..]) {
         ("PING", []) => Out::Status("PONG"),
+        ("QUIT", _) => Out::Status("OK"),
         ("PING" | "ECHO", [text]) => Out::text(text),
         ("SELECT", [database]) => match number(database) {
             Some(0..DATABASES) => Out::Status("OK"),

@@ -1,0 +1,78 @@
+# 138: A Redis request holds one command, sent by preman's own client
+
+Status: Proposed
+
+## Decision
+
+preman sends commands to a Redis server from a request file with `$kind: redis-request`, the fifth
+kind it runs. Everything Redis lives in one engine crate, `preman-redis`. Plan 041 has the screens.
+
+- **The kind is preman's own.** Postman has none. The file holds `connection`, `command`,
+  `settings` (`mutationsEnabled`, `timeoutMs`) and `scripts`. `connection` is a name, as in a SQL
+  request (record 131); the url behind it is `redis://` or `rediss://`, with a login and a database
+  number.
+- **One request holds one command and gets one reply.** Words are quoted as `redis-cli` quotes
+  them. Blank lines and lines that start with `#` may stand around the command. A line break inside
+  quotes is part of the argument; any other line break ends the command, and text after it is
+  refused with exit 1, naming the line.
+- **The line is split before `{{vars}}` resolve.** A value with a space or a quote stays inside its
+  argument and never adds one.
+- **A command that changes data is refused unless `mutationsEnabled` is on.** preman decides that
+  itself, from its own list, before it connects. Scripts (`EVAL`, `EVALSHA`, `FCALL`), administration
+  (`CONFIG`, `SHUTDOWN`, `DEBUG`, `ACL SETUSER`) and any command preman does not know count as
+  changing data. `EVAL_RO`, `EVALSHA_RO` and `FCALL_RO` are reads, because the server holds them to
+  that. `FLUSHALL` and `PUBLISH` are writes like any other.
+- **A command that never stops answering is always refused:** `SUBSCRIBE`, `PSUBSCRIBE`,
+  `SSUBSCRIBE`, `MONITOR` and the replication commands, with exit 1.
+- **An error reply exits 3**, a refused login and a refused write among them. Unreachable, TLS and
+  timeout exit 2.
+- **The client is preman's own.** It asks for RESP3 with `HELLO 3` and falls back to RESP2 on a server
+  that does not know it. TLS is preman-tls's config, as for HTTP and gRPC.
+- **A reply is read up to 10 MiB**, the size history keeps. Past that preman stops reading, returns
+  the start and marks it cut.
+- **One node.** Cluster and Sentinel are out. A `MOVED` or `ASK` is shown as the error it is, with a
+  detail that says preman does not follow it.
+
+## Rationale
+
+**One command.** Several per request, one on each line, was built first and taken out. It needs a
+list of replies, a rule for the commands after a failed one, and an account of what had been changed
+when a timeout falls between two of them. Redis cannot roll any of that back. One command makes
+the reply the response, so `pm.response.json()` is the value itself, and a collection run already does
+several in order, with scripts and assertions between them.
+
+**No line continuation.** Joining an indented line, or one after a backslash, was weighed.
+`redis-cli` does neither, and a second command pasted with an indent would silently become arguments
+of the first: `DEL a` over `  GET b` would delete three keys. A line break in quotes has one reading.
+
+**Own client.** The `redis` crate was the alternative. It builds its own rustls config from
+certificates, so `--ssl-*`, the extra roots and the hints preman gives for a bad certificate would
+have to be made again beside it. It reads a whole reply into memory before handing it over, so one
+`KEYS *` or `LRANGE` on a large server could not be bounded. What preman needs is one connection and one
+command, and the wire format is small. The crate adds no dependency to the build.
+
+**preman's own list of commands.** Redis has no read-only mode a client can ask for, short of a
+different user. Asking the server with `COMMAND INFO` was weighed: it costs a round trip, lint has no
+server to ask, a proxy or an old server may not answer, and a module can declare its commands wrongly.
+An unknown command is refused rather than guessed. `CONFIG GET` is administration although it only
+reads, because it returns the server's password.
+
+## Consequences
+
+- `MULTI`, `WATCH`, `SELECT` and `AUTH` run and have no lasting effect, because every request has its
+  own connection. Steps that must happen together go in `EVAL`. A sequence of commands is a folder of
+  requests, one file each, and each opens its own connection.
+- A long command without quotes stays on one line.
+- The list ages. A command a new Redis adds is refused in a read-only request until preman learns it.
+  An ignored live test compares the list with the server's own `COMMAND` table; against Redis
+  7.4 no command the server marks as a write is called a read, apart from `SORT` and `GEORADIUS`,
+  which preman reads as writes only with `STORE`.
+- The list is a guard against a slip, not a permission system. A server that must not be written to
+  needs an ACL user that cannot write.
+- A write that times out may have run. The error says so and names the command.
+- Over RESP2 a map arrives as a flat array, so `HGETALL` has one shape on Redis 6 and later and another
+  before it. The result names the protocol; plan 041 has the display shape such replies by command.
+- Sockets on a path, a client-side cache, Cluster and Sentinel are not supported. A Sentinel's own port
+  answers its commands like any server.
+- Tests run against `preman-redis-fake`, a server in the test process. The live tests are
+  ignored by default and read `PREMAN_REDIS_URL`.

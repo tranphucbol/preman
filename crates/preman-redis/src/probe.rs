@@ -7,7 +7,8 @@ use preman_errors::PremanError;
 use preman_tls::certs::TlsCertOptions;
 
 use crate::address::Address;
-use crate::client::{Connection, code_of, rejected, server_label};
+use crate::client::{Connection, code_of, refused, server_label, unreachable};
+use crate::reply::Reply;
 use crate::{Cancel, MAX_REPLY_BYTES, connect, elapsed_ms};
 
 /// What a TLS connection turned out to be.
@@ -48,9 +49,9 @@ pub async fn probe(
     let started = Instant::now();
     let result = async {
         let address = Address::parse(url)?;
-        connect(url, timeout_ms, &mut cancel, async {
-            let mut connection = Connection::open(&address, url, tls, MAX_REPLY_BYTES).await?;
-            identify(&mut connection, url).await?;
+        connect(&address, timeout_ms, &mut cancel, async {
+            let mut connection = Connection::open(&address, tls, MAX_REPLY_BYTES).await?;
+            identify(&mut connection, &address).await?;
             Ok(Probe {
                 server: connection.server,
                 protocol: connection.protocol,
@@ -67,7 +68,7 @@ pub async fn probe(
 }
 
 /// Asks a server that knows no `HELLO` who it is, which is also the first thing it answers.
-async fn identify(connection: &mut Connection, url: &str) -> Result<(), PremanError> {
+async fn identify(connection: &mut Connection, address: &Address) -> Result<(), PremanError> {
     const NO_LOGIN: &str = "NOAUTH";
     if connection.server.contains(' ') {
         return Ok(());
@@ -75,12 +76,14 @@ async fn identify(connection: &mut Connection, url: &str) -> Result<(), PremanEr
     let answer = connection
         .call(&[b"INFO".to_vec(), b"server".to_vec()])
         .await
-        .map_err(|cause| crate::client::unreachable(url, [cause]))?;
-    match answer.error {
-        Some(error) if code_of(&error) == NO_LOGIN => return Err(rejected(&error, Vec::new())),
-        // Reached and logged in; the user may simply not call INFO.
-        Some(_) => return Ok(()),
-        None => {}
+        .map_err(|cause| unreachable(address, [cause]))?;
+    if let Reply::Error(error) = &answer.reply {
+        return if code_of(error) == NO_LOGIN {
+            Err(refused(address, error))
+        } else {
+            // Reached and logged in; the user may simply not call INFO.
+            Ok(())
+        };
     }
     let info = answer.reply.text().unwrap_or_default();
     let field = |name: &str| {

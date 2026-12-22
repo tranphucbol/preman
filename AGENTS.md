@@ -78,6 +78,9 @@ crates/                          the engine; no crate here depends on preman-pro
                                  reflection, the unary call and the streaming call
   preman-grpc-fake/              test support only: a gRPC server with unary and streaming methods
                                  and server reflection, for the tests and the e2e suites
+  preman-redis/                  Redis requests: the url, one command's text, read or write, the RESP
+                                 client (record 138)
+  preman-redis-fake/             test support only: a Redis server in the test process
   preman-runner/                 run a selection end to end: scripts, interpolate, invoke, write back
   preman-report/                 the json, junit and xml reports of a finished run
   preman-api/                    what a front end calls: catalog, edits, mutations, inspect, lint,

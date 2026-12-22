@@ -44,6 +44,15 @@ impl fmt::Debug for Address {
 }
 
 impl Address {
+    /// `host:port`, for an error to name the server without its login.
+    pub fn authority(&self) -> String {
+        if self.host.contains(':') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+
     /// Reads a url whose variables are resolved.
     pub fn parse(url: &str) -> Result<Self, PremanError> {
         let (tls, rest) = split_scheme(url).ok_or_else(|| {

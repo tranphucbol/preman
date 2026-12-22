@@ -6,7 +6,7 @@
 
 use preman_errors::{Exit, PremanError};
 
-use crate::command::Command;
+use crate::command::{Command, CommandText};
 
 /// What sending a command may do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -455,8 +455,8 @@ const STREAMS: &[&str] = &[
 /// `CLIENT REPLY OFF` stops the server answering, so no reply could be matched to its command.
 const SILENCING: (&str, &str) = ("CLIENT", "REPLY");
 
-/// The two words that decide a command's access: its name, and a container's subcommand.
-pub const DECIDING_WORDS: usize = 2;
+/// The words that decide a container command's access: its name and its subcommand.
+const DECIDING_WORDS: usize = 2;
 
 /// What `command` may do.
 pub fn classify(command: &Command) -> Access {
@@ -493,16 +493,13 @@ pub fn classify(command: &Command) -> Access {
     Access::Unknown
 }
 
-/// Whether `command` may be sent. A refusal names its line, and nothing of the request was sent.
+/// Whether `command` may be sent, judged before anything is.
 pub fn permit(command: &Command, mutations_enabled: bool) -> Result<(), PremanError> {
     match refusal(command, mutations_enabled) {
         None => Ok(()),
-        Some(refusal) => Err(PremanError::new(format!(
-            "line {}: {}",
-            command.line, refusal.message
-        ))
-        .with_exit_code(refusal.exit)
-        .with_details([refusal.remedy])),
+        Some(refusal) => Err(PremanError::new(refusal.message)
+            .with_exit_code(refusal.exit)
+            .with_details([refusal.remedy])),
     }
 }
 
@@ -524,12 +521,8 @@ pub fn refusal(command: &Command, mutations_enabled: bool) -> Option<Refusal> {
         Access::Stream => {
             return Some(Refusal {
                 access,
-                message: format!(
-                    "{shown} keeps the connection open, and a request ends with its replies"
-                ),
-                remedy:
-                    "remove the command; preman does not listen to channels or monitor a server"
-                        .to_owned(),
+                message: format!("{shown} is not supported in a Redis request"),
+                remedy: "PUBLISH and every other command that answers once can run".to_owned(),
                 exit: Exit::Cli,
             });
         }
@@ -553,11 +546,29 @@ pub fn refusal(command: &Command, mutations_enabled: bool) -> Option<Refusal> {
     })
 }
 
+/// Why the command in `text` will be refused whatever its tokens resolve to, for a reader that
+/// resolves none. A command that a token names, or whose subcommand is one, is left to the run.
+pub fn refusal_as_written(text: &CommandText, mutations_enabled: bool) -> Option<Refusal> {
+    let command = text.as_written();
+    let deciding = if is_container(&command.word(0)) {
+        DECIDING_WORDS
+    } else {
+        1
+    };
+    text.is_literal(deciding)
+        .then(|| refusal(&command, mutations_enabled))
+        .flatten()
+}
+
+fn is_container(name: &str) -> bool {
+    CONTAINERS.iter().any(|(word, ..)| *word == name)
+}
+
 /// The command as an error names it: `CONFIG SET`, `GET`.
 fn named(command: &Command) -> String {
     let name = command.word(0);
     let first = command.word(1);
-    let container = CONTAINERS.iter().any(|(word, ..)| *word == name);
+    let container = is_container(&name);
     if container && !first.is_empty() {
         format!("{name} {first}")
     } else {
@@ -570,7 +581,7 @@ mod tests {
     use super::*;
 
     fn command(line: &str) -> Command {
-        crate::command::parse(line).expect(line)[0].as_written()
+        crate::command::parse(line).expect(line).as_written()
     }
 
     fn access(line: &str) -> Access {
@@ -682,21 +693,18 @@ mod tests {
     #[test]
     fn given_a_read_only_request_when_a_command_may_write_then_the_error_says_which_and_why() {
         for (line, message) in [
-            (
-                "SET k v",
-                "line 1: SET changes data, and this request is read-only",
-            ),
+            ("SET k v", "SET changes data, and this request is read-only"),
             (
                 "EVAL x 0",
-                "line 1: EVAL runs or stores a script, which can change data, and this request is read-only",
+                "EVAL runs or stores a script, which can change data, and this request is read-only",
             ),
             (
                 "config set maxmemory 1",
-                "line 1: CONFIG SET administers the server, and this request is read-only",
+                "CONFIG SET administers the server, and this request is read-only",
             ),
             (
                 "NEWCMD k",
-                "line 1: preman does not know whether NEWCMD changes data, and this request is read-only",
+                "preman does not know whether NEWCMD changes data, and this request is read-only",
             ),
         ] {
             let error = permit(&command(line), false).unwrap_err();
@@ -713,10 +721,9 @@ mod tests {
         for mutations_enabled in [false, true] {
             let error = permit(&command("SUBSCRIBE orders"), mutations_enabled).unwrap_err();
             assert_eq!(error.exit_code, Exit::Cli);
-            assert!(
-                error
-                    .message
-                    .starts_with("line 1: SUBSCRIBE keeps the connection open")
+            assert_eq!(
+                error.message,
+                "SUBSCRIBE is not supported in a Redis request"
             );
         }
     }

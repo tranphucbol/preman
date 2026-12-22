@@ -1,8 +1,8 @@
-//! Redis requests (record 138): the text of a request split into commands ([`command`]), each
-//! judged a read or a write before anything is sent ([`classify`]), then sent in order over one
-//! connection, their replies kept up to a size and a time limit.
+//! Redis requests (record 138): the text of a request read as its one command ([`command`]), judged
+//! a read or a write before anything is sent ([`classify`]), then sent over a connection of its own,
+//! its reply kept up to a size and a time limit.
 //!
-//! The crate takes a resolved connection url and bound commands; which file named them and where
+//! The crate takes a resolved connection url and a bound command; which file named them and where
 //! the variables came from is the runner's business.
 
 pub mod address;
@@ -23,7 +23,7 @@ use serde_json::{Map, Value};
 
 pub use address::{Address, MASKED_PASSWORD, is_redis_url, mask_password};
 pub use classify::{Access, classify};
-pub use command::{Command, CommandLine, SyntaxError, parse};
+pub use command::{Command, CommandText, Fault, SyntaxError, parse};
 pub use probe::{Probe, ProbeOutcome, Tls, probe};
 pub use reply::Reply;
 
@@ -34,7 +34,7 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 /// The longest a connect may take, whatever the request's own timeout: a wrong host should not be
 /// waited for as long as a blocking command is.
 pub const CONNECT_TIMEOUT_MS: u64 = 10_000;
-/// What the replies of one request may take in memory: what the history keeps of a body.
+/// What a reply may take in memory: what the history keeps of a body.
 pub const MAX_REPLY_BYTES: usize = 10 * 1024 * 1024;
 /// The media type of the body a Redis result publishes to the window and the history.
 pub const CONTENT_TYPE: &str = "application/vnd.preman.redis+json";
@@ -57,177 +57,114 @@ impl Default for Settings {
     }
 }
 
-/// The commands of one request.
+/// One request, ready to run.
 #[derive(Clone, Debug)]
-pub struct Batch {
+pub struct Request {
     /// The connection url with its variables resolved.
     pub url: String,
-    pub commands: Vec<Command>,
+    pub command: Command,
     pub settings: Settings,
     /// The run's `--ssl-*` layers, which a TLS connection trusts as HTTP and gRPC do.
     pub tls: TlsCertOptions,
 }
 
-/// A command and what the server answered.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Answer {
-    /// The command's line in the request, 1-based.
-    pub line: usize,
-    /// The command as it was sent, its passwords masked and long arguments cut.
-    pub command: String,
-    pub reply: Reply,
-    /// Part of the reply went past [`MAX_REPLY_BYTES`] and was not kept.
-    pub truncated: bool,
-    /// The first error the reply holds: the reply itself, or one inside what `EXEC` returned.
-    pub error: Option<String>,
-    pub duration_ms: u64,
-}
-
-/// What a request's commands returned.
+/// What the server answered.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RedisResult {
     /// `Redis 7.4.1`; `Redis` from a server too old to say in its greeting.
     pub server: String,
     /// The protocol spoken, 2 or 3. RESP2 has no map: `HGETALL` answers with a flat list.
     pub protocol: u8,
-    /// One per command that was sent, in order. The last may be an error: the run stops there.
-    pub answers: Vec<Answer>,
-    /// The commands after an error, which were not sent.
-    pub not_sent: usize,
+    /// The command as it was sent, its passwords masked and long arguments cut.
+    pub command: String,
+    pub reply: Reply,
+    /// The reply went past [`MAX_REPLY_BYTES`]; this is its start.
+    pub truncated: bool,
+    /// From connecting to the reply.
     pub duration_ms: u64,
 }
 
 impl RedisResult {
-    /// The body the window draws and the history keeps, its replies as [`Reply::typed`] writes them.
+    /// The body the window draws and the history keeps, its reply as [`Reply::typed`] writes it.
     pub fn body(&self) -> Value {
-        let replies = self
-            .answers
-            .iter()
-            .map(|answer| {
-                let mut entry = Map::new();
-                entry.insert("line".into(), Value::from(answer.line));
-                entry.insert("command".into(), Value::String(answer.command.clone()));
-                entry.insert("reply".into(), answer.reply.typed());
-                entry.insert("truncated".into(), Value::Bool(answer.truncated));
-                entry.insert("durationMs".into(), Value::from(answer.duration_ms));
-                Value::Object(entry)
-            })
-            .collect();
         let mut body = Map::new();
         body.insert("server".into(), Value::String(self.server.clone()));
         body.insert("protocol".into(), Value::from(self.protocol));
-        body.insert("replies".into(), Value::Array(replies));
-        body.insert("notSent".into(), Value::from(self.not_sent));
+        body.insert("command".into(), Value::String(self.command.clone()));
+        body.insert("reply".into(), self.reply.typed());
+        body.insert("truncated".into(), Value::Bool(self.truncated));
         Value::Object(body)
     }
 
-    /// What `pm.response.json()` returns: one entry per command, even when there is only one.
-    pub fn records(&self) -> Value {
-        self.answers
-            .iter()
-            .map(|answer| answer.reply.plain())
-            .collect()
+    /// What `pm.response.json()` returns: the reply itself.
+    pub fn value(&self) -> Value {
+        self.reply.plain()
     }
 
-    /// The error the run stopped at, as the failure it exits with.
+    /// The failure an error reply exits with. An error inside an array, which a script can return,
+    /// is a value like the ones beside it.
     pub fn failure(&self) -> Option<PremanError> {
-        self.answers.iter().find_map(|answer| {
-            let error = answer.error.as_deref()?;
-            let mut details = vec![format!("line {}: {}", answer.line, answer.command)];
-            match self.not_sent {
-                0 => {}
-                1 => details.push("the command after it was not sent".to_owned()),
-                count => details.push(format!("the {count} commands after it were not sent")),
-            }
-            Some(rejected(error, details))
-        })
+        match &self.reply {
+            Reply::Error(error) => Some(rejected(error, Vec::new())),
+            _ => None,
+        }
     }
 }
 
 /// A future that resolves, with the error to return, when the run is cancelled.
 pub type Cancel<'a> = Pin<Box<dyn Future<Output = PremanError> + 'a>>;
 
-/// Sends `batch` in order over one connection and stops at the first error reply, which
-/// [`RedisResult::failure`] tells. Every command is judged before the connection is opened, so a
-/// refused request has sent nothing.
-pub async fn run(batch: &Batch, mut cancel: Cancel<'_>) -> Result<RedisResult, PremanError> {
+/// Sends the command and reads its reply. It is judged before the connection is opened, so a refused
+/// request has sent nothing. An error reply is a result, which [`RedisResult::failure`] tells.
+pub async fn run(request: &Request, mut cancel: Cancel<'_>) -> Result<RedisResult, PremanError> {
     let started = Instant::now();
     let Settings {
         timeout_ms,
         mutations_enabled,
-    } = batch.settings;
-    if batch.commands.is_empty() {
-        return Err(PremanError::new("the request holds no command")
-            .with_details(["write one command per line, such as GET order:1"]));
-    }
-    for command in &batch.commands {
-        classify::permit(command, mutations_enabled)?;
-    }
-    let address = Address::parse(&batch.url)?;
-    let url = batch.url.as_str();
+    } = request.settings;
+    let command = &request.command;
+    classify::permit(command, mutations_enabled)?;
+    let address = Address::parse(&request.url)?;
     let mut connection = connect(
-        url,
+        &address,
         timeout_ms,
         &mut cancel,
-        Connection::open(&address, url, &batch.tls, MAX_REPLY_BYTES),
+        Connection::open(&address, &request.tls, MAX_REPLY_BYTES),
     )
     .await?;
 
     let deadline = (timeout_ms > 0).then(|| started + Duration::from_millis(timeout_ms));
-    let total = batch.commands.len();
-    let mut answers: Vec<Answer> = Vec::new();
-    for command in &batch.commands {
-        let sent = Instant::now();
-        let progress = || {
-            format!(
-                "{} of {total} commands were answered; line {} was not, and may have run: {}",
-                answers.len(),
-                command.line,
-                command.shown()
-            )
-        };
-        let decoded = match guard(&mut cancel, deadline, connection.call(&command.arguments)).await
-        {
-            Ok(Ok(decoded)) => decoded,
-            Ok(Err(cause)) => {
-                return Err(PremanError::new(format!(
-                    "lost the connection to {} at {}",
-                    connection.server,
-                    mask_password(url)
-                ))
-                .with_exit_code(Exit::Transport)
-                .with_details([cause, progress()]));
-            }
-            Err(Halt::Cancelled(error)) => return Err(error),
-            Err(Halt::TimedOut) => {
-                return Err(PremanError::new(format!(
-                    "the request ran past its {timeout_ms} ms timeout"
-                ))
-                .with_exit_code(Exit::Transport)
-                .with_details([
-                    progress(),
-                    "raise settings.timeoutMs in the request".to_owned(),
-                ]));
-            }
-        };
-        let failed = decoded.error.is_some();
-        answers.push(Answer {
-            line: command.line,
-            command: command.shown(),
-            reply: decoded.reply,
-            truncated: decoded.truncated,
-            error: decoded.error,
-            duration_ms: elapsed_ms(sent),
-        });
-        if failed {
-            break;
+    let shown = command.shown();
+    let unanswered = || format!("the command was sent and may have run: {shown}");
+    let answer = match guard(&mut cancel, deadline, connection.call(&command.arguments)).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(cause)) => {
+            return Err(PremanError::new(format!(
+                "lost the connection to {} at {}",
+                connection.server,
+                address.authority()
+            ))
+            .with_exit_code(Exit::Transport)
+            .with_details([cause, unanswered()]));
         }
-    }
+        Err(Halt::Cancelled(error)) => return Err(error),
+        Err(Halt::TimedOut) => {
+            return Err(PremanError::new(format!(
+                "the request ran past its {timeout_ms} ms timeout"
+            ))
+            .with_exit_code(Exit::Transport)
+            .with_details([
+                unanswered(),
+                "raise settings.timeoutMs in the request".to_owned(),
+            ]));
+        }
+    };
     Ok(RedisResult {
         server: connection.server,
         protocol: connection.protocol,
-        not_sent: total - answers.len(),
-        answers,
+        command: shown,
+        reply: answer.reply,
+        truncated: answer.truncated,
         duration_ms: elapsed_ms(started),
     })
 }
@@ -259,7 +196,7 @@ async fn guard<T>(
 
 /// Runs the connecting step `work` within the request's timeout and [`CONNECT_TIMEOUT_MS`].
 async fn connect<T>(
-    url: &str,
+    address: &Address,
     timeout_ms: u64,
     cancel: &mut Cancel<'_>,
     work: impl Future<Output = Result<T, PremanError>>,
@@ -273,7 +210,10 @@ async fn connect<T>(
     match guard(cancel, Some(deadline), work).await {
         Ok(result) => result,
         Err(Halt::Cancelled(error)) => Err(error),
-        Err(Halt::TimedOut) => Err(unreachable(url, [format!("no answer within {limit} ms")])),
+        Err(Halt::TimedOut) => Err(unreachable(
+            address,
+            [format!("no answer within {limit} ms")],
+        )),
     }
 }
 

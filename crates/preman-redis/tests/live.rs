@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::future::pending;
 
-use preman_redis::{Access, Batch, Command, RedisResult, Settings, classify, parse, probe, run};
+use preman_redis::{Access, Command, RedisResult, Request, Settings, classify, parse, probe, run};
 use preman_tls::certs::TlsCertOptions;
 use serde_json::{Value, json};
 
@@ -26,26 +26,21 @@ fn block_on<T>(work: impl Future<Output = T>) -> T {
         .block_on(work)
 }
 
-fn command(text: &str) -> Vec<Command> {
-    let mut resolve = |token: &str| panic!("{token} in a test's commands");
-    parse(text)
-        .unwrap()
-        .iter()
-        .map(|line| line.bind(&mut resolve).unwrap())
-        .collect()
+fn command(text: &str) -> Command {
+    parse(text).unwrap().as_written()
 }
 
 fn send(url: &str, text: &str) -> RedisResult {
-    let batch = Batch {
+    let request = Request {
         url: url.to_owned(),
-        commands: command(text),
+        command: command(text),
         settings: Settings {
             mutations_enabled: true,
             ..Settings::default()
         },
         tls: TlsCertOptions::default(),
     };
-    block_on(run(&batch, Box::pin(pending()))).unwrap_or_else(|error| panic!("{text}: {error:?}"))
+    block_on(run(&request, Box::pin(pending()))).unwrap_or_else(|error| panic!("{text}: {error:?}"))
 }
 
 #[test]
@@ -60,27 +55,31 @@ fn given_a_live_server_when_every_kind_is_read_then_it_reads_as_written() {
     ));
     println!("{:?}", found.result.unwrap());
 
-    let result = send(
-        &url,
-        "DEL preman:live:s preman:live:h preman:live:l preman:live:n\n\
-         SET preman:live:s \"caf\\xc3\\xa9\"\nGET preman:live:s\n\
-         HSET preman:live:h a 1\nHGETALL preman:live:h\n\
-         RPUSH preman:live:l x y\nLRANGE preman:live:l 0 -1\n\
-         MULTI\nINCR preman:live:n\nGET preman:live:none\nEXEC\n\
-         DEL preman:live:s preman:live:h preman:live:l preman:live:n",
-    );
-    assert!(result.failure().is_none(), "{:?}", result.failure());
-    let records = result.records();
-    assert_eq!(records[2], "café");
-    let hash = if result.protocol == 3 {
-        json!({"a": "1"})
-    } else {
-        json!(["a", "1"])
+    let hash = |protocol| {
+        if protocol == 3 {
+            json!({"a": "1"})
+        } else {
+            json!(["a", "1"])
+        }
     };
-    assert_eq!(records[4], hash);
-    assert_eq!(records[6], json!(["x", "y"]));
-    assert_eq!(records[10], json!([1, null]));
-    assert_eq!(records[11], 4);
+    const CLEAN: &str = "DEL preman:live:s preman:live:h preman:live:l";
+    send(&url, CLEAN);
+    for (text, expected) in [
+        ("SET preman:live:s \"caf\\xc3\\xa9\"", json!("OK")),
+        ("GET preman:live:s", json!("café")),
+        ("GET preman:live:none", json!(null)),
+        ("HSET preman:live:h a 1", json!(1)),
+        ("RPUSH preman:live:l x y", json!(2)),
+        ("LRANGE preman:live:l 0 -1", json!(["x", "y"])),
+        ("EVAL \"return\n1\" 0", json!(1)),
+    ] {
+        let result = send(&url, text);
+        assert!(result.failure().is_none(), "{:?}", result.failure());
+        assert_eq!(result.value(), expected, "{text}");
+    }
+    let result = send(&url, "HGETALL preman:live:h");
+    assert_eq!(result.value(), hash(result.protocol));
+    assert_eq!(send(&url, CLEAN).value(), 3);
 }
 
 /// The server's own flags against preman's lists: nothing the server calls a write may be a read
@@ -94,9 +93,9 @@ fn given_a_live_server_when_its_commands_are_classified_then_no_write_is_called_
     let mut admin = Vec::new();
     let mut unknown = Vec::new();
     let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
-    walk(&result.records()[0], &mut |name, flags| {
+    walk(&result.value(), &mut |name, flags| {
         let text = name.replace('|', " ");
-        let access = classify(&command(&text)[0]);
+        let access = classify(&command(&text));
         *kinds.entry(format!("{access:?}")).or_default() += 1;
         let writes = flags.iter().any(|flag| flag == "write");
         if access == Access::Read && writes && !WRITES_WITH_STORE.contains(&name) {
