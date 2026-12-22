@@ -90,6 +90,9 @@ Passwords are always shown masked.
 
 `preman connections test` connects once and closes the connection. For Kafka it says which broker
 answered, how many brokers the cluster has, how many topics the login can see, and the TLS version.
+A test reads its variables from the globals and the environment. A run reads the collection's too, so
+a connection whose variable is set on a collection runs, but its test says the variable is not set.
+
 The schema registry is asked separately: when it does not answer, its line says so and the test still
 passes, because the cluster is reachable.
 

@@ -107,10 +107,19 @@ Alternatives considered:
   went between the url and its comment.
 - A connection test now uses the certificates of `.postman/preman.yaml`, for databases too, as a run
   always did.
+- A connection belongs to no collection, so a test, the sidebar and the form read globals and the
+  environment only. A run also reads its request's collection variables, so a connection can run and
+  still fail its test with the variable named as not set.
+- Two writers of the connections file, the window and a CLI say, take turns: each holds a lock on the
+  workspace directory from its read to its write, or on Windows on a file in the user's temp
+  directory, so nothing is left in the workspace. On a disk that cannot lock they do not wait for
+  each other.
 - A new Kafka request starts with an empty `preman.connection`, so it
   cannot be sent from Postman, and does not run until a connection is picked.
-- Moving a request's own brokers to a connection writes the request and the connections file at once,
-  one request at a time. Twenty requests on the same brokers are moved one by one; after the first,
+- Moving a request's own brokers to a connection writes two files: the connections file, then the
+  request. When the request cannot be written, the added connection is taken out again, and the
+  error says so if that fails too; a crash between the two leaves an unused connection. It is one
+  request at a time. Twenty requests on the same brokers are moved one by one; after the first,
   the others are offered the connection it made.
 - Picking a connection in the window drops the request's own brokers, login, TLS and registry as an
   unsaved edit, without asking.

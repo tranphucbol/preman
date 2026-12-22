@@ -285,10 +285,16 @@ fn ask_move(workspace: WorkspaceStore, session: SessionStore, node_id: &str, dat
     let topic = read_bar_topic(data, is_kafka_consumer(data));
     let initial = if topic.contains("{{") { String::new() } else { topic };
     let node_id = node_id.to_owned();
+    let reads_variables = ["url", "auth", "schema"]
+        .iter()
+        .any(|field| data.get(field).is_some_and(|value| value.to_string().contains("{{")));
     let note = rsx! {
         "Moves the brokers, login, TLS and schema registry into "
         span { class: "font-mono", ".postman/connections.yaml" }
         ". Postman cannot send this request afterwards."
+        if reads_variables {
+            " A variable set on the collection is read by a run, but not by a connection test."
+        }
     };
     session.ask_noted_name(
         MOVE_TITLE.to_owned(),
