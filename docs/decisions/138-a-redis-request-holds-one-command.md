@@ -28,8 +28,10 @@ kind it runs. Everything Redis lives in one engine crate, `preman-redis`. Plan 0
 - **A command that changes data is refused unless `mutationsEnabled` is on.** preman decides that
   itself, from its own list, before it connects. Scripts (`EVAL`, `EVALSHA`, `FCALL`), administration
   (`CONFIG`, `SHUTDOWN`, `DEBUG`, `ACL SETUSER`) and any command preman does not know count as
-  changing data. `EVAL_RO`, `EVALSHA_RO` and `FCALL_RO` are reads, because the server holds them to
-  that. `FLUSHALL` and `PUBLISH` are writes like any other.
+  changing data. `EVAL_RO`, `EVALSHA_RO` and `FCALL_RO` count as scripts as well. The server only keeps
+  them from writing keys: on Redis 7.4 an `EVAL_RO` ran `SLOWLOG RESET`, and an endless one kept the
+  server blocked for every client after the one that sent it was gone. The cost is that a script that
+  only reads needs the switch too, and an agent cannot run one. `FLUSHALL` and `PUBLISH` are writes like any other.
 - **The file's switch alone decides, except for an agent.** `--commit` does not apply, because there
   is no transaction to commit. Over MCP a Redis request is always read-only, whatever its settings say.
 - **A command that never stops answering is always refused:** `SUBSCRIBE`, `PSUBSCRIBE`,

@@ -145,10 +145,6 @@ const READS: &[&str] = &[
     "XRANGE",
     "XREAD",
     "XREVRANGE",
-    // Scripts the server itself holds to reading
-    "EVALSHA_RO",
-    "EVAL_RO",
-    "FCALL_RO",
     // Vector sets
     "VCARD",
     "VDIM",
@@ -425,7 +421,16 @@ const WRITES: &[&str] = &[
     "ZUNIONSTORE",
 ];
 
-const SCRIPTS: &[&str] = &["EVAL", "EVALSHA", "FCALL"];
+/// The `_RO` forms are here too: the server keeps them from writing keys, but Redis 7.4 still runs
+/// `SLOWLOG RESET` inside one, and an endless script blocks every client after preman timed out.
+const SCRIPTS: &[&str] = &[
+    "EVAL",
+    "EVALSHA",
+    "EVALSHA_RO",
+    "EVAL_RO",
+    "FCALL",
+    "FCALL_RO",
+];
 
 const ADMINS: &[&str] = &[
     "BGREWRITEAOF",
@@ -532,16 +537,10 @@ pub fn refusal(command: &Command, mutations_enabled: bool) -> Option<Refusal> {
         Access::Admin => format!("{shown} administers the server"),
         Access::Unknown => format!("preman does not know whether {shown} changes data"),
     };
-    let mut remedy = "set settings.mutationsEnabled to true to send it".to_owned();
-    if access == Access::Script {
-        remedy.push_str(
-            ", or use EVAL_RO, EVALSHA_RO or FCALL_RO, which the server holds to reading",
-        );
-    }
     Some(Refusal {
         access,
         message: format!("{reason}, and this request is read-only"),
-        remedy,
+        remedy: "set settings.mutationsEnabled to true to send it".to_owned(),
         exit: Exit::Business,
     })
 }
@@ -603,7 +602,6 @@ mod tests {
                     "SORT list BY weight_* LIMIT 0 5",
                     "SORT store",
                     "GEORADIUS g 0 0 10 km",
-                    "EVAL_RO \"return 1\" 0",
                     "ACL WHOAMI",
                     "client list",
                     "MEMORY USAGE k",
@@ -633,6 +631,9 @@ mod tests {
                     "EVAL \"return 1\" 0",
                     "EVALSHA abc 0",
                     "FCALL f 0",
+                    "EVAL_RO \"return 1\" 0",
+                    "evalsha_ro abc 0",
+                    "FCALL_RO f 0",
                     "SCRIPT LOAD x",
                     "FUNCTION LOAD x",
                 ],

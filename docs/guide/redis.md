@@ -52,7 +52,8 @@ With `mutationsEnabled` off, preman refuses these before it connects, with exit 
 
 - a command that writes, such as `SET`, `DEL`, `PUBLISH` or `FLUSHALL`;
 - a script (`EVAL`, `EVALSHA`, `FCALL`), since it may write. `EVAL_RO`, `EVALSHA_RO` and `FCALL_RO`
-  run;
+  are refused too: they cannot write keys, but they can change the server's own state, and one that
+  never ends blocks the server for every client;
 - server administration, such as `CONFIG`, `SHUTDOWN` or `ACL SETUSER`;
 - a command preman does not know.
 
