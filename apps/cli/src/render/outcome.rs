@@ -19,6 +19,9 @@ use regex::{Captures, Regex};
 use serde_json::Value;
 
 use crate::color::{self, bold, cyan, dim, green, magenta, red, yellow};
+use crate::render::redis::{
+    redis_header_lines, redis_label, redis_request_lines, redis_response_lines, redis_status_label,
+};
 use crate::render::sql::{
     sql_header_lines, sql_label, sql_request_lines, sql_response_lines, sql_status_label,
 };
@@ -180,6 +183,7 @@ fn duration_of(outcome: &RunOutcome) -> f64 {
         RunOutcome::Http(http) => http.invoke.duration_ms,
         RunOutcome::Kafka(kafka) => kafka.duration_ms,
         RunOutcome::Sql(sql) => sql.duration_ms,
+        RunOutcome::Redis(redis) => redis.duration_ms,
     }
 }
 
@@ -226,6 +230,7 @@ fn status_label(outcome: &RunOutcome) -> String {
         RunOutcome::Http(http) => http_status_label(http, outcome.exit_code(), &ms),
         RunOutcome::Kafka(kafka) => kafka_status_label(kafka, outcome.exit_code(), &ms),
         RunOutcome::Sql(sql) => sql_status_label(sql, outcome.exit_code(), &ms),
+        RunOutcome::Redis(redis) => redis_status_label(redis, outcome.exit_code(), &ms),
     }
 }
 
@@ -541,6 +546,7 @@ fn header_lines(outcome: &RunOutcome) -> Vec<String> {
             ]
         }
         RunOutcome::Sql(sql) => sql_header_lines(path, sql),
+        RunOutcome::Redis(redis) => redis_header_lines(path, redis),
         RunOutcome::Http(http) => {
             let tls = if http.target.tls { "tls" } else { "plaintext" };
             let call = format!(
@@ -622,6 +628,7 @@ fn render_outcome_lines(outcome: &RunOutcome, verbose: bool, header: Vec<String>
             RunOutcome::Http(http) => http_request_lines(http, &mut lines),
             RunOutcome::Kafka(kafka) => kafka_request_lines(kafka, &mut lines),
             RunOutcome::Sql(sql) => sql_request_lines(sql, &mut lines),
+            RunOutcome::Redis(redis) => redis_request_lines(redis, &mut lines),
         }
     }
 
@@ -632,6 +639,7 @@ fn render_outcome_lines(outcome: &RunOutcome, verbose: bool, header: Vec<String>
         RunOutcome::Http(http) => http_response_lines(http, verbose, &mut lines),
         RunOutcome::Kafka(kafka) => kafka_response_lines(kafka, &mut lines),
         RunOutcome::Sql(sql) => sql_response_lines(sql, &mut lines),
+        RunOutcome::Redis(redis) => redis_response_lines(redis, &mut lines),
     }
     render_tests(&report.tests, &mut lines);
     lines.extend(saved_line(&report.saved_vars, report.saved_to.as_deref()));
@@ -675,6 +683,12 @@ fn item_status_text(outcome: &RunOutcome, status: ItemStatus) -> String {
                 return red(&sql_label(sql));
             }
             paint(&sql_label(sql))
+        }
+        RunOutcome::Redis(redis) => {
+            if redis.failure.is_some() {
+                return red(&redis_label(redis));
+            }
+            paint(&redis_label(redis))
         }
     }
 }

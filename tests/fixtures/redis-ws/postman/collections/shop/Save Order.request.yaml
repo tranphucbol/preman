@@ -1,0 +1,7 @@
+$kind: redis-request
+name: Save Order
+connection: cache
+command: HSET order:{{orderId}} status paid note {{note}}
+settings:
+  mutationsEnabled: true
+order: 1000

@@ -1,0 +1,12 @@
+$kind: redis-request
+name: Order Fields
+connection: cache
+command: HGETALL order:{{orderId}}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("the order is paid", () => {
+        pm.expect(pm.response.json().status).to.eql("paid");
+      });
+order: 2000

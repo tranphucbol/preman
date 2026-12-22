@@ -138,6 +138,13 @@ pub enum SentRequest {
         query: String,
         params: Vec<serde_json::Value>,
     },
+    /// What a Redis request sent (record 138): the connection's name, its url with the password
+    /// masked, and the command, its tokens placed and any password in it masked.
+    Redis {
+        connection: String,
+        url: String,
+        command: String,
+    },
 }
 
 /// `response-head` without its addressing and its `streaming` flag: what the pane keeps.

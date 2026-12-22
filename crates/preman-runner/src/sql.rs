@@ -1,19 +1,21 @@
 //! A `sql-request` (record 131): run the pre-request scripts, find the connection, place the
 //! query's tokens, run the one statement, then the post-response scripts against its rows.
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::time::Instant;
 
 use preman_errors::{Exit, PremanError};
-use preman_http::transport::CANCELLED_MESSAGE;
+use preman_http::transport::{AbortSignal, CANCELLED_MESSAGE};
 use preman_scripts::chain::{
     POST_SCRIPT_TYPES, PRE_SCRIPT_TYPES, Protocol, has_script_of, resolve_script_chain,
 };
 use preman_scripts::live::{LiveBody, LiveRequest, Url};
 use preman_scripts::sandbox::ScriptResponse;
 use preman_sql::{
-    Cancel, DEFAULT_ROW_LIMIT, DEFAULT_TIMEOUT_MS, Dialect, Ending, Param, Query, ResolvedUrl,
-    Settings, SqlResult, WriteMode,
+    DEFAULT_ROW_LIMIT, DEFAULT_TIMEOUT_MS, Dialect, Ending, Param, Query, ResolvedUrl, Settings,
+    SqlResult, WriteMode,
 };
 use preman_workspace::connections::load_connections;
 use preman_yaml::Value as Yaml;
@@ -31,14 +33,14 @@ use crate::wire::{
     FailureLocation, FailureStage, HeaderPairs, ResponseFailure, SentRequest, Status,
 };
 
-const CONNECTION_FIELD: &str = "connection";
+pub(crate) const CONNECTION_FIELD: &str = "connection";
 const QUERY_FIELD: &str = "query";
-const SETTINGS_FIELD: &str = "settings";
+pub(crate) const SETTINGS_FIELD: &str = "settings";
 const ROW_LIMIT_FIELD: &str = "rowLimit";
 const TIMEOUT_FIELD: &str = "queryTimeoutMs";
-const MUTATIONS_FIELD: &str = "mutationsEnabled";
+pub(crate) const MUTATIONS_FIELD: &str = "mutationsEnabled";
 const SCHEMA_FIELD: &str = "schema";
-const CONNECTION_LABEL: &str = "connection";
+pub(crate) const CONNECTION_LABEL: &str = "connection";
 const QUERY_LABEL: &str = "query";
 /// What `pm.request.url` shows: the connection's name under a scheme the URL parser accepts.
 /// A SQL request has no url of its own, and scripts written for HTTP read one.
@@ -46,16 +48,16 @@ const CONNECTION_URL_SCHEME: &str = "sql://";
 /// `pm.request.method`, and the verb the history and the run list show.
 pub(crate) const SQL_METHOD: &str = "SQL";
 /// `pm.response.code` of a statement the server ran.
-const RAN_CODE: i64 = 0;
-const OK_STATUS: &str = "OK";
+pub(crate) const RAN_CODE: i64 = 0;
+pub(crate) const OK_STATUS: &str = "OK";
 const ROLLED_BACK_STATUS: &str = "ROLLED BACK";
 const COMMITTED_STATUS: &str = "COMMITTED";
 const OPEN_STATUS: &str = "OPEN";
 /// The status of a statement that did not run.
 pub(crate) const ERROR_STATUS: &str = "ERROR";
-const MS_PER_SECOND: f64 = 1000.0;
+pub(crate) const MS_PER_SECOND: f64 = 1000.0;
 const SKIPPED_NOT_RUN: &str = "test scripts skipped: the statement did not run";
-const READ_ONLY_HERE: &str =
+pub(crate) const READ_ONLY_HERE: &str =
     "settings.mutationsEnabled is ignored here: this run is read-only, so a write is refused";
 const ROLLED_BACK_NOTE: &str =
     "the transaction rolled back, so nothing changed; run with --commit to keep the change";
@@ -101,7 +103,12 @@ pub(crate) fn run_sql_request(
     // 1. Scripts see the query as authored, as the raw body of a request whose method is `SQL`:
     // `pm.request.body.raw` is where a script written for HTTP already looks, and an edit to it
     // is the query that runs.
-    let mut live = live_request(&connection_authored, &query_authored)?;
+    let mut live = live_request(
+        CONNECTION_URL_SCHEME,
+        SQL_METHOD,
+        &connection_authored,
+        &query_authored,
+    )?;
     sink.run(
         machine,
         store,
@@ -157,16 +164,10 @@ pub(crate) fn run_sql_request(
         write,
         tls: (*options.tls_certs).clone(),
     };
-    let signal = options.signal.clone();
-    let cancel: Cancel<'_> = Box::pin(async move {
-        match signal {
-            Some(signal) => signal.cancelled().await,
-            None => std::future::pending::<()>().await,
-        }
-        PremanError::new(CANCELLED_MESSAGE).with_exit_code(Exit::Transport)
-    });
     let started = Instant::now();
-    let result = machine.runtime.block_on(preman_sql::run(query, cancel));
+    let result = machine
+        .runtime
+        .block_on(preman_sql::run(query, cancelled(options.signal.clone())));
     let (result, failure) = match result {
         Ok(result) => (Some(result), None),
         Err(error) => (None, Some(error)),
@@ -278,18 +279,35 @@ pub(crate) fn run_sql_request(
     })))
 }
 
-fn live_request(connection: &str, query: &str) -> Result<LiveRequest, PremanError> {
-    let url = Url::parse_template(&format!("{CONNECTION_URL_SCHEME}{connection}"), Vec::new())?;
+/// Resolves when the run is cancelled, with what the request then fails with.
+pub(crate) fn cancelled(signal: Option<AbortSignal>) -> Pin<Box<dyn Future<Output = PremanError>>> {
+    Box::pin(async move {
+        match signal {
+            Some(signal) => signal.cancelled().await,
+            None => std::future::pending::<()>().await,
+        }
+        PremanError::new(CANCELLED_MESSAGE).with_exit_code(Exit::Transport)
+    })
+}
+
+/// A request that has a connection and a text instead of a url and a body, as scripts see it.
+pub(crate) fn live_request(
+    scheme: &str,
+    method: &str,
+    connection: &str,
+    text: &str,
+) -> Result<LiveRequest, PremanError> {
+    let url = Url::parse_template(&format!("{scheme}{connection}"), Vec::new())?;
     Ok(LiveRequest::http(
         url,
-        SQL_METHOD,
+        method,
         Vec::new(),
-        LiveBody::new(None, query, Vec::new()),
+        LiveBody::new(None, text, Vec::new()),
     ))
 }
 
 /// A YAML number that is a whole, non-negative count.
-fn count(value: Option<&Yaml>) -> Option<u64> {
+pub(crate) fn count(value: Option<&Yaml>) -> Option<u64> {
     let Yaml::Num(number) = value? else {
         return None;
     };
@@ -365,7 +383,7 @@ fn truncated_note(result: &SqlResult) -> String {
 
 /// The server's refusal, pointing at the line of the query it names. `file` is the request's,
 /// and `line` and `column` count within its `query`, which is what an editor marks.
-fn statement_failure(error: &PremanError, file: &str) -> ResponseFailure {
+pub(crate) fn statement_failure(error: &PremanError, file: &str) -> ResponseFailure {
     ResponseFailure {
         stage: FailureStage::Transport,
         message: error.message.clone(),

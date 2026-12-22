@@ -384,6 +384,7 @@ pub fn sent_line<'a>(sent: &'a SentRequest, target: Option<&'a str>) -> (&'a str
             brokers.first().map_or("", String::as_str),
         ),
         SentRequest::Sql { connection, .. } => (crate::method::SQL_LABEL, connection),
+        SentRequest::Redis { connection, .. } => (crate::method::REDIS_LABEL, connection),
     }
 }
 
@@ -439,6 +440,11 @@ pub fn sent_parts(sent: &SentRequest) -> SentParts {
             headers: Vec::new(),
             params: sql_params(params),
         },
+        SentRequest::Redis { command, .. } => SentParts {
+            body: command.clone(),
+            headers: Vec::new(),
+            params: Vec::new(),
+        },
     }
 }
 
@@ -489,6 +495,7 @@ pub fn sent_command(sent: &SentRequest, target: Option<&str>) -> String {
         SentRequest::Kafka { messages, read, .. } => stringify_pretty(&kafka_sent(messages, read.as_ref())),
         // The statement as the server got it; its values are bound apart from it, never pasted in.
         SentRequest::Sql { query, .. } => query.clone(),
+        SentRequest::Redis { command, .. } => command.clone(),
     }
 }
 

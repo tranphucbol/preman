@@ -130,6 +130,14 @@ pub enum ScriptResponse {
         records: Vec<serde_json::Value>,
         result: serde_json::Value,
     },
+    /// What a Redis command answered (record 138): `value` is what `pm.response.json()` is.
+    Redis {
+        code: i64,
+        code_name: String,
+        message: String,
+        duration_ms: u64,
+        value: serde_json::Value,
+    },
 }
 
 /// How a read's records came to its body: `pm.response.read`.
@@ -1334,6 +1342,29 @@ impl<'a> From<&'a ScriptResponse> for ResponseConfig<'a> {
                 response_size: None,
                 messages: None,
                 sql: Some(result),
+            },
+            ScriptResponse::Redis {
+                code,
+                code_name,
+                message,
+                duration_ms,
+                value,
+            } => Self {
+                protocol: "redis",
+                code: *code,
+                code_name,
+                message,
+                duration_ms: *duration_ms,
+                response: Some(value),
+                body: None,
+                headers: None,
+                metadata: None,
+                trailers: None,
+                records: None,
+                read: None,
+                response_size: None,
+                messages: None,
+                sql: None,
             },
         }
     }

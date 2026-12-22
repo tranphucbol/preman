@@ -655,6 +655,9 @@ fn sent_text(sent: Option<&SentRequest>) -> String {
             params,
             ..
         } => serde_json::json!({ "connection": connection, "query": query, "params": params }),
+        SentRequest::Redis {
+            connection, command, ..
+        } => serde_json::json!({ "connection": connection, "command": command }),
         SentRequest::Http {
             method,
             url,

@@ -691,7 +691,8 @@ fn givenCliRun_whenNoSinkPassed_thenOutcomeIsByteIdenticalToBefore() {
         preman_runner::RunOutcome::Http(http) => Some(http.invoke.body.clone()),
         preman_runner::RunOutcome::Grpc(_)
         | preman_runner::RunOutcome::Kafka(_)
-        | preman_runner::RunOutcome::Sql(_) => None,
+        | preman_runner::RunOutcome::Sql(_)
+        | preman_runner::RunOutcome::Redis(_) => None,
     };
     assert_eq!(body(&plain), body(seen));
 }
@@ -1034,7 +1035,8 @@ fn http_body(result: &RunSelectionResult) -> Value {
         }
         preman_runner::RunOutcome::Grpc(_)
         | preman_runner::RunOutcome::Kafka(_)
-        | preman_runner::RunOutcome::Sql(_) => {
+        | preman_runner::RunOutcome::Sql(_)
+        | preman_runner::RunOutcome::Redis(_) => {
             panic!("not an HTTP outcome")
         }
     }

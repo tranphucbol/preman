@@ -1,0 +1,8 @@
+name: local
+values:
+  - key: redisAddress
+    value: localhost:6379
+  - key: orderId
+    value: "1001"
+  - key: note
+    value: gift wrap, "fragile"

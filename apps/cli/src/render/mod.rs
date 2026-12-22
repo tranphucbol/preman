@@ -10,6 +10,7 @@ pub mod list;
 pub mod migrate;
 pub mod outcome;
 pub mod protos;
+pub mod redis;
 pub mod sql;
 
 use preman_protobuf::json::stringify;

@@ -24,6 +24,7 @@ engine = [
     "dep:preman-http",
     "dep:preman-kafka",
     "dep:preman-protobuf",
+    "dep:preman-redis",
     "dep:preman-scripts",
     "dep:preman-sql",
     "dep:preman-tls",
@@ -46,6 +47,7 @@ preman-grpc = { workspace = true, optional = true }
 preman-http = { workspace = true, optional = true }
 preman-kafka = { workspace = true, optional = true }
 preman-protobuf = { workspace = true, optional = true }
+preman-redis = { workspace = true, optional = true }
 preman-scripts = { workspace = true, optional = true }
 preman-sql = { workspace = true, optional = true }
 preman-tls = { workspace = true, optional = true }
@@ -59,6 +61,7 @@ tokio = { workspace = true, features = ["rt", "net", "time", "sync", "macros"], 
 bytes.workspace = true
 preman-grpc-fake.workspace = true
 preman-kafka-fake.workspace = true
+preman-redis-fake.workspace = true
 flate2.workspace = true
 regex.workspace = true
 tempfile.workspace = true

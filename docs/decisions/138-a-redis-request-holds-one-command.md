@@ -8,9 +8,17 @@ preman sends commands to a Redis server from a request file with `$kind: redis-r
 kind it runs. Everything Redis lives in one engine crate, `preman-redis`. Plan 041 has the screens.
 
 - **The kind is preman's own.** Postman has none. The file holds `connection`, `command`,
-  `settings` (`mutationsEnabled`, `timeoutMs`) and `scripts`. `connection` is a name, as in a SQL
-  request (record 131); the url behind it is `redis://` or `rediss://`, with a login and a database
-  number.
+  `settings` (`mutationsEnabled`, `timeoutMs`) and `scripts`.
+- **A saved connection holds one url** (record 137). The request names it, as a SQL request does:
+
+  ```yaml
+  # .postman/connections.yaml
+  cache:
+    kind: redis
+    url: rediss://app:{{cachePassword}}@cache.example.internal:6380/2
+    label: Order cache
+  ```
+
 - **One request holds one command and gets one reply.** Words are quoted as `redis-cli` quotes
   them. Blank lines and lines that start with `#` may stand around the command. A line break inside
   quotes is part of the argument; any other line break ends the command, and text after it is
@@ -22,10 +30,15 @@ kind it runs. Everything Redis lives in one engine crate, `preman-redis`. Plan 0
   (`CONFIG`, `SHUTDOWN`, `DEBUG`, `ACL SETUSER`) and any command preman does not know count as
   changing data. `EVAL_RO`, `EVALSHA_RO` and `FCALL_RO` are reads, because the server holds them to
   that. `FLUSHALL` and `PUBLISH` are writes like any other.
+- **The file's switch alone decides, except for an agent.** `--commit` does not apply, because there
+  is no transaction to commit. Over MCP a Redis request is always read-only, whatever its settings say.
 - **A command that never stops answering is always refused:** `SUBSCRIBE`, `PSUBSCRIBE`,
   `SSUBSCRIBE`, `MONITOR` and the replication commands, with exit 1.
 - **An error reply exits 3**, a refused login and a refused write among them. Unreachable, TLS and
   timeout exit 2.
+- **Scripts see the command and the reply.** A pre-request script reads and changes the command as
+  `pm.request.body.raw`; a post-response script reads the reply as `pm.response.json()`. After an
+  error reply the post-response scripts are skipped, as they are for SQL.
 - **The client is preman's own.** It asks for RESP3 with `HELLO 3` and falls back to RESP2 on a server
   that does not know it. TLS is preman-tls's config, as for HTTP and gRPC.
 - **A reply is read up to 10 MiB**, the size history keeps. Past that preman stops reading, returns

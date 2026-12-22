@@ -569,9 +569,28 @@ export function create(host) {
     return response;
   };
 
+  // A Redis command answers with one value (record 138): `json()` is it, a map as an object;
+  // `text()` is a string reply as it is, and any other as JSON.
+  const makeRedisResponse = (info) => {
+    const { expect } = loadChai();
+    const value = info.response ?? null;
+    const response = {
+      code: info.code,
+      status: info.codeName,
+      message: info.message,
+      responseTime: info.durationMs,
+      responseSize: typeof value === "string" ? Buffer.byteLength(value) : byteLength(value),
+      text: () => (typeof value === "string" ? value : JSON.stringify(value)),
+      json: () => value,
+    };
+    Object.defineProperty(response, "to", { get: () => expect(response).to, enumerable: false });
+    return response;
+  };
+
   const responseFacade = (info) => {
     if (info.protocol === "http") return { response: makeHttpResponse(info) };
     if (info.protocol === "sql") return { response: makeSqlResponse(info) };
+    if (info.protocol === "redis") return { response: makeRedisResponse(info) };
     if (info.protocol === "kafka") {
       const response = makeKafkaResponse(info);
       return { response, message: response.messages.idx(0) };

@@ -120,6 +120,13 @@ fn transport_message(outcome: &RunOutcome) -> String {
                 .map_or(&EMPTY, |failure| &failure.message),
             "not run",
         ),
+        RunOutcome::Redis(redis) => (
+            redis
+                .failure
+                .as_ref()
+                .map_or(&EMPTY, |failure| &failure.message),
+            "not run",
+        ),
     };
     if message.is_empty() {
         fallback.to_owned()
@@ -144,6 +151,10 @@ fn business_message(outcome: &RunOutcome) -> String {
         RunOutcome::Kafka(_) => String::new(),
         // The server refused the statement: its own words are the business answer.
         RunOutcome::Sql(sql) => sql
+            .failure
+            .as_ref()
+            .map_or_else(String::new, |failure| failure.message.clone()),
+        RunOutcome::Redis(redis) => redis
             .failure
             .as_ref()
             .map_or_else(String::new, |failure| failure.message.clone()),
@@ -237,6 +248,7 @@ impl Duration for RunOutcome {
             RunOutcome::Http(http) => http.invoke.duration_ms,
             RunOutcome::Kafka(kafka) => kafka.duration_ms,
             RunOutcome::Sql(sql) => sql.duration_ms,
+            RunOutcome::Redis(redis) => redis.duration_ms,
         }
     }
 }

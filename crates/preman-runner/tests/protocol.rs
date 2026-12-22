@@ -167,23 +167,3 @@ fn givenTheProtocolRecording_whenEveryRunIsMadeInRust_thenTheSamePushesArrive()
     }
     Ok(())
 }
-
-#[test]
-fn given_a_redis_request_when_run_then_it_says_preman_does_not_run_the_kind_yet()
--> Result<(), Failure> {
-    let ws = Clone::of(&support::fixture_ws())?;
-    std::fs::write(
-        ws.path("postman/collections/payment/Order.request.yaml"),
-        "$kind: redis-request\nname: Order\nconnection: cache\ncommand: GET order:1\n",
-    )?;
-
-    let error = run_selection(&args(&ws.root(), "payment/Order"), RunPorts::default())
-        .err()
-        .ok_or("a redis request ran")?;
-
-    assert_eq!(
-        error.message,
-        "\"Order\" is a redis-request, which preman does not run yet"
-    );
-    Ok(())
-}
