@@ -502,3 +502,27 @@ fn given_a_redis_server_that_is_not_trusted_or_not_there_when_tested_then_the_re
     assert_eq!(test.message, unreachable);
     assert_eq!(test.field, None);
 }
+
+#[test]
+fn given_a_redis_url_no_run_can_read_when_saved_then_the_runs_own_error_is_given() {
+    let clone = support::clone_of(FIXTURE_SQL_WS);
+    let file = format!("{}/.postman/connections.yaml", clone.root);
+    let before = std::fs::read_to_string(&file).unwrap();
+    for url in [
+        "redis://localhost/99999999999",
+        "redis://localhost:99999/0",
+        "redis://localhost/0?protocol=3",
+    ] {
+        let error = connections::save(&clone.root, None, "q", &ConnectionSpec::redis(url), None)
+            .unwrap_err();
+        let run = preman_redis::Address::parse(url).unwrap_err();
+        assert_eq!(error.message, run.message);
+        assert_eq!(error.details, run.details);
+        assert_eq!(error.exit_code, run.exit_code);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "{url}");
+    }
+
+    // What a variable holds is only known when a run resolves it.
+    let templated = ConnectionSpec::redis("redis://localhost/{{number}}");
+    connections::save(&clone.root, None, "q", &templated, None).unwrap();
+}

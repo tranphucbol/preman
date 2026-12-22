@@ -262,6 +262,14 @@ pub fn save(
     spec: &ConnectionSpec,
     label: Option<&str>,
 ) -> Result<(), PremanError> {
+    spec.check()?;
+    // A url with a variable in it is only known at run time; any other is read now, so a mistake
+    // is told where it is made, in the words a run would use.
+    if let Some(redis) = spec.as_redis()
+        && !redis.url.contains("{{")
+    {
+        preman_redis::Address::parse(&redis.url)?;
+    }
     file::save_connection(
         root,
         previous,
