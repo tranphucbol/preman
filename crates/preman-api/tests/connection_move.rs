@@ -174,3 +174,48 @@ fn given_a_saved_connection_when_picked_then_the_request_drops_its_own_brokers()
     assert_eq!(unknown.message, "no connection named \"nope\"");
     assert_eq!(file(&clone, FEED), MOVED);
 }
+
+#[test]
+fn given_a_connection_that_checks_the_registry_less_when_moved_then_it_is_not_the_same() {
+    let request = OWN
+        .replace("secureConnection: true", "secureConnection: false")
+        .replace("strictSSL: false", "strictSSL: true");
+    let lenient = SAVED.replace("  secureConnection: true\n", "");
+    let clone = workspace(&request);
+    save(&clone, &lenient);
+    let own = connections::own_cluster(&clone.root, FEED).expect("own");
+    assert_eq!(own.same, None);
+    let answer = connections::move_to_connection(&clone.root, FEED, "strict").expect("moved");
+    assert!(answer.created);
+
+    let without = |text: &str, from: &str, to: &str| {
+        let start = text.find(from).expect("the registry");
+        let end = text[start..].find(to).map_or(text.len(), |end| start + end);
+        format!("{}{}", &text[..start], &text[end..])
+    };
+    let clone = workspace(&without(&request, "schema:", "messages:"));
+    save(&clone, &without(&lenient, "  schemaRegistry:", "\0"));
+    let own = connections::own_cluster(&clone.root, FEED).expect("own");
+    assert_eq!(own.same.as_deref(), Some("orders_events"));
+}
+
+#[cfg(unix)]
+#[test]
+fn given_a_request_that_cannot_be_written_when_moved_then_no_connection_is_left() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let clone = workspace(OWN);
+    let before = "shop:\n  url: sqlite:shop.db\n";
+    save(&clone, before);
+    let dir = format!("{}/postman/collections/shop", clone.root);
+    let allow = |mode| {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("mode");
+    };
+    allow(0o555);
+    let moved = connections::move_to_connection(&clone.root, FEED, "orders_events");
+    allow(0o755);
+    let error = moved.expect_err("the request cannot be written");
+    assert!(error.message.contains("failed to write"), "{error:?}");
+    assert_eq!(saved(&clone).as_deref(), Some(before));
+    assert_eq!(file(&clone, FEED), OWN);
+}

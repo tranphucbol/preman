@@ -145,11 +145,13 @@ fn read_own(root: &str, id: &str) -> Result<OwnRequest, PremanError> {
     })
 }
 
-/// `strictSSL` says nothing while TLS is off, so it does not tell two such clusters apart.
+/// `strictSSL` tells two clusters apart only where a certificate may be checked: at the brokers
+/// under TLS, and at the registry, whose own url says whether it uses TLS.
 fn same_cluster(one: &KafkaConnection, other: &KafkaConnection) -> bool {
+    let checks = one.secure_connection || one.schema_registry.is_some();
     one.broker_list() == other.broker_list()
         && one.secure_connection == other.secure_connection
-        && (!one.secure_connection || one.strict_ssl == other.strict_ssl)
+        && (!checks || one.strict_ssl == other.strict_ssl)
         && one.sasl == other.sasl
         && one.schema_registry == other.schema_registry
 }
@@ -183,7 +185,8 @@ pub fn own_cluster(root: &str, id: &str) -> Result<OwnCluster, PremanError> {
 }
 
 /// Saves the request's own brokers, login, TLS and registry as the connection `name` and points
-/// the request at it. When a saved connection holds the same values the request uses that one.
+/// the request at it. When a saved connection holds the same values the request uses that one. A
+/// request that cannot be written leaves no new connection behind.
 pub fn move_to_connection(root: &str, id: &str, name: &str) -> Result<MovedRequest, PremanError> {
     let own = read_own(root, id)?;
     let same = saved_as(root, &own.cluster)?;
@@ -199,11 +202,28 @@ pub fn move_to_connection(root: &str, id: &str, name: &str) -> Result<MovedReque
             None,
         )?;
     }
-    replace_file_text(&own.file, &text)?;
+    if let Err(error) = replace_file_text(&own.file, &text) {
+        return Err(if created {
+            taken_back(root, &connection, error)
+        } else {
+            error
+        });
+    }
     Ok(MovedRequest {
         connection,
         created,
     })
+}
+
+/// `error`, once the connection the move added is gone again; or saying that it is still there.
+fn taken_back(root: &str, added: &str, mut error: PremanError) -> PremanError {
+    if let Err(kept) = super::delete(root, added) {
+        error.message = format!(
+            "{}; the connection \"{added}\" was added and could not be removed: {}",
+            error.message, kept.message
+        );
+    }
+    error
 }
 
 /// Points the request at the saved connection `name`, dropping the brokers, login, TLS and
