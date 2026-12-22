@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use preman_kafka_fake::{FakeBroker, FakeBrokerOptions, FakeRegistry};
+use preman_redis_fake::{FakeRedis, FakeRedisOptions};
 
 const TOPIC: &str = "orders";
 const USER: &str = "app";
@@ -415,4 +416,47 @@ fn given_several_premans_at_once_when_each_adds_then_every_connection_is_kept() 
         .map(|entry| entry.expect("an entry").file_name())
         .collect();
     assert_eq!(left, ["connections.yaml"]);
+}
+
+#[test]
+fn given_a_redis_connection_when_added_tested_and_edited_then_its_kind_is_read_from_its_url() {
+    let ws = Workspace::new();
+    let server = FakeRedis::start(FakeRedisOptions {
+        login: Some((USER.to_owned(), PASSWORD.to_owned())),
+        ..FakeRedisOptions::default()
+    })
+    .expect("the fake server starts");
+    let url = format!("redis://{USER}:{PASSWORD}@{}/2", server.address());
+    let added = ws.preman(0, &["connections", "add", "cache", "--url", &url]);
+    assert!(!added.contains(PASSWORD), "{added}");
+    assert_eq!(ws.file(), format!("cache:\n  kind: redis\n  url: {url}\n"));
+
+    let listed = ws.preman(0, &["connections"]);
+    assert!(
+        listed.contains(&format!("cache  Redis  {}", server.address())),
+        "{listed}"
+    );
+    let tested = ws.preman(0, &["connections", "test", "cache"]);
+    assert!(tested.starts_with("connected cache"), "{tested}");
+    assert!(tested.contains("Redis 7.4.1"), "{tested}");
+
+    let wrong = format!("redis://{USER}:wr0ng@{}/2", server.address());
+    ws.preman(0, &["connections", "edit", "cache", "--url", &wrong]);
+    let refused = ws.preman(2, &["connections", "test", "cache"]);
+    assert!(refused.contains("refused the login"), "{refused}");
+    assert!(!refused.contains("wr0ng"), "{refused}");
+    let brokers = ws.preman(
+        1,
+        &[
+            "connections",
+            "edit",
+            "cache",
+            "--brokers",
+            "localhost:9092",
+        ],
+    );
+    assert!(
+        brokers.contains("a Redis connection has no brokers"),
+        "{brokers}"
+    );
 }

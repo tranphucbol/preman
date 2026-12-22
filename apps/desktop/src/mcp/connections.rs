@@ -1,4 +1,4 @@
-//! The saved connection tools (record 137): databases and Kafka clusters alike, over the engine
+//! The saved connection tools (record 137): databases, Kafka clusters and Redis servers alike, over the engine
 //! calls the connection's tab makes. Reading and testing are always offered. Creating, changing,
 //! renaming, duplicating and deleting are edits, and write `.postman/connections.yaml` at once, so
 //! they also need the direct-write switch the flow tools use (record 136).
@@ -67,11 +67,12 @@ pub struct WriteConnection {
 #[derive(Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 struct Fields {
-    /// `sql` or `kafka`. A new connection takes it from its fields when absent; a saved one keeps
+    /// `sql`, `kafka` or `redis`. A new connection takes it from its fields when absent; a saved one keeps
     /// its kind.
     #[serde(default)]
     kind: Option<String>,
-    /// SQL: the database's url. Put its password in a `{{variable}}`.
+    /// SQL: the database's url. Redis: `redis://user:password@host:port/database`, or `rediss://`
+    /// for TLS. Put its password in a `{{variable}}`.
     #[serde(default)]
     url: Option<String>,
     /// Kafka: the brokers, `host:port` each.
@@ -129,7 +130,7 @@ pub struct RenameConnection {
 impl Server {
     #[tool(
         name = "list_connections",
-        description = "The workspace's saved connections, databases and Kafka clusters: each one's name, label, kind, fields with passwords masked, the host it reaches and the variables that are not set.",
+        description = "The workspace's saved connections, databases, Kafka clusters and Redis servers: each one's name, label, kind, fields with passwords masked, the host it reaches and the variables that are not set.",
         annotations(read_only_hint = true)
     )]
     async fn list_connections(
@@ -173,7 +174,7 @@ impl Server {
 
     #[tool(
         name = "test_connection",
-        description = "Connects once to a saved connection and closes: a database's server version, or a Kafka cluster's brokers, topics, TLS and schema registry. `ok: false` comes with the reason and, when a variable is to blame, the variable.",
+        description = "Connects once to a saved connection and closes: a database's or Redis server's version and TLS, or a Kafka cluster's brokers, topics, TLS and schema registry. `ok: false` comes with the reason and, when a variable is to blame, the variable.",
         annotations(read_only_hint = true)
     )]
     async fn test_connection(
@@ -198,7 +199,7 @@ impl Server {
 
     #[tool(
         name = "create_connection",
-        description = "Saves a new connection: a database by its url, or a Kafka cluster by its brokers, login, TLS and schema registry. Requires Edit access and Write the collection when asked; .postman/connections.yaml is written immediately. It goes into git, so name a {{variable}} where a password belongs.",
+        description = "Saves a new connection: a database or a Redis server by its url, or a Kafka cluster by its brokers, login, TLS and schema registry. Requires Edit access and Write the collection when asked; .postman/connections.yaml is written immediately. It goes into git, so name a {{variable}} where a password belongs.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn create_connection(

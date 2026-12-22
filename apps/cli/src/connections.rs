@@ -29,9 +29,9 @@ Usage
   preman connections delete <name>                requests that name it are listed, not changed
 
 Fields
-  --kind <kind>            sql or kafka (default: the kind the other fields belong to)
+  --kind <kind>            sql, kafka or redis (default: the kind the other fields belong to)
   --label <text>           a name to read; \"\" drops it
-  --url <url>              sql: the database's url
+  --url <url>              sql: the database's url; redis: redis:// or rediss:// for TLS
   --brokers <host:port>    kafka: a broker, or several with commas between (repeatable)
   --tls <mode>             kafka: off, encrypt (the certificate is not checked) or verify
   --sasl <mechanism>       kafka: none, plain, scram-sha-256 or scram-sha-512

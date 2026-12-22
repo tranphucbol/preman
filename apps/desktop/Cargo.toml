@@ -81,6 +81,7 @@ tokio-util = "0.7"
 tempfile.workspace = true
 preman-grpc-fake.workspace = true
 preman-kafka-fake.workspace = true
+preman-redis-fake.workspace = true
 
 # ADR-029: the window buttons are moved through AppKit directly (`src/traffic_lights.rs`). The same
 # versions tao already links, so this adds no crate to the build.

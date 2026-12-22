@@ -1,6 +1,7 @@
-//! The connection tools as an agent meets them (record 137), against the in-process fake broker.
+//! The connection tools as an agent meets them (record 137), against the in-process fake servers.
 
 use preman_kafka_fake::{FakeBroker, FakeBrokerOptions};
+use preman_redis_fake::{FakeRedis, FakeRedisOptions};
 use protocol::mcp::McpSettings;
 use serde_json::json;
 
@@ -202,4 +203,45 @@ fn given_a_request_written_onto_a_connection_when_run_then_it_produces_to_that_c
     assert!(!error, "{run}");
     assert!(!broker.records(TOPIC).is_empty(), "{run}");
     assert!(!run.to_string().contains(PASSWORD), "{run}");
+}
+
+#[test]
+fn given_a_redis_request_allowed_to_write_when_an_agent_runs_it_then_only_a_read_is_sent() {
+    let server = FakeRedis::start(FakeRedisOptions {
+        login: Some((USER.to_owned(), PASSWORD.to_owned())),
+        ..FakeRedisOptions::default()
+    })
+    .expect("a fake server");
+    let serving = kafka_serving(true, true);
+    let (created, error) = serving.tool(
+        "create_connection",
+        json!({
+            "connection": "cache",
+            "url": format!("redis://{USER}:{PASSWORD}@{}", server.address()),
+        }),
+    );
+    assert!(!error, "{created}");
+    assert_eq!(created["spec"]["kind"], "redis");
+    let (test, error) = serving.tool("test_connection", json!({ "connection": "cache" }));
+    assert!(!error, "{test}");
+    assert_eq!((&test["ok"], &test["server"]), (&json!(true), &json!("Redis 7.4.1")));
+
+    let on_cache = |command: &str| {
+        let text = format!(
+            "$kind: redis-request\nname: Order Created\nconnection: cache\ncommand: {command}\nsettings:\n  mutationsEnabled: true\n"
+        );
+        let (written, error) = serving.tool("write_request", json!({ "request": "Order Created", "text": text }));
+        assert!(!error, "{written}");
+        serving.tool("run", json!({ "request": "Order Created" })).0.to_string()
+    };
+    let write = on_cache("SET order:1 paid");
+    assert!(
+        write.contains("SET changes data, and this request is read-only"),
+        "{write}"
+    );
+    let read = on_cache("ECHO still-here");
+    assert!(read.contains("still-here"), "{read}");
+    assert!(!format!("{write}{read}").contains(PASSWORD), "{write}{read}");
+    let received = server.received();
+    assert!(!received.iter().any(|sent| sent.starts_with("SET")), "{received:?}");
 }
