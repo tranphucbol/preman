@@ -19,6 +19,8 @@ const IPV6_OPEN: char = '[';
 const IPV6_CLOSE: char = ']';
 /// What a literal password is shown as (the same five dots `preman-sql` masks with).
 pub const MASKED_PASSWORD: &str = "•••••";
+/// The parameters of a url a driver reads a password from.
+const PASSWORD_PARAMS: [&str; 3] = ["password", "sslpassword", "pwd"];
 /// The MySQL family's TLS parameter, as MySQL's own clients spell it.
 const MYSQL_TLS_PARAM: &str = "ssl-mode";
 /// The spelling `preman-sql` also accepts for the MySQL family, as libpq's.
@@ -258,13 +260,26 @@ impl UrlParts {
         self.query = false;
     }
 
-    /// The url with a literal password shown as [`MASKED_PASSWORD`]; a `{{token}}` password stays.
+    /// The url with a literal password shown as [`MASKED_PASSWORD`], in its login and in the
+    /// parameters a driver reads one from; a `{{token}}` password stays.
     pub fn masked(&self) -> String {
-        if self.password.is_empty() || token_name(&self.password).is_some() {
-            return self.compose();
-        }
+        let written = |value: &str| !value.is_empty() && token_name(value).is_none();
         let mut shown = self.clone();
-        shown.password = MASKED_PASSWORD.to_owned();
+        if written(&self.password) {
+            shown.password = MASKED_PASSWORD.to_owned();
+        }
+        for key in PASSWORD_PARAMS {
+            if self.param(key).is_some_and(written) {
+                shown.set_param(key, Some(MASKED_PASSWORD));
+            }
+        }
+        // `app:pw@host`, the slashes forgotten: the login ends up in the rest. A file may hold an `@`.
+        if !self.authority
+            && !self.database.is_some_and(Database::is_file)
+            && let Some(at) = self.file.rfind(USER_END)
+        {
+            shown.file = format!("{MASKED_PASSWORD}{}", &self.file[at..]);
+        }
         shown
             .compose()
             .replace(&escape(MASKED_PASSWORD), MASKED_PASSWORD)
