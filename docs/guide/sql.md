@@ -43,6 +43,8 @@ TLS comes from the url: `ssl-mode=DISABLED|REQUIRED|VERIFY_CA|VERIFY_IDENTITY` o
 or a client certificate comes from the same `--ssl-*` options and `.postman/preman.yaml` as every
 other request.
 
+`preman connections` lists, tests and edits them: see [Saved connections](connections.md).
+
 ## A request
 
 ```yaml

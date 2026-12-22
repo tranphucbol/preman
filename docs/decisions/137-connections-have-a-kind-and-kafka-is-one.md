@@ -40,6 +40,9 @@ events:
 - **A connection is used whole.** A request that names one takes brokers, login, TLS and registry
   from it and nothing from its folders' auth. Naming one and also holding its own `url`, `auth`,
   `secureConnection`, `strictSSL` or `schema.url` is an error that lists them, not a merge.
+- **Lint reports both mistakes**: an unknown connection, or one of another kind, is
+  `kafka-connection-unknown`, and a request with a connection and its own fields is
+  `kafka-connection-mixed`.
 - **A request without `preman.connection` runs as it did**, with the brokers, login and TLS it holds
   (record 124). Lint says nothing about it.
 - **One model for every kind.** `preman-connection`, a crate that builds for wasm, holds
@@ -50,6 +53,15 @@ events:
 - **A write splices the values that changed** (record 134), brokers one by one. In a collection
   written on one line, `{…}` or `[…]`, that collection is written again when a key or an item is
   added or removed, and nothing around it.
+- **Moving a request to a connection changes that request only.** Its brokers, login, TLS and registry
+  become a connection, or it takes the saved one that already holds the same values.
+- **A test asks the cluster and the registry separately.** It passes when the cluster answers; a
+  registry that does not is reported beside it.
+- **The CLI and MCP share one flat set of fields** (`ConnectionFields`) for adding and changing a
+  connection of any kind. `preman connections` manages them from a terminal. Over MCP, listing,
+  reading and testing are always offered, and every change needs the write switch of record 136.
+- **A literal password is never shown**, by any front end: not in a login, not in a url's `password`
+  parameter, and not in a url that does not parse.
 - **An unknown kind is not an error until it is used.** It is listed and can be deleted. A known
   kind with a wrong shape still fails the file, as a database without a url does.
 
@@ -79,8 +91,9 @@ Alternatives considered:
 
 ## Consequences
 
-- A preman older than this refuses the whole file once it holds a Kafka entry, because it asks
-  every entry for a `url`. People who share a workspace update together. Later kinds do not cost
+- A preman older than this refuses the whole file once it holds a Kafka entry, databases included,
+  because it asks every entry for a `url`. We accept that: people who share a workspace update
+  together. Later kinds do not cost
   this again: an unknown kind is skipped from here on.
 - Postman opens a request that names a connection, but sees no brokers and cannot run it. A request
   that must run in both keeps its own brokers.
@@ -89,5 +102,10 @@ Alternatives considered:
 - `kind` is absent from databases for good: writing it would change files nobody edited.
 - `Move to personal environment` moves the login's password only. One written in the registry's url is
   masked, but moving it to a variable is done by hand.
-- The page still lists databases only, and a Kafka connection cannot be tested or run through until
-  the runner, the CLI, the MCP tools and the page of plan 041 follow.
+- A rename or a delete does not touch the requests that name the connection. They are listed, and
+  lint reports them until someone changes them.
+- A label added to a database whose url line ends with a comment goes below that line; before, it
+  went between the url and its comment.
+- A connection test now uses the certificates of `.postman/preman.yaml`, for databases too, as a run
+  always did.
+- The page still lists databases only, until the page of plan 041 follows.

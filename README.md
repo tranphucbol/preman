@@ -37,6 +37,8 @@ does the rest: history, branches and review. There is nothing to host and nothin
 - [gRPC](docs/guide/protos.md), unary and streaming, from a `.proto` or server reflection
 - [HTTP](docs/guide/cli.md#what-runs), Kafka, and [SQL](docs/guide/sql.md) on MySQL, TiDB,
   Postgres and SQLite
+- [Saved connections](docs/guide/connections.md) for databases and Kafka clusters, shared by the
+  requests that name them
 - [Scripts and tests](docs/reference.md#scripts) in JavaScript, with the `pm` API
 - [CI reports](docs/guide/cli.md#in-ci) in JSON and JUnit, and exit codes that tell a network error
   from a failed test
@@ -125,6 +127,7 @@ changes only the value you touched, so comments and formatting in the YAML stay 
 - [Migrating from Postman cloud](docs/guide/migrate.md): a cloud workspace onto disk.
 - [Flows](docs/guide/flows.md): building, running and reading back flows.
 - [Mock server](docs/guide/mock.md): saved examples, webhooks, and checking a call arrived.
+- [Saved connections](docs/guide/connections.md): databases and Kafka clusters, and testing them.
 - [Querying a database](docs/guide/sql.md): connections, SQL requests and transactions.
 
 **The desktop app**
