@@ -72,6 +72,9 @@ The port is `6379` and the database `0` when absent. A server with only a passwo
 `redis://:{{cachePw}}@localhost`. One node is used: Cluster redirects are not followed and Sentinel
 is not asked for the primary.
 
+In the app, a Redis connection's form shows the url as a host, port, user, password, database number
+and TLS, which is off or verified. Pasting a `redis://` url into a new connection picks the type.
+
 A `redis-request` names its connection in its `connection` key and holds one command:
 
 ```yaml

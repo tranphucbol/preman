@@ -46,6 +46,9 @@ kind it runs. Everything Redis lives in one engine crate, `preman-redis`. Plan 0
 - **The window shapes the reply by its type.** A string is shown as text, a number as a figure, and a
   list, a hash and a stream in SQL's grid. Over RESP2, where a hash is a flat list, the page reads
   the command's name (`HGETALL`) and an entry's shape (an id and its fields) instead.
+- **The form writes only urls the engine reads.** A user without a password is written `app:@host`,
+  because a lone word before `@` could be either. TLS is the scheme, so the form offers off and
+  verified and no unverified TLS.
 - **One node.** Cluster and Sentinel are out. A `MOVED` or `ASK` is shown as the error it is, with a
   detail that says preman does not follow it.
 

@@ -67,8 +67,9 @@ open, and a request waits for one reply.
 
 ## In the app
 
-**New request** → **Redis** makes one. The bar holds the connection's name and **Run**, which turns
-into **Cancel** while the command waits. The tabs are **Command**, **Scripts**, **Settings**, with
+**New request** → **Redis** makes one. The bar holds the connection's name, the
+workspace's Redis connections a click away, and **Run**, which turns into **Cancel** while the
+command waits. The tabs are **Command**, **Scripts**, **Settings**, with
 **Allow writes** and the timeout, and **YAML**.
 
 **Reply** says what kind of value came back and shows it:
