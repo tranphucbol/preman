@@ -7,7 +7,9 @@ use preman_yaml::parse::{Mode, parse};
 
 use super::collections::RequestEntry;
 use super::discover::{ROOT_PATH, or_empty};
-use super::schemas::{GRPC_REQUEST, HTTP_REQUEST, KAFKA_REQUEST, OTHER_REQUEST, SQL_REQUEST};
+use super::schemas::{
+    GRPC_REQUEST, HTTP_REQUEST, KAFKA_REQUEST, OTHER_REQUEST, REDIS_REQUEST, SQL_REQUEST,
+};
 use super::text::read_utf8;
 
 pub const GRPC_KIND: &str = "grpc-request";
@@ -16,8 +18,10 @@ pub const HTTP_KIND: &str = "http-request";
 pub const KAFKA_KIND: &str = "kafka-request";
 /// preman's own SQL kind (record 131).
 pub const SQL_KIND: &str = "sql-request";
+/// preman's own Redis kind (record 138).
+pub const REDIS_KIND: &str = "redis-request";
 /// The `$kind` values preman can invoke, in the order the error lists them.
-pub const RUNNABLE_KINDS: [&str; 4] = [GRPC_KIND, HTTP_KIND, KAFKA_KIND, SQL_KIND];
+pub const RUNNABLE_KINDS: [&str; 5] = [GRPC_KIND, HTTP_KIND, KAFKA_KIND, SQL_KIND, REDIS_KIND];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Protocol {
@@ -25,6 +29,7 @@ pub enum Protocol {
     Http,
     Kafka,
     Sql,
+    Redis,
 }
 
 impl Protocol {
@@ -34,6 +39,7 @@ impl Protocol {
             Protocol::Http => "http",
             Protocol::Kafka => "kafka",
             Protocol::Sql => "sql",
+            Protocol::Redis => "redis",
         }
     }
 }
@@ -83,6 +89,7 @@ pub fn parse_request_document(
         Some(HTTP_KIND) => (Protocol::Http, &HTTP_REQUEST),
         Some(KAFKA_KIND) => (Protocol::Kafka, &KAFKA_REQUEST),
         Some(SQL_KIND) => (Protocol::Sql, &SQL_REQUEST),
+        Some(REDIS_KIND) => (Protocol::Redis, &REDIS_REQUEST),
         _ => {
             let shown = match safe_parse(&OTHER_REQUEST, raw) {
                 Ok(other) => other

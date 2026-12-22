@@ -31,6 +31,8 @@ use preman_workspace::text::{exists, trim};
 use preman_yaml::Value;
 use serde::Serialize;
 
+use preman_redis::classify::{Access, refusal_as_written};
+use preman_redis::command::Fault;
 use preman_scripts::chain::{self, resolve_script_chain};
 use preman_sql::bind::scan;
 use preman_sql::{Dialect, TokenKind};
@@ -83,6 +85,11 @@ pub mod rules {
     pub const SQL_CONNECTION_UNKNOWN: &str = "sql-connection-unknown";
     pub const SQL_MULTIPLE_STATEMENTS: &str = "sql-multiple-statements";
     pub const SQL_TOKEN_IN_SELECT_LIST: &str = "sql-token-in-select-list";
+    pub const REDIS_NO_COMMAND: &str = "redis-no-command";
+    pub const REDIS_SYNTAX: &str = "redis-syntax";
+    pub const REDIS_MULTIPLE_COMMANDS: &str = "redis-multiple-commands";
+    pub const REDIS_READ_ONLY: &str = "redis-read-only";
+    pub const REDIS_STREAM_COMMAND: &str = "redis-stream-command";
     pub const MOCK_LEGACY: &str = "mock-legacy";
     pub const MOCK_MANIFEST: &str = "mock-manifest";
     pub const MOCK_NEEDS_NODE: &str = "mock-needs-node";
@@ -163,6 +170,7 @@ const KAFKA_CONSUMER_MODE: &str = "consumer";
 const KAFKA_NEVER_STOP: &str = "never";
 const SQL_CONNECTION_FIELD: &str = "connection";
 const SQL_QUERY_FIELD: &str = "query";
+const REDIS_COMMAND_FIELD: &str = "command";
 /// What starts a Postman topic name that is a regular expression.
 const KAFKA_TOPIC_PATTERN_PREFIX: char = '^';
 const KAFKA_JSON_CONTENT: &str = "json";
@@ -940,6 +948,11 @@ fn lint_request(entry: &RequestEntry, root: &str, specs: &DeclaredSpecs) -> Vec<
             findings.extend(lint_scripts(request, chain::Protocol::Sql));
             findings
         }
+        Protocol::Redis => {
+            let mut findings = lint_redis(request);
+            findings.extend(lint_scripts(request, chain::Protocol::Redis));
+            findings
+        }
     }
 }
 
@@ -1011,6 +1024,65 @@ fn lint_sql(request: &Value, root: &str) -> Vec<LintFinding> {
         )),
     }
     findings
+}
+
+/// A Redis request: a text that is not one command, and a command a run will refuse (record 138).
+fn lint_redis(request: &Value) -> Vec<LintFinding> {
+    let text = request
+        .get(REDIS_COMMAND_FIELD)
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let error_at = |rule, message, remedy: &str, line, column| {
+        let mut found = finding(
+            rule,
+            LintSeverity::Error,
+            Some(REDIS_COMMAND_FIELD),
+            message,
+            remedy,
+        );
+        found.at = Some(utf16_at(text, line, column));
+        found
+    };
+    let command = match preman_redis::command::parse(text) {
+        Ok(command) => command,
+        Err(error) => {
+            let rule = match error.fault {
+                Fault::Empty => rules::REDIS_NO_COMMAND,
+                Fault::Quoting => rules::REDIS_SYNTAX,
+                Fault::SecondCommand => rules::REDIS_MULTIPLE_COMMANDS,
+            };
+            return vec![error_at(
+                rule,
+                error.message,
+                error.fault.remedy(),
+                error.line,
+                error.column,
+            )];
+        }
+    };
+    let mutations_enabled = matches!(
+        request
+            .get("settings")
+            .and_then(|settings| settings.get("mutationsEnabled")),
+        Some(Value::Bool(true))
+    );
+    refusal_as_written(&command, mutations_enabled)
+        .map(|refusal| {
+            let rule = if refusal.access == Access::Stream {
+                rules::REDIS_STREAM_COMMAND
+            } else {
+                rules::REDIS_READ_ONLY
+            };
+            error_at(
+                rule,
+                refusal.message,
+                &refusal.remedy,
+                command.line,
+                command.column,
+            )
+        })
+        .into_iter()
+        .collect()
 }
 
 /// A 1-based character column turned into the UTF-16 column `LintAt` counts.

@@ -270,6 +270,22 @@ fn given_new_request_file_when_refresh_catalog_then_node_appears() {
 }
 
 #[test]
+fn given_redis_request_when_build_catalog_then_it_is_listed_with_its_protocol_and_label() {
+    let clone = clone_ws();
+    std::fs::write(
+        collection_path(&clone.root, &["payment", "Order.request.yaml"]),
+        "$kind: redis-request\nname: Order\nconnection: cache\ncommand: GET order:1\n",
+    )
+    .unwrap();
+
+    let catalog = build_catalog(&clone.root).unwrap();
+
+    let order = catalog.nodes.iter().find(|n| n.name == "Order").unwrap();
+    assert_eq!(order.protocol, Some(Protocol::Redis));
+    assert_eq!(order.label.as_deref(), Some("REDIS"));
+}
+
+#[test]
 fn given_query_when_grep_then_results_carry_field_path() {
     let clone = clone_ws();
     let catalog = build_catalog(&clone.root).unwrap();

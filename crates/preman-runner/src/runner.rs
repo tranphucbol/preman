@@ -399,6 +399,10 @@ pub fn run_request(
             kafka::run_kafka_request(machine, options, run, &parsed.request, &events)
         }
         Protocol::Sql => sql::run_sql_request(machine, options, run, &parsed.request, &events),
+        Protocol::Redis => Err(PremanError::new(format!(
+            "\"{}\" is a redis-request, which preman does not run yet",
+            run.entry.name
+        ))),
     });
     match result {
         Ok(outcome) => {

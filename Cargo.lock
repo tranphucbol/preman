@@ -5101,6 +5101,7 @@ dependencies = [
  "preman-mock",
  "preman-postman",
  "preman-protobuf",
+ "preman-redis",
  "preman-scripts",
  "preman-sql",
  "preman-sql-url",

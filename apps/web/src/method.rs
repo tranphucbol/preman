@@ -85,7 +85,7 @@ pub fn verb(node: &CatalogNode) -> Verb<'_> {
             },
         },
         Some(CatalogProtocol::Sql) => Verb::Sql,
-        Some(CatalogProtocol::Unsupported) | None => Verb::Unsupported,
+        Some(CatalogProtocol::Redis | CatalogProtocol::Unsupported) | None => Verb::Unsupported,
     }
 }
 

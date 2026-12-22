@@ -730,7 +730,8 @@ pub(crate) mod tests {
     /// `scripts/record-host-protos.ts`: Electron's host on the same fixture.
     const HOST_PROTOS: &str = include_str!("testdata/host-protos.json");
     const RECORDED_KINDS: &str = "supported kinds: grpc-request, http-request";
-    const RUNNABLE_KINDS_NOW: &str = "supported kinds: grpc-request, http-request, kafka-request, sql-request";
+    const RUNNABLE_KINDS_NOW: &str =
+        "supported kinds: grpc-request, http-request, kafka-request, sql-request, redis-request";
 
     /// The golden file's placeholders put back, or put in: the copy's root, this checkout, the
     /// shared root, and every `{{$guid}}` value.

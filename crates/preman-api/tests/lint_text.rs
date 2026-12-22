@@ -416,3 +416,56 @@ fn given_a_consumer_topic_that_is_a_pattern_when_linted_then_it_is_an_error() {
         "topic \"^orders-.*\" is a pattern; preman reads named topics only, so running it fails"
     );
 }
+
+fn redis_request(command: &str, settings: &str) -> String {
+    let command: String = command.lines().map(|line| format!("  {line}\n")).collect();
+    format!(
+        "$kind: redis-request\nname: Orders\nconnection: cache\ncommand: |-\n{command}{settings}order: 2000\n"
+    )
+}
+
+const WRITES_ON: &str = "settings:\n  mutationsEnabled: true\n";
+
+#[test]
+fn given_a_redis_request_that_only_reads_when_linted_then_it_has_no_findings() {
+    for command in [
+        "# what the queue holds\nGET {{key}}",
+        "HGETALL \"order\n  1\"",
+        "{{command}} x",
+        "CONFIG {{word}} x",
+    ] {
+        let ws = http_with("Orders", &redis_request(command, ""));
+        assert_eq!(rules_of(&findings_of(&ws.root, "Orders")), [], "{command}");
+    }
+}
+
+#[test]
+fn given_a_redis_write_when_linted_then_it_is_an_error_only_while_mutations_are_off() {
+    let ws = http_with("Orders", &redis_request("# lock\nSET {{key}} 1", ""));
+    let findings = findings_of(&ws.root, "Orders");
+    assert_eq!(rules_of(&findings), [("redis-read-only", Some("command"))]);
+    assert_eq!(findings[0].severity, LintSeverity::Error);
+    assert_eq!(
+        findings[0].message,
+        "SET changes data, and this request is read-only"
+    );
+    assert_eq!(findings[0].at, Some(LintAt { line: 2, column: 1 }));
+
+    let ws = http_with("Orders", &redis_request("SET {{key}} 1", WRITES_ON));
+    assert_eq!(rules_of(&findings_of(&ws.root, "Orders")), []);
+}
+
+#[test]
+fn given_a_redis_text_that_cannot_run_when_linted_then_the_place_is_named() {
+    for (command, rule, line, column) in [
+        ("SUBSCRIBE orders", "redis-stream-command", 1, 1),
+        ("GET a\nGET b", "redis-multiple-commands", 2, 1),
+        ("GET \"😀\"x", "redis-syntax", 1, 9),
+        ("# nothing yet", "redis-no-command", 1, 1),
+    ] {
+        let ws = http_with("Orders", &redis_request(command, WRITES_ON));
+        let findings = findings_of(&ws.root, "Orders");
+        assert_eq!(rules_of(&findings), [(rule, Some("command"))]);
+        assert_eq!(findings[0].at, Some(LintAt { line, column }), "{command}");
+    }
+}
