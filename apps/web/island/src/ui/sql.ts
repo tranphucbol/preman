@@ -7,6 +7,7 @@
  * losing its place, so the statement around a token keeps its colours.
  */
 import { sql, MySQL, PostgreSQL, SQLite, StandardSQL, type SQLDialect } from "@codemirror/lang-sql";
+import type { Language } from "@codemirror/language";
 import { linter } from "@codemirror/lint";
 import { type Extension, Prec, type StateField } from "@codemirror/state";
 
@@ -30,15 +31,14 @@ const DIALECTS: Record<SqlDialectName, SQLDialect> = {
 
 export function sqlTemplate(unresolved?: StateField<UnresolvedNames>, dialect: SqlDialectName = "standard"): Extension {
   const language = sql({ dialect: DIALECTS[dialect], upperCaseKeywords: true });
+  return [language, ...withVariables(language.language, unresolved)];
+}
+
+/** The variable completions, the `{{token}}` paint and the unresolved-name underline, over any language. */
+export function withVariables(language: Language, unresolved?: StateField<UnresolvedNames>): Extension[] {
   const lint =
     unresolved === undefined
       ? []
       : [unresolved, linter((view) => unresolvedDiagnostics(view.state.doc.toString(), view.state.field(unresolved)))];
-  return [
-    language,
-    language.language.data.of({ autocomplete: variableSource }),
-    variablesField,
-    Prec.highest(tokenPainter),
-    ...lint,
-  ];
+  return [language.data.of({ autocomplete: variableSource }), variablesField, Prec.highest(tokenPainter), ...lint];
 }

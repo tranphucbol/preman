@@ -16,6 +16,7 @@ const HTTP_KIND: &str = "http-request";
 const GRPC_KIND: &str = "grpc-request";
 const KAFKA_KIND: &str = "kafka-request";
 const SQL_KIND: &str = "sql-request";
+const REDIS_KIND: &str = "redis-request";
 const KAFKA_MODE_FIELD: &str = "mode";
 const KAFKA_CONSUMER_MODE: &str = "consumer";
 const DEFAULT_METHOD: &str = "GET";
@@ -299,6 +300,10 @@ pub fn is_kafka(data: &Value) -> bool {
 
 pub fn is_sql(data: &Value) -> bool {
     read_kind(data) == SQL_KIND
+}
+
+pub fn is_redis(data: &Value) -> bool {
+    read_kind(data) == REDIS_KIND
 }
 
 /// A Kafka request reads when its `mode` says so; anything else produces, as the runner decides.

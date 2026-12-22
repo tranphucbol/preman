@@ -81,7 +81,6 @@ const SCHEMA_HINT: &str = "Postgres only: where unqualified names resolve.";
 pub fn SqlRequestBar(node_id: String, data: Value, dirty: bool) -> Element {
     let workspace = use_context::<WorkspaceStore>();
     let session = use_context::<SessionStore>();
-    let running = session.runs.read().running_for(&node_id).map(|run| run.run_id.clone());
     let connection = read_connection(&data);
     let mut clicked = use_signal(|| None::<ClickedToken>);
     let environment = connections::environment(session);
@@ -150,38 +149,49 @@ pub fn SqlRequestBar(node_id: String, data: Value, dirty: bool) -> Element {
                     },
                 }
             }
-            if let Some(run_id) = running {
-                Button {
-                    id: "request-cancel",
-                    variant: Variant::Danger,
-                    onclick: move |_| session.cancel(&run_id),
-                    {icons::cancel()}
-                    "{CANCEL_LABEL}"
-                }
-            } else {
-                Button {
-                    id: "request-send",
-                    variant: Variant::Primary,
-                    // From the editor, so a write waits for Commit or Roll back instead of
-                    // rolling back by itself.
-                    onclick: {
-                        let node_id = node_id.clone();
-                        move |_| session.send_from_editor(workspace, &node_id)
-                    },
-                    {icons::send()}
-                    "{RUN_LABEL}"
-                }
+            RunControls { node_id, dirty }
+        }
+    }
+}
+
+/// Run while nothing runs, Cancel while something does, and Save: the end of a SQL and a Redis bar.
+#[component]
+pub fn RunControls(node_id: String, dirty: bool) -> Element {
+    let workspace = use_context::<WorkspaceStore>();
+    let session = use_context::<SessionStore>();
+    let running = session.runs.read().running_for(&node_id).map(|run| run.run_id.clone());
+    rsx! {
+        if let Some(run_id) = running {
+            Button {
+                id: "request-cancel",
+                variant: Variant::Danger,
+                onclick: move |_| session.cancel(&run_id),
+                {icons::cancel()}
+                "{CANCEL_LABEL}"
             }
-            IconButton {
-                id: "request-save",
-                label: if dirty { SAVE_LABEL } else { SAVED_LABEL },
-                disabled: !dirty,
+        } else {
+            Button {
+                id: "request-send",
+                variant: Variant::Primary,
+                // From the editor, so a write waits for Commit or Roll back instead of
+                // rolling back by itself.
                 onclick: {
                     let node_id = node_id.clone();
-                    move |_| session.save(workspace, &node_id)
+                    move |_| session.send_from_editor(workspace, &node_id)
                 },
-                {glyph(icons::SAVE, ICON_SIZE, "")}
+                {icons::send()}
+                "{RUN_LABEL}"
             }
+        }
+        IconButton {
+            id: "request-save",
+            label: if dirty { SAVE_LABEL } else { SAVED_LABEL },
+            disabled: !dirty,
+            onclick: {
+                let node_id = node_id.clone();
+                move |_| session.save(workspace, &node_id)
+            },
+            {glyph(icons::SAVE, ICON_SIZE, "")}
         }
     }
 }
@@ -458,7 +468,7 @@ pub fn SqlSettings(node_id: String, data: Value) -> Element {
 
 /// One key of `settings`, taken away when emptied so the engine's default applies.
 #[component]
-fn SettingField(
+pub fn SettingField(
     node_id: String,
     id: &'static str,
     label: &'static str,

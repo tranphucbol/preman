@@ -18,6 +18,7 @@ pub const SQL_LABEL: &str = "SQL";
 pub const SQL_CLASS: &str = "text-method-sql";
 /// What a Redis request shows where a request shows its verb (record 138).
 pub const REDIS_LABEL: &str = "REDIS";
+pub const REDIS_CLASS: &str = "text-method-redis";
 pub const UNSUPPORTED_LABEL: &str = "n/a";
 const UNKEYED_CLASS: &str = "text-ink-dim";
 
@@ -31,6 +32,7 @@ pub fn method_class(verb: Option<&str>) -> &'static str {
         Some("DELETE") => "text-method-delete",
         Some(PRODUCE_LABEL | CONSUME_LABEL) => KAFKA_CLASS,
         Some(SQL_LABEL) => SQL_CLASS,
+        Some(REDIS_LABEL) => REDIS_CLASS,
         _ => UNKEYED_CLASS,
     }
 }
@@ -43,6 +45,7 @@ pub fn kind_glyph(kind: RequestKind) -> (&'static str, &'static str) {
         RequestKind::GrpcRequest => (icons::GRPC_REQUEST, GRPC_CLASS),
         RequestKind::KafkaProducer | RequestKind::KafkaConsumer => (icons::KAFKA_REQUEST, KAFKA_CLASS),
         RequestKind::SqlRequest => (icons::SQL_REQUEST, SQL_CLASS),
+        RequestKind::RedisRequest => (icons::REDIS_REQUEST, REDIS_CLASS),
     }
 }
 
@@ -59,6 +62,7 @@ pub enum Verb<'a> {
         label: &'static str,
     },
     Sql,
+    Redis,
 }
 
 /// The verb and colour of a request that runs on a saved connection.
@@ -87,7 +91,8 @@ pub fn verb(node: &CatalogNode) -> Verb<'_> {
             },
         },
         Some(CatalogProtocol::Sql) => Verb::Sql,
-        Some(CatalogProtocol::Redis | CatalogProtocol::Unsupported) | None => Verb::Unsupported,
+        Some(CatalogProtocol::Redis) => Verb::Redis,
+        Some(CatalogProtocol::Unsupported) | None => Verb::Unsupported,
     }
 }
 
@@ -103,5 +108,6 @@ mod tests {
         assert_eq!(method_class(None), UNKEYED_CLASS);
         assert_eq!(method_class(Some(CONSUME_LABEL)), KAFKA_CLASS);
         assert_eq!(method_class(Some(SQL_LABEL)), SQL_CLASS);
+        assert_eq!(method_class(Some(REDIS_LABEL)), REDIS_CLASS);
     }
 }

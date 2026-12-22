@@ -303,6 +303,72 @@ fn kafka_failure_copy(message: &str) -> Option<FailureCopy> {
     }
 }
 
+const REDIS_ERROR_REPLY: FailureCopy = copy(
+    "Redis refused the command",
+    "The server read the command and answered with the error below.",
+);
+const REDIS_WRITE: FailureCopy = copy(
+    "The command changes data",
+    "Nothing was sent. Turn on Allow writes in Settings to send it.",
+);
+const REDIS_MAY_WRITE: FailureCopy = copy("The command may change data", REDIS_WRITE.hint);
+const REDIS_SUBSCRIPTION: FailureCopy = copy(
+    "preman cannot run this command",
+    "Nothing was sent. A subscription keeps the connection open, and a Redis request waits for one reply.",
+);
+const REDIS_LOGIN: FailureCopy = copy(
+    "The server refused the login",
+    "Check the user and password in the connection's url.",
+);
+const REDIS_TIMEOUT: FailureCopy = copy(
+    "The command ran out of time",
+    "No reply came within the timeout. Raise it in Settings, or send a command that answers sooner.",
+);
+
+/// What `preman-redis` says, in its own words (`classify.rs`, `client.rs`, `lib.rs`).
+const REDIS_CHANGES_MESSAGE: &str = " changes data, and this request is read-only";
+const REDIS_UNSURE_MESSAGE: &str = "preman does not know whether ";
+const REDIS_READ_ONLY_MESSAGE: &str = ", and this request is read-only";
+const REDIS_SUBSCRIPTION_MESSAGE: &str = " is not supported in a Redis request";
+const REDIS_LOGIN_MESSAGE: &str = " refused the login";
+const REDIS_TIMEOUT_MESSAGE: &str = " ms timeout";
+
+/// Whether preman stopped the command itself, before a connection was opened.
+pub fn redis_refusal(message: &str) -> bool {
+    message.ends_with(REDIS_READ_ONLY_MESSAGE) || message.ends_with(REDIS_SUBSCRIPTION_MESSAGE)
+}
+
+/// `answered` is whether the server replied, with an error.
+pub fn redis_failure_copy(failure: &ResponseFailure, answered: bool) -> FailureCopy {
+    let message = failure.message.as_str();
+    if message.ends_with(REDIS_SUBSCRIPTION_MESSAGE) {
+        REDIS_SUBSCRIPTION
+    } else if message.ends_with(REDIS_CHANGES_MESSAGE) && !message.starts_with(REDIS_UNSURE_MESSAGE) {
+        REDIS_WRITE
+    } else if redis_refusal(message) {
+        REDIS_MAY_WRITE
+    } else if message.ends_with(REDIS_LOGIN_MESSAGE) {
+        REDIS_LOGIN
+    } else if answered {
+        REDIS_ERROR_REPLY
+    } else if message.ends_with(REDIS_TIMEOUT_MESSAGE) {
+        REDIS_TIMEOUT
+    } else {
+        failure_copy(failure, None)
+    }
+}
+
+/// The code an error reply starts with: `WRONGTYPE`, `ERR`, `MOVED`.
+pub fn redis_error_code(message: &str) -> Option<&str> {
+    let word = message.split_whitespace().next()?;
+    (word.len() > 1 && word.bytes().all(|byte| byte.is_ascii_uppercase() || byte == b'_')).then_some(word)
+}
+
+/// Whether the reader stopped the run.
+pub fn is_cancelled(message: &str) -> bool {
+    message == CANCELLED_MESSAGE
+}
+
 /// A numeric status never reaches here (an HTTP 4xx/5xx has a body); if one does, this
 /// under-explains rather than failing.
 pub fn failure_copy(failure: &ResponseFailure, status: Option<&Status>) -> FailureCopy {
@@ -1000,6 +1066,59 @@ mod tests {
             .title,
             "The statement was refused"
         );
+    }
+
+    #[test]
+    fn given_a_redis_failure_when_failure_copy_then_each_way_to_fail_has_its_own_words() {
+        for (message, answered, title) in [
+            (
+                "SET changes data, and this request is read-only",
+                false,
+                REDIS_WRITE.title,
+            ),
+            (
+                "EVAL runs or stores a script, which can change data, and this request is read-only",
+                false,
+                REDIS_MAY_WRITE.title,
+            ),
+            (
+                "preman does not know whether JSON.SET changes data, and this request is read-only",
+                false,
+                REDIS_MAY_WRITE.title,
+            ),
+            (
+                "SUBSCRIBE is not supported in a Redis request",
+                false,
+                REDIS_SUBSCRIPTION.title,
+            ),
+            (
+                "the Redis server at localhost:6379 refused the login",
+                true,
+                REDIS_LOGIN.title,
+            ),
+            (
+                "WRONGTYPE Operation against a key holding the wrong kind of value",
+                true,
+                REDIS_ERROR_REPLY.title,
+            ),
+            ("the request ran past its 50 ms timeout", false, REDIS_TIMEOUT.title),
+            (
+                "could not connect to Redis at localhost:6379",
+                false,
+                NO_RESPONSE_FAILURE.title,
+            ),
+            (CANCELLED_MESSAGE, false, CANCELLED_FAILURE.title),
+        ] {
+            let failure = failed(FailureStage::Transport, message);
+            assert_eq!(redis_failure_copy(&failure, answered).title, title, "{message}");
+        }
+    }
+
+    #[test]
+    fn given_an_error_reply_when_its_code_is_read_then_only_a_leading_capital_word_is_one() {
+        assert_eq!(redis_error_code("WRONGTYPE Operation against a key"), Some("WRONGTYPE"));
+        assert_eq!(redis_error_code("a script said no"), None);
+        assert_eq!(redis_error_code(""), None);
     }
 
     #[test]
