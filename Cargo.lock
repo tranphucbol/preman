@@ -5490,6 +5490,7 @@ dependencies = [
  "bytes",
  "preman-errors",
  "preman-redis-fake",
+ "preman-sql-url",
  "preman-tls",
  "preman-vars",
  "rustls",

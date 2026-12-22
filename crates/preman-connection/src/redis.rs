@@ -2,7 +2,7 @@ use std::fmt;
 use std::ops::Range;
 
 use preman_errors::PremanError;
-use preman_sql_url::{MASKED_PASSWORD, token_name};
+use preman_sql_url::{MASKED_PASSWORD, masked, token_name};
 use serde::{Deserialize, Serialize};
 
 use crate::is_literal;
@@ -76,7 +76,7 @@ impl RedisConnection {
     }
 
     /// The url as it may be shown. A lone word before the `@` is masked too: redis-cli reads it as
-    /// the password.
+    /// the password. So is a password written as a parameter, which a run refuses.
     pub fn masked_url(&self) -> String {
         let mut url = self.url.clone();
         if let Some(span) = self.password_span().or_else(|| self.login())
@@ -85,7 +85,7 @@ impl RedisConnection {
         {
             url.replace_range(span, MASKED_PASSWORD);
         }
-        url
+        masked(&url)
     }
 
     pub(crate) fn check(&self) -> Result<(), PremanError> {
@@ -151,6 +151,7 @@ mod tests {
             ("redis://app:a{{pw}}@h", "redis://app:•••••@h"),
             ("redis://app:@h", "redis://app:@h"),
             ("redis://h:6379", "redis://h:6379"),
+            ("redis://h/0?password=hunter2", "redis://h/0?password=•••••"),
             ("{{cacheUrl}}", "{{cacheUrl}}"),
         ] {
             assert_eq!(redis(url).masked_url(), shown);

@@ -11,6 +11,7 @@ description = "Redis requests for preman (record 138): the text of a request spl
 base64.workspace = true
 bytes.workspace = true
 preman-errors.workspace = true
+preman-sql-url.workspace = true
 preman-tls.workspace = true
 preman-vars.workspace = true
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }

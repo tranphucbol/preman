@@ -3,6 +3,8 @@
 use std::fmt;
 
 use preman_errors::PremanError;
+pub use preman_sql_url::MASKED_PASSWORD;
+use preman_sql_url::masked_login;
 
 const PLAIN_SCHEME: &str = "redis";
 const TLS_SCHEME: &str = "rediss";
@@ -10,9 +12,6 @@ const SCHEME_END: &str = "://";
 const USER_END: char = '@';
 const PASSWORD_START: char = ':';
 const DEFAULT_PORT: u16 = 6379;
-/// What a password is replaced with wherever a url or a command is shown (the dots `preman-sql`
-/// masks with).
-pub const MASKED_PASSWORD: &str = "•••••";
 const SHAPE: &str = "write it as redis://user:password@host:6379/0, or rediss:// for TLS";
 
 /// A connection url, read.
@@ -76,9 +75,10 @@ impl Address {
             None => (None, rest),
         };
         if let Some(at) = server.find(['?', '#']) {
+            // Only the character: a password may stand in what follows it.
             return Err(refuse(format!(
                 "has \"{}\" after the database, which preman does not read",
-                &server[at..]
+                &server[at..=at]
             )));
         }
         let (host_port, database) = server.split_once('/').unwrap_or((server, ""));
@@ -135,8 +135,13 @@ pub fn is_redis_url(url: &str) -> bool {
     split_scheme(url).is_some()
 }
 
-/// `url` with its password replaced. A lone word before the `@` is masked too, since it may be one.
+/// `url` with its passwords replaced, one written as a parameter too. A lone word before the `@` is
+/// masked as well, since it may be one.
 pub fn mask_password(url: &str) -> String {
+    masked_login(&mask_before_host(url))
+}
+
+fn mask_before_host(url: &str) -> String {
     let start = url.find(SCHEME_END).map_or(0, |at| at + SCHEME_END.len());
     let Some(end) = url.rfind(USER_END).filter(|end| *end >= start) else {
         return url.to_owned();
@@ -259,7 +264,15 @@ mod tests {
             ("redis://u:hunter2@h:port", "has port \"port\""),
             ("redis://u:hunter2@h:99999", "has port \"99999\""),
             ("redis://u:hunter2@h/orders", "names database \"orders\""),
-            ("redis://u:hunter2@h/0?protocol=2", "has \"?protocol=2\""),
+            (
+                "redis://u:hunter2@h/0?protocol=2",
+                "has \"?\" after the database",
+            ),
+            (
+                "redis://h/0?password=hunter2",
+                "has \"?\" after the database",
+            ),
+            ("redis://u:hunter2@h/0#x", "has \"#\" after the database"),
             ("redis://hunter2@h", "could be a user or a password"),
         ] {
             let error = Address::parse(url).expect_err(url);
@@ -279,6 +292,10 @@ mod tests {
         assert_eq!(mask_password("redis://pw@h"), "redis://•••••@h");
         assert_eq!(mask_password("redis://app:@h"), "redis://app:@h");
         assert_eq!(mask_password("redis://h:6379"), "redis://h:6379");
+        assert_eq!(
+            mask_password("redis://app:pw@h/0?password=hunter2"),
+            "redis://app:•••••@h/0?password=•••••"
+        );
         let shown = format!("{:?}", address("redis://app:hunter2@h"));
         assert!(!shown.contains("hunter2"), "{shown}");
     }
