@@ -200,6 +200,17 @@ impl Engine {
             EngineCall::ConnectionSources { spec, environment } => {
                 EngineResponse::ok(id, &sample::connection_sources(&spec, environment.as_deref()))
             }
+            EngineCall::ConnectionTarget { connection, .. } => {
+                EngineResponse::ok(id, &sample::connection_target(&connection))
+            }
+            EngineCall::KafkaOwnCluster { .. } => EngineResponse::ok(id, &sample::own_cluster()),
+            EngineCall::KafkaMove { name, .. } => EngineResponse::ok(
+                id,
+                &protocol::connection::MovedRequest {
+                    connection: name,
+                    created: true,
+                },
+            ),
             EngineCall::Variables { environment, .. } => {
                 EngineResponse::ok(id, &sample::variables(environment.as_deref()))
             }

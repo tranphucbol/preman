@@ -98,3 +98,47 @@ pub struct MovedPassword {
     pub variable: String,
     pub spec: ConnectionSpec,
 }
+
+/// The connection a request reaches in an environment, its passwords masked.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionTarget {
+    /// The connection's name once every variable in it resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// With every variable a layer sets filled in; absent when no connection is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec: Option<ConnectionSpec>,
+    #[serde(default)]
+    pub hops: Vec<crate::SqlHop>,
+    #[serde(default)]
+    pub missing: Vec<String>,
+    /// Why no connection is known when no unset variable is to blame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+/// The cluster a Kafka request holds itself, as the connection it would become.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnCluster {
+    /// As written, its passwords masked.
+    pub spec: ConnectionSpec,
+    /// The saved connection that already holds these values, which a move uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same: Option<String>,
+    /// The collection or folder whose login the request inherits, which the connection takes too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited: Option<String>,
+}
+
+/// The connection a moved Kafka request runs on now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovedRequest {
+    pub connection: String,
+    /// False when a saved connection already held the same values.
+    pub created: bool,
+}

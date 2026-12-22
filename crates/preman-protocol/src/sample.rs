@@ -1,6 +1,6 @@
 //! Catalogs to show before there is an engine to build one.
 
-use crate::connection::ConnectionSpec;
+use crate::connection::{ConnectionSpec, KafkaConnection};
 use crate::mock::{
     AmbiguousCandidate, AnswerKind, BodyEncoding, CapturedCall, CapturedHeader, CapturedResponse, MOCK_PREVIEW_BYTES,
     MockConflict, MockRoute, MockRouteExample, MockRouteTable, MockSettings, MockState, MockStatus, SavedExample,
@@ -268,6 +268,35 @@ pub fn sql_target(connection: &str) -> crate::SqlTarget {
     }
 }
 
+const SAMPLE_CLUSTER: &str = "orders_events";
+
+fn sample_cluster() -> ConnectionSpec {
+    ConnectionSpec::Kafka(KafkaConnection::with_brokers([
+        "broker-1.events.internal:9093",
+        "broker-2.events.internal:9093",
+    ]))
+}
+
+/// What `connection-target` answers in the sample, which sets no variables.
+pub fn connection_target(connection: &str) -> crate::connection::ConnectionTarget {
+    let listed = connection_places().into_iter().find(|place| place.name == connection);
+    crate::connection::ConnectionTarget {
+        connection: listed.as_ref().map(|place| place.name.clone()),
+        label: listed.as_ref().and_then(|place| place.label.clone()),
+        spec: listed.map(|place| place.spec),
+        ..Default::default()
+    }
+}
+
+/// The cluster any sample request with its own brokers holds.
+pub fn own_cluster() -> crate::connection::OwnCluster {
+    crate::connection::OwnCluster {
+        spec: ConnectionSpec::Kafka(KafkaConnection::with_brokers(["localhost:9092"])),
+        same: None,
+        inherited: None,
+    }
+}
+
 /// The sample's connections read in an environment, as `connection-places` answers.
 pub fn connection_places() -> Vec<crate::connection::ConnectionPlace> {
     sql_connections()
@@ -280,11 +309,27 @@ pub fn connection_places() -> Vec<crate::connection::ConnectionPlace> {
             spec: ConnectionSpec::sql(connection.url),
             missing: Vec::new(),
         })
+        .chain([crate::connection::ConnectionPlace {
+            name: SAMPLE_CLUSTER.to_owned(),
+            label: Some("Order events".to_owned()),
+            spec: sample_cluster(),
+            database: None,
+            place: Some("broker-1.events.internal:9093 +1".to_owned()),
+            missing: Vec::new(),
+        }])
         .collect()
 }
 
 /// One sample connection as its tab reads it; the sample keeps no password.
 pub fn connection(name: &str) -> Option<crate::connection::ConnectionDetail> {
+    if name == SAMPLE_CLUSTER {
+        return Some(crate::connection::ConnectionDetail {
+            name: name.to_owned(),
+            label: Some("Order events".to_owned()),
+            spec: sample_cluster(),
+            variables: Vec::new(),
+        });
+    }
     sql_connections()
         .into_iter()
         .find(|connection| connection.name == name)

@@ -285,6 +285,30 @@ impl Live {
                 id,
                 connections::sources(host.root(), spec, environment.as_deref()).map_err(engine_error),
             ),
+            EngineCall::ConnectionTarget {
+                connection_kind,
+                connection,
+                environment,
+                at,
+            } => respond(
+                id,
+                connections::target(
+                    host.root(),
+                    *connection_kind,
+                    connection,
+                    environment.as_deref(),
+                    at.as_deref(),
+                )
+                .map_err(engine_error),
+            ),
+            EngineCall::KafkaOwnCluster { request } => {
+                respond(id, connections::own_cluster(host.root(), request).map_err(engine_error))
+            }
+            EngineCall::KafkaMove { request, name } => respond(
+                id,
+                host.locked_write(|root| connections::move_to_connection(root, request, name))
+                    .map_err(engine_error),
+            ),
             EngineCall::FlowSchemaFromExample { json } => respond(id, crate::flows::schema_from_example(json)),
             EngineCall::FlowScriptsWrite { flow, value } => {
                 respond(id, crate::flows::set_scripts_write(host.root(), flow, *value))

@@ -7,7 +7,9 @@ use preman_errors::PremanError;
 use preman_vars::store::VariableStore;
 use preman_workspace::collections::RequestEntry;
 use preman_workspace::connections::load_connections;
-use preman_workspace::kafka_cluster::{CONNECTION_PATH, connection_name, own_fields};
+use preman_workspace::kafka_cluster::{
+    CONNECTION_FIELD, CONNECTION_PATH, PREMAN_FIELD, connection_name, own_fields,
+};
 use preman_yaml::Value as Yaml;
 
 use crate::kafka::{URL_FIELD, resolve, resolve_brokers, string_list};
@@ -16,6 +18,8 @@ use crate::runner::{RunOptions, field};
 /// What opens a `{{variable}}`.
 const TOKEN_OPEN: &str = "{{";
 const MIXED_REMEDY: &str = "a connection is used as a whole: remove them, or remove preman.connection to use the request's own";
+
+const UNNAMED_REMEDY: &str = "set preman.connection to a connection of .postman/connections.yaml";
 
 pub(crate) enum Cluster {
     Own,
@@ -26,6 +30,12 @@ pub(crate) enum Cluster {
     },
 }
 
+fn names_blank(request: &Yaml) -> bool {
+    request
+        .get(PREMAN_FIELD)
+        .is_some_and(|preman| preman.get(CONNECTION_FIELD).is_some())
+}
+
 impl Cluster {
     pub(crate) fn of(
         options: &RunOptions<'_>,
@@ -33,10 +43,17 @@ impl Cluster {
         request: &Yaml,
         store: &VariableStore,
     ) -> Result<Self, PremanError> {
+        let own = own_fields(request);
         let Some(authored) = connection_name(request) else {
+            // What a new request holds until its connection is picked.
+            if own.is_empty() && names_blank(request) {
+                return Err(
+                    PremanError::new(format!("\"{}\" names no connection", entry.name))
+                        .with_details([UNNAMED_REMEDY]),
+                );
+            }
             return Ok(Self::Own);
         };
-        let own = own_fields(request);
         if !own.is_empty() {
             return Err(PremanError::new(format!(
                 "\"{}\" names a connection and also sets {}",

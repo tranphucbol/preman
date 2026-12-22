@@ -70,21 +70,21 @@ pub struct SqlTarget {
 }
 
 /// A text read in a store: what it became, the tokens that set it, and whether it is known.
-struct Reading {
-    text: String,
-    hops: Vec<SqlHop>,
-    missing: Vec<String>,
+pub(crate) struct Reading {
+    pub(crate) text: String,
+    pub(crate) hops: Vec<SqlHop>,
+    pub(crate) missing: Vec<String>,
     /// A `{{$name}}` draws a new value on every run, so nothing it names can be shown ahead.
     dynamic: bool,
 }
 
 impl Reading {
-    fn known(&self) -> bool {
+    pub(crate) fn known(&self) -> bool {
         self.missing.is_empty() && !self.dynamic
     }
 }
 
-fn read_in(store: &VariableStore, text: &str) -> Result<Reading, PremanError> {
+pub(crate) fn read_in(store: &VariableStore, text: &str) -> Result<Reading, PremanError> {
     let mut dynamic = false;
     let mut draw = |_: &str| -> Result<String, PremanError> {
         dynamic = true;
@@ -117,7 +117,7 @@ fn read_in(store: &VariableStore, text: &str) -> Result<Reading, PremanError> {
 
 /// A url's hops as they may be shown: a token in the url's password is masked whole, and a value
 /// that is itself a url has its own password masked.
-fn mask_hops(authored_url: &str, hops: &mut [SqlHop]) {
+pub(crate) fn mask_hops(authored_url: &str, hops: &mut [SqlHop]) {
     let masked = mask_password(authored_url);
     for hop in hops {
         hop.value = if masked.contains(&format!("{{{{{}}}}}", hop.token)) {

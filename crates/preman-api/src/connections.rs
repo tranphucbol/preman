@@ -24,10 +24,12 @@ use serde::Serialize;
 mod kafka_move;
 mod manage;
 mod probe;
+mod target;
 
 pub use kafka_move::{MovedRequest, OwnCluster, move_to_connection, own_cluster, use_connection};
 pub use manage::{ConnectionView, NameGone, add, describe, edit, remove, rename};
 pub use probe::{ConnectionTest, test};
+pub use target::{ConnectionTarget, target};
 
 /// The layers a connection reads outside a request, lowest precedence first.
 const URL_SCOPES: [Scope; 2] = [Scope::Globals, Scope::Environment];

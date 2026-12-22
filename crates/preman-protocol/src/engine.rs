@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::connection::ConnectionSpec;
+use crate::connection::{ConnectionKind, ConnectionSpec};
 use crate::flow::{FlowEnvelope, FlowRunRequest};
 use crate::mock::{
     CapturedCall, CodeMockList, CodeMockSettings, CodeMockState, ExampleSource, MockLogRecord, MockSettings, MockState,
@@ -725,6 +725,27 @@ pub enum EngineCall {
         spec: ConnectionSpec,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         environment: Option<String>,
+    },
+    /// Which connection of `kind` the request at `at`, naming `connection`, reaches in
+    /// `environment`: a [`crate::connection::ConnectionTarget`].
+    ConnectionTarget {
+        connection_kind: ConnectionKind,
+        connection: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        environment: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
+    },
+    /// The brokers, login, TLS and registry the Kafka request at `request` holds itself: a
+    /// [`crate::connection::OwnCluster`].
+    KafkaOwnCluster {
+        request: String,
+    },
+    /// Moves them into the connection `name`, or onto the saved one that already holds them, and
+    /// points the request at it: a [`crate::connection::MovedRequest`].
+    KafkaMove {
+        request: String,
+        name: String,
     },
     /// Every node kind preman runs, as the palette and the inspector draw them: a
     /// `Vec<KindDescriptor>`.

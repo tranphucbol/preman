@@ -326,3 +326,23 @@ fn given_a_request_on_a_connection_when_its_topics_are_listed_then_they_are_the_
     assert!(topics.iter().any(|topic| topic.name == ORDERS));
     Ok(())
 }
+
+#[test]
+fn given_a_new_request_with_no_connection_picked_when_run_then_the_error_says_what_to_set()
+-> Result<(), Failure> {
+    let ws = workspace(&with_login(), &on("", PRODUCE))?;
+
+    let error = refused(&ws, &[]);
+
+    assert_eq!(error.exit_code, Exit::Cli);
+    assert!(
+        error.message.ends_with("names no connection"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        error.details,
+        ["set preman.connection to a connection of .postman/connections.yaml"]
+    );
+    Ok(())
+}
