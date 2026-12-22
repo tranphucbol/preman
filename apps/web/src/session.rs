@@ -90,12 +90,12 @@ pub enum Ask {
         status: Option<u16>,
         on_save: ExampleSave,
     },
-    /// A delete whose cost shows as a list: the SQL requests that stop running without the
-    /// connection (record 134). `body` is absent when nothing is listed.
+    /// A delete whose cost shows as a list: the requests that stop running without the
+    /// connection, each after its verb and the verb's colour (record 134). `body` is absent when nothing is listed.
     Delete {
         title: String,
         body: Option<String>,
-        items: Vec<String>,
+        items: Vec<((&'static str, &'static str), String)>,
         on_confirm: Rc<dyn Fn()>,
     },
 }

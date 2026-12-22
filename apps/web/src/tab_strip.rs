@@ -466,11 +466,9 @@ fn label(tab: &Tab, node: Option<&protocol::CatalogNode>) -> Element {
         (DocumentKind::Folder, _) => rsx! { {glyph(icons::FOLDER, ICON_SIZE, "shrink-0 text-ink-dim")} },
         (DocumentKind::Flow, _) => rsx! { {glyph(icons::FLOW, ICON_SIZE, "shrink-0 text-ink-dim")} },
         (DocumentKind::Connection, _) => {
-            let database = tab
-                .data()
-                .and_then(|data| crate::model::connection::Draft::of(&data).database())
-                .map(|database| database.slug());
-            crate::connections::database_mark(database)
+            let draft = crate::model::connection::Draft::of(&tab.data().unwrap_or_default());
+            let database = draft.database().map(|database| database.slug());
+            crate::connections::connection_mark(draft.kind, database)
         }
         (_, Some(node)) => match verb(node) {
             Verb::Unsupported => {

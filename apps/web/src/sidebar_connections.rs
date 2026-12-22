@@ -1,10 +1,11 @@
 //! The sidebar's Connections (record 134): one row per entry of `.postman/connections.yaml`, its
-//! database's mark in the lead column and, only when it reaches nowhere in the active
+//! kind's mark in the lead column and, only when it reaches nowhere in the active
 //! environment, why.
 
 use dioxus::prelude::*;
+use protocol::connection::ConnectionKind;
 
-use crate::connections::{self, database_mark};
+use crate::connections::{self, database_mark, place_mark};
 use crate::dom;
 use crate::fold::use_fold;
 use crate::icons::{self, ICON_SIZE, glyph};
@@ -97,7 +98,7 @@ pub fn ConnectionsSection() -> Element {
                     aria_label: NEW_CONNECTION,
                     title: NEW_CONNECTION,
                     disabled: closed,
-                    onclick: move |_| connections::create(workspace),
+                    onclick: move |_| connections::create(workspace, ConnectionKind::Sql),
                     {glyph(icons::ADD, ICON_SIZE, "")}
                 }
             }
@@ -147,7 +148,7 @@ pub fn ConnectionsSection() -> Element {
                                     }
                                 },
                                 span { class: LEAD, style: LEAD_WIDTH,
-                                    {database_mark(if place.missing.is_empty() { place.database.as_deref() } else { None })}
+                                    {place_mark(&place)}
                                 }
                                 span { class: NAME_MONO, "{place.name}" }
                                 if let Some(meta) = place_meta(&place, environment.as_deref()) {

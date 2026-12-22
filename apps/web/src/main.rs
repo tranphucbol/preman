@@ -15,6 +15,7 @@ mod cli_pane;
 mod code_mock_pane;
 mod command_pane;
 mod connection_editor;
+mod connection_picker;
 mod connections;
 mod console_drawer;
 mod controls;

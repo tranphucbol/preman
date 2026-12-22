@@ -11,7 +11,7 @@ use protocol::{EngineCall, MethodChoice, MethodChoices, RequestKind};
 use crate::bridge;
 use crate::controls::{Choice, Labelled, Select, Tier, Variant, button_class};
 use crate::icons::{self, ICON_SIZE, glyph};
-use crate::method::{SQL_CLASS, SQL_LABEL, kind_glyph};
+use crate::method::kind_glyph;
 use crate::model::method_field::{self, NO_METHOD};
 use crate::model::mock::parse_status;
 use crate::session::{Ask, CreateTarget, SessionStore};
@@ -193,9 +193,9 @@ fn DeleteForm(ask: Rc<Ask>) -> Element {
             }
             if !items.is_empty() {
                 ul { id: "ask-items", class: "mt-2 flex flex-col",
-                    for item in items.iter() {
+                    for ((verb , class) , item) in items.iter() {
                         li { key: "{item}", class: "flex h-row min-w-0 items-center gap-1.5 text-xs",
-                            span { class: "shrink-0 font-mono text-2xs font-medium {SQL_CLASS}", style: "width: 5ch", "{SQL_LABEL}" }
+                            span { class: "shrink-0 font-mono text-2xs font-medium {class}", style: "min-width: 5ch", "{verb}" }
                             span { class: "min-w-0 truncate text-ink", "{item}" }
                         }
                     }

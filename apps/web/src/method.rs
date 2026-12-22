@@ -59,6 +59,14 @@ pub enum Verb<'a> {
     Sql,
 }
 
+/// The verb and colour of a request that runs on a saved connection.
+pub fn connection_verb(node: Option<&CatalogNode>) -> (&'static str, &'static str) {
+    match node.map(verb) {
+        Some(Verb::Kafka { label }) => (label, KAFKA_CLASS),
+        _ => (SQL_LABEL, SQL_CLASS),
+    }
+}
+
 pub fn verb(node: &CatalogNode) -> Verb<'_> {
     match node.protocol {
         Some(CatalogProtocol::Grpc) => Verb::Grpc,
