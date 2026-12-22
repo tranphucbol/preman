@@ -17,7 +17,7 @@ use crate::bridge;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::method::connection_verb;
 use crate::model::connection::{self, Draft, NEW_TITLE, Tested, delete_body, document, is_new_tab, tab_id, use_path};
-use crate::model::tabs::SubTab;
+use crate::model::tabs::{SubTab, Tab};
 use crate::session::{Ask, Overlay, SessionStore};
 use crate::workspace::WorkspaceStore;
 
@@ -34,6 +34,12 @@ pub fn connection_mark(kind: ConnectionKind, database: Option<&str>) -> Element 
         ConnectionKind::Sql => database_mark(database),
         ConnectionKind::Kafka => glyph(icons::KAFKA_REQUEST, ICON_SIZE, KAFKA_MARK),
     }
+}
+
+/// The mark of a connection as its tab holds it, saved or not.
+pub fn tab_mark(tab: &Tab) -> Element {
+    let draft = Draft::of(&tab.data().unwrap_or_default());
+    connection_mark(draft.kind, draft.database().map(|database| database.slug()))
 }
 
 /// The mark of a saved connection where it stands now: no database's while its url does not resolve.

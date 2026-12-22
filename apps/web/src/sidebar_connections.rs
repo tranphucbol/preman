@@ -5,7 +5,7 @@
 use dioxus::prelude::*;
 use protocol::connection::ConnectionKind;
 
-use crate::connections::{self, database_mark, place_mark};
+use crate::connections::{self, place_mark, tab_mark};
 use crate::dom;
 use crate::fold::use_fold;
 use crate::icons::{self, ICON_SIZE, glyph};
@@ -73,11 +73,11 @@ pub fn ConnectionsSection() -> Element {
     let environment = connections::environment(session);
     let (active, drafts) = {
         let tabs = workspace.tabs.read();
-        let drafts: Vec<String> = tabs
+        let drafts: Vec<(String, Element)> = tabs
             .tabs
             .iter()
             .filter(|tab| is_new_tab(&tab.node_id))
-            .map(|tab| tab.node_id.clone())
+            .map(|tab| (tab.node_id.clone(), tab_mark(tab)))
             .collect();
         (tabs.active.clone(), drafts)
     };
@@ -157,7 +157,7 @@ pub fn ConnectionsSection() -> Element {
                             }
                         }
                     }
-                    for draft in drafts {
+                    for (draft, mark) in drafts {
                         div {
                             key: "{draft}",
                             class: if active.as_deref() == Some(draft.as_str()) { "{ROW} bg-selected" } else { "{ROW} hover:bg-hover" },
@@ -172,7 +172,7 @@ pub fn ConnectionsSection() -> Element {
                                         tabs.write().activate(&draft);
                                     }
                                 },
-                                span { class: LEAD, style: LEAD_WIDTH, {database_mark(None)} }
+                                span { class: LEAD, style: LEAD_WIDTH, {mark} }
                                 span { class: NAME_NEW, "{NEW_TITLE}" }
                             }
                         }

@@ -403,7 +403,7 @@ pub fn KafkaMessagePane(node_id: String, data: Value) -> Element {
     };
     let current_value = value.clone();
     rsx! {
-        div { id: "kafka-message", class: "flex min-h-0 flex-1 flex-col",
+        div { id: "kafka-message", class: "flex min-h-0 flex-1 flex-col overflow-y-auto",
             div { class: "flex shrink-0 flex-col gap-4 border-b border-line p-gutter",
                 if count > 1 {
                     p { id: "kafka-more-messages", class: NOTE, "{count} {MORE_MESSAGES}" }
@@ -496,7 +496,7 @@ pub fn KafkaMessagePane(node_id: String, data: Value) -> Element {
                 }
                 CodecFields { node_id: node_id.clone(), data: data.clone(), part: Part::Value, encoding: value_encoding, producer: true }
             }
-            div { id: "kafka-value", class: "flex min-h-0 flex-1 flex-col",
+            div { id: "kafka-value", class: "flex min-h-24 flex-1 flex-col",
                 for language in std::iter::once(language) {
                     CodeEditor {
                         key: "{language:?}",

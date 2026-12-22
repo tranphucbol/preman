@@ -347,15 +347,29 @@ pub fn connection(name: &str) -> Option<crate::connection::ConnectionDetail> {
 
 /// What a test of any connection finds in the sample: a server that answered.
 pub fn connection_test(spec: &ConnectionSpec) -> crate::connection::ConnectionTest {
+    let mut facts = crate::connection::ConnectionFacts {
+        tls: Some("Off".to_owned()),
+        ..Default::default()
+    };
+    if let Some(cluster) = spec.as_kafka() {
+        let brokers = cluster.broker_list();
+        facts.brokers = Some(brokers.len());
+        facts.reached = brokers.into_iter().next();
+        facts.topics = Some(42);
+        facts.schema_registry = Some(crate::connection::RegistryFacts {
+            ok: true,
+            subjects: Some(18),
+            message: None,
+            detail: None,
+        });
+    } else {
+        facts.server = Some("MySQL 8.4.13".to_owned());
+        facts.reached = spec.masked().as_sql().map(|sql| sql.url.clone());
+    }
     crate::connection::ConnectionTest {
         ok: true,
         duration_ms: 38,
-        facts: crate::connection::ConnectionFacts {
-            server: Some("MySQL 8.4.13".to_owned()),
-            reached: spec.masked().as_sql().map(|sql| sql.url.clone()),
-            tls: Some("Off".to_owned()),
-            ..Default::default()
-        },
+        facts,
         message: None,
         detail: None,
         field: None,

@@ -883,13 +883,13 @@ fn UsedByPane(name: String, environment: Option<String>, uses: Option<Result<Vec
                     li { key: "{used.id}",
                         button {
                             r#type: "button",
-                            class: "flex h-row w-full min-w-0 items-center gap-2 pr-gutter text-left hover:bg-hover",
+                            class: "flex h-row w-full min-w-0 items-center gap-2 px-gutter text-left hover:bg-hover",
                             "data-request": "{used.id}",
                             onclick: {
                                 let id = used.id.clone();
                                 move |_| open_node(workspace, &id)
                             },
-                            span { class: "shrink-0 pr-1 text-right font-mono text-2xs {class}", style: "width: 7ch", "{verb}" }
+                            span { class: "shrink-0 text-right font-mono text-2xs {class}", style: "width: 7ch", "{verb}" }
                             span { class: "min-w-0 flex-1 truncate text-xs text-ink", "{used.name}" }
                             span { class: "shrink-0 text-2xs text-ink-faint", "{use_location(&used)}" }
                         }
@@ -897,7 +897,7 @@ fn UsedByPane(name: String, environment: Option<String>, uses: Option<Result<Vec
                 }
             }
             if let Some(token) = through {
-                p { id: "connection-used-by-note", class: "mt-2 pr-gutter text-xs text-ink-faint", style: "padding-left: calc(7ch + 0.75rem)",
+                p { id: "connection-used-by-note", class: "mt-2 pr-gutter text-xs text-ink-faint", style: "padding-left: calc(var(--spacing-gutter) + 7ch + 0.5rem)",
                     "Requests that write "
                     {token_pill(&token)}
                     " count here when "
