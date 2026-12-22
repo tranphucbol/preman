@@ -5,6 +5,8 @@
 //! them (a password in a personal environment, say) are written once and the committed request
 //! carries no host.
 
+use std::fs::File;
+
 use preman_connection::{ConnectionKind, ConnectionSpec, KafkaConnection, SqlConnection};
 use preman_errors::PremanError;
 use preman_yaml::check::{Issue, safe_parse};
@@ -172,6 +174,15 @@ const TOKEN_BRACES: [&str; 2] = ["{{", "}}"];
 /// when `connection.name` differs. A saved connection keeps its kind: the requests that name it
 /// are of that kind. Only the values that changed are spliced, so every other byte of
 /// `.postman/connections.yaml` stays as it was (record 069).
+) -> Result<(), PremanError> {
+    let _turn = writer_turn(root);
+    save_in_turn(root, previous, connection)
+}
+
+fn save_in_turn(
+    root: &str,
+    previous: Option<&str>,
+    connection: &Connection,
 pub fn save_connection(
     root: &str,
     previous: Option<&str>,
@@ -241,6 +252,7 @@ fn appended(text: &str, name: &str, entry: Map) -> String {
     let separator = if text.ends_with('\n') { "" } else { "\n" };
     format!("{text}{separator}{block}")
 }
+    let _turn = writer_turn(root);
 
 /// Copies `name` to the first free `<name>_copy`, `<name>_copy_2`, ... at the end of the file, and
 /// returns the new name.
@@ -260,15 +272,46 @@ pub fn duplicate_connection(root: &str, name: &str) -> Result<String, PremanErro
         copy = format!("{name}{COPY_SUFFIX}_{n}");
         n += 1;
     }
-    save_connection(
+    save_in_turn(
         root,
         None,
         &Connection {
             name: copy.clone(),
             ..source
         },
+/// Waits until no other preman, window or CLI, is between reading and writing the connections of
+/// `root`; the turn ends when the answer is dropped, or its process dies. A disk that cannot lock
+/// gives none, and the write goes ahead as it would have without one.
+fn writer_turn(root: &str) -> Option<File> {
+    let held = lock_file(root).ok()?;
+    held.lock().ok()?;
+    Some(held)
+}
+
+/// The workspace directory itself is what is locked, so nothing is left in the workspace.
+#[cfg(not(windows))]
+fn lock_file(root: &str) -> std::io::Result<File> {
+    File::open(root)
+}
+
+/// Windows locks files only, so an empty one in the user's temp directory stands for `root`.
+#[cfg(windows)]
+fn lock_file(root: &str) -> std::io::Result<File> {
+    use sha2::{Digest, Sha256};
+
+    let real = std::fs::canonicalize(root)?;
+    let digest = Sha256::digest(real.to_string_lossy().as_bytes());
+    let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(std::env::temp_dir().join(format!("preman-{name}.lock")))
+}
+
     )?;
     Ok(copy)
+    let _turn = writer_turn(root);
 }
 
 /// Takes `name` out of `.postman/connections.yaml`, the rest of the file as it was.

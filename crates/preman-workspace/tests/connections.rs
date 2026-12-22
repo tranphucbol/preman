@@ -496,3 +496,27 @@ fn given_a_file_in_crlf_when_changed_in_any_way_then_every_line_still_ends_so() 
         ends_in_crlf(&ws);
     }
 }
+
+#[test]
+fn given_several_writers_when_each_saves_then_no_change_is_lost() {
+    const WRITERS: usize = 4;
+    const EACH: usize = 10;
+    let workspace = Workspace::new("first:\n  url: sqlite:first.db\n");
+    let root = &workspace.root;
+    std::thread::scope(|scope| {
+        for writer in 0..WRITERS {
+            scope.spawn(move || {
+                for n in 0..EACH {
+                    let saved = Connection {
+                        name: format!("db_{writer}_{n}"),
+                        label: None,
+                        spec: ConnectionSpec::sql("sqlite:shop.db"),
+                    };
+                    save_connection(root, None, &saved).expect("saved");
+                }
+            });
+        }
+    });
+    let all = load_connections(root).expect("loaded").list;
+    assert_eq!(all.len(), 1 + WRITERS * EACH);
+}
