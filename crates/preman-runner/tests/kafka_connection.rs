@@ -73,7 +73,10 @@ fn run(ws: &Clone, vars: &[(&str, &str)]) -> Result<RunSelectionResult, PremanEr
 }
 
 fn refused(ws: &Clone, vars: &[(&str, &str)]) -> PremanError {
-    run(ws, vars).err().expect("the run is refused")
+    match run(ws, vars) {
+        Err(error) => error,
+        Ok(_) => panic!("the run is not refused"),
+    }
 }
 
 fn kafka(result: &RunSelectionResult) -> &KafkaRunOutcome {
