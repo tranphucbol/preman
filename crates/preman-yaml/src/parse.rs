@@ -557,8 +557,8 @@ impl<'a> Composer<'a> {
         }
     }
 
-    /// The end of a scalar's source. The parser's own end is right for plain and double-quoted
-    /// scalars; single-quoted and block scalars are measured here.
+    /// The end of a scalar's source. The parser's own end is right for plain scalars only: past a
+    /// double quote it takes in a comment on the same line, which an edit would then drop.
     fn scalar_end(&self, start: usize, end: usize, style: Style, empty: bool) -> usize {
         let src = self.source;
         match style {
@@ -574,6 +574,18 @@ impl<'a> Composer<'a> {
                         return i + 1;
                     }
                     i += 1;
+                }
+                bytes.len()
+            }
+            Style::Double => {
+                let bytes = src.as_bytes();
+                let mut i = start + 1;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'\\' => i += 2,
+                        b'"' => return i + 1,
+                        _ => i += 1,
+                    }
                 }
                 bytes.len()
             }
