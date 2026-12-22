@@ -27,6 +27,8 @@ enum Entry {
     List(Vec<Bytes>),
     Set(BTreeSet<Bytes>),
     Hash(BTreeMap<Bytes, Bytes>),
+    /// Each entry's id, and its fields and values in one flat list.
+    Stream(Vec<(Bytes, Vec<Bytes>)>),
 }
 
 pub(crate) struct State {
@@ -387,6 +389,7 @@ fn execute(state: &mut State, name: &str, command: &[Bytes]) -> Out {
             Some(Entry::List(_)) => "list",
             Some(Entry::Set(_)) => "set",
             Some(Entry::Hash(_)) => "hash",
+            Some(Entry::Stream(_)) => "stream",
         }),
         ("GET", [key]) => match keys.get(key) {
             None => Out::Nothing,
@@ -465,6 +468,46 @@ fn execute(state: &mut State, name: &str, command: &[Bytes]) -> Out {
                     .count(),
             )
         }
+        ("SCARD", [key]) => match keys.get(key) {
+            None => Out::Integer(0),
+            Some(Entry::Set(set)) => count(set.len()),
+            Some(_) => Out::error(WRONG_TYPE),
+        },
+        // An id is what the caller names: `*` would need a clock.
+        ("XADD", [key, id, pairs @ ..]) if !pairs.is_empty() && pairs.len() % 2 == 0 => {
+            let entry = keys
+                .entry(key.clone())
+                .or_insert_with(|| Entry::Stream(Vec::new()));
+            let Entry::Stream(entries) = entry else {
+                return Out::error(WRONG_TYPE);
+            };
+            entries.push((id.clone(), pairs.to_vec()));
+            Out::text(id)
+        }
+        // The whole stream only, `- +`, cut by COUNT.
+        ("XRANGE", [key, from, to, limit @ ..]) if from == b"-" && to == b"+" => {
+            let limit = match limit {
+                [] => usize::MAX,
+                [_, most] => number(most)
+                    .and_then(|most| usize::try_from(most).ok())
+                    .unwrap_or(0),
+                _ => return Out::error("ERR syntax error"),
+            };
+            match keys.get(key) {
+                None => Out::List(Vec::new()),
+                Some(Entry::Stream(entries)) => Out::List(
+                    entries
+                        .iter()
+                        .take(limit)
+                        .map(|(id, fields)| {
+                            let fields = fields.iter().map(Out::text).collect();
+                            Out::List(vec![Out::text(id), Out::List(fields)])
+                        })
+                        .collect(),
+                ),
+                Some(_) => Out::error(WRONG_TYPE),
+            }
+        }
         ("SMEMBERS", [key]) => match keys.get(key) {
             None => Out::Set(Vec::new()),
             Some(Entry::Set(set)) => Out::Set(set.iter().map(Out::text).collect()),
@@ -472,7 +515,8 @@ fn execute(state: &mut State, name: &str, command: &[Bytes]) -> Out {
         },
         (
             "ECHO" | "SELECT" | "KEYS" | "PUBLISH" | "DEL" | "EXISTS" | "TYPE" | "GET" | "SET"
-            | "INCR" | "HSET" | "HGETALL" | "RPUSH" | "LRANGE" | "SADD" | "SMEMBERS",
+            | "INCR" | "HSET" | "HGETALL" | "RPUSH" | "LRANGE" | "SADD" | "SCARD" | "SMEMBERS"
+            | "XADD" | "XRANGE",
             _,
         ) => arity(name),
         _ => unknown(&command[0]),

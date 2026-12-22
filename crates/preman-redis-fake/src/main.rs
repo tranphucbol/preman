@@ -1,11 +1,12 @@
-//! `preman-redis-fake [port] [login=user:password]`: the fake server on its own, to try the CLI
+//! `preman-redis-fake [port] [login=user:password] [stall=COMMAND]`: the fake server on its own, to try the CLI
 //! against by hand. A `login=user:password` argument makes every connection log in as that user.
-//! It serves until it is stopped.
+//! `stall=BLPOP` leaves that command without an answer. It serves until it is stopped.
 
 use preman_redis_fake::{FakeRedis, FakeRedisOptions};
 
 const DEFAULT_PORT: u16 = 6379;
 const LOGIN_ARGUMENT: &str = "login=";
+const STALL_ARGUMENT: &str = "stall=";
 
 fn main() -> std::io::Result<()> {
     let mut options = FakeRedisOptions {
@@ -20,6 +21,8 @@ fn main() -> std::io::Result<()> {
             .and_then(|login| login.split_once(':'))
         {
             options.login = Some((user.to_owned(), password.to_owned()));
+        } else if let Some(command) = argument.strip_prefix(STALL_ARGUMENT) {
+            options.stalled.push(command.to_uppercase());
         }
     }
     let user = options.login.as_ref().map(|(user, _)| user.clone());
