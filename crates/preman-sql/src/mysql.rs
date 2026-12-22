@@ -36,6 +36,9 @@ const VERSION_PROBE: &str = "SELECT VERSION()";
 /// The same, with the session's TLS version, when TLS is on.
 const VERSION_AND_TLS_PROBE: &str = "SELECT VERSION(), (SELECT VARIABLE_VALUE FROM performance_schema.session_status WHERE VARIABLE_NAME = 'Ssl_version')";
 
+/// MySQL makes up a login method for a user it does not know, so that nobody can tell which exist.
+const UNSUPPORTED_LOGIN: &str = "MySQL asked for a login method preman does not support. It also does this for a user that does not exist, so check the user name.";
+
 /// How a url's `ssl-mode` asks for TLS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SslMode {
@@ -133,7 +136,7 @@ pub(crate) async fn execute<F: Finish>(
         .guard(async {
             Conn::new(opts.clone())
                 .await
-                .map_err(|error| unreachable(Dialect::Mysql, &query.url, error))
+                .map_err(|error| not_connected(&error, &query.url))
         })
         .await?;
     let timeout_ms = stop.timeout_ms();
@@ -229,7 +232,8 @@ pub(crate) async fn probe(
 }
 
 /// A refusal while connecting carries the server's own message and code, as a statement's does;
-/// anything else could not reach the server.
+/// a login method preman does not speak ended the login at a server that was reached; anything else
+/// could not reach the server.
 fn connect_failure(error: &mysql_async::Error, query: &Query) -> PremanError {
     match error {
         mysql_async::Error::Server(server_error) => rejected(
@@ -241,8 +245,29 @@ fn connect_failure(error: &mysql_async::Error, query: &Query) -> PremanError {
                 server_error.state
             )],
         ),
-        other => unreachable(Dialect::Mysql, &query.url, other),
+        other if unsupported_login(other) => {
+            let failure = not_connected(other, &query.url).with_exit_code(Exit::Business);
+            // A connection test shows one line under the message.
+            let line = failure.details.join(". ");
+            failure.with_details([line])
+        }
+        other => not_connected(other, &query.url),
     }
+}
+
+fn unsupported_login(error: &mysql_async::Error) -> bool {
+    matches!(
+        error,
+        mysql_async::Error::Driver(mysql_async::DriverError::UnknownAuthPlugin { .. })
+    )
+}
+
+fn not_connected(error: &mysql_async::Error, url: &str) -> PremanError {
+    let mut failure = unreachable(Dialect::Mysql, url, error);
+    if unsupported_login(error) {
+        failure.details.push(UNSUPPORTED_LOGIN.to_owned());
+    }
+    failure
 }
 
 async fn statement(
@@ -503,6 +528,21 @@ fn error_position(message: &str) -> Option<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_an_unsupported_login_method_when_a_run_connects_then_the_hint_follows_the_driver() {
+        let unknown = mysql_async::Error::Driver(mysql_async::DriverError::UnknownAuthPlugin {
+            name: "sha256_password".to_owned(),
+        });
+        let failure = not_connected(&unknown, "mysql://nobody:pw@db/shop");
+        assert_eq!(failure.exit_code, Exit::Transport);
+        assert_eq!(
+            failure.message,
+            "could not connect to MySQL at mysql://nobody:•••••@db/shop"
+        );
+        assert_eq!(failure.details.len(), 2);
+        assert_eq!(failure.details[1], UNSUPPORTED_LOGIN);
+    }
 
     #[test]
     fn given_ssl_mode_param_when_split_then_mysql_async_gets_a_url_it_reads() {

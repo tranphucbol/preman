@@ -185,7 +185,12 @@ describe("connections edited from the window", () => {
 
   it("givenAWrongMovedPassword_whenTested_thenTheFailureNamesTheVariableAndOffersItsEditor", async function () {
     if (!MYSQL_URL) this.skip();
-    await commit("#connection-user", "nobody");
+    const move = async (password: string) => {
+      await commit("#connection-password", password);
+      await $("#connection-move-password").click();
+      await expect($("#connection-url")).toHaveValue(expect.stringContaining(MOVED_PASSWORD));
+    };
+    await move("wrong");
     await test();
     await expect($("#connection-test-tag")).toHaveText("ERROR");
     await expect($("#connection-test-failure")).toHaveText(
@@ -195,8 +200,9 @@ describe("connections edited from the window", () => {
     );
     await expect($("#connection-edit-variable")).toHaveText("Edit ordersPw");
     await shoot("connection-mysql-variable");
-    await commit("#connection-user", new URL(MYSQL_URL).username);
-    await save();
+    await move(new URL(MYSQL_URL).password);
+    await test();
+    await expect($("#connection-test-tag")).toHaveText("CONNECTED");
   });
 
   it("givenATidbUrl_whenTested_thenTidbAnswers", async function () {
