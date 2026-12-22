@@ -192,7 +192,9 @@ describe("a Redis request against a server that holds the shop's keys", () => {
     await $("#request-send").click();
     await expect($("#redis-kind")).toHaveText("Status");
     await expect($("#redis-value")).toHaveText("OK");
-    await shoot("redis-settings");
+    const showSettings = () => $("#redis-timeout").scrollIntoView();
+    await showSettings();
+    await shoot("redis-settings", showSettings);
     await $("#request-save").click();
     await expect($("#request-editor")).toHaveAttribute("data-dirty", "false");
     const saved = readFileSync(join(WORKSPACE, COLLECTION, "Lock Cart.request.yaml"), "utf8");
@@ -285,7 +287,9 @@ describe("a Redis request against a server that holds the shop's keys", () => {
       if (!(await list().isExisting())) await $("#redis-connections").click();
       await expect(list()).toBeDisplayed();
     });
-    await list().$("[data-connection='cache']").click();
+    // The driver clicks the element itself, so the button inside the row, as a reader's click would hit.
+    await list().$("[data-connection='cache'] button").click();
+    await expect(list()).not.toBeExisting();
     await expect($("#redis-connection")).toHaveValue("cache");
     await browser.keys([MOD, "s"]);
     await expect($("#request-editor")).toHaveAttribute("data-dirty", "false");
