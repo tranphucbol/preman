@@ -25,7 +25,7 @@ use preman_workspace::discover::find_workspace;
 use preman_workspace::paths::node_id_for;
 use regex::Regex;
 
-use crate::args::{FLOW_COMMAND, MOCK_COMMAND, Parsed, parse_args};
+use crate::args::{CONNECTIONS_COMMAND, FLOW_COMMAND, MOCK_COMMAND, Parsed, parse_args};
 use crate::color::{bold, yellow};
 use crate::desktop::open_in_app;
 use crate::history::Recording;
@@ -203,7 +203,7 @@ fn tls_choice(values: &Parsed) -> Option<bool> {
     }
 }
 
-fn tls_certs(values: &Parsed) -> TlsCertInput {
+pub(crate) fn tls_certs(values: &Parsed) -> TlsCertInput {
     TlsCertInput {
         extra_ca_certs: owned(values.string("ssl-extra-ca-certs")),
         client_cert: owned(values.string("ssl-client-cert")),
@@ -217,7 +217,7 @@ pub(crate) fn selector(rest: &[String]) -> Option<String> {
     (!rest.is_empty()).then(|| rest.join(" "))
 }
 
-fn cwd() -> String {
+pub(crate) fn cwd() -> String {
     std::env::current_dir()
         .map(|d| d.to_string_lossy().into_owned())
         .unwrap_or_default()
@@ -268,6 +268,15 @@ pub fn main(argv: &[String]) -> Result<Exit, PremanError> {
             .is_some_and(|c| c == MOCK_COMMAND)
     {
         out(&format!("{}\n", crate::mock::help()));
+        return Ok(Exit::Ok);
+    }
+    if values.flag("help")
+        && values
+            .positionals
+            .first()
+            .is_some_and(|c| c == CONNECTIONS_COMMAND)
+    {
+        out(&format!("{}\n", crate::connections::help()));
         return Ok(Exit::Ok);
     }
     if values.flag("help") || values.positionals.is_empty() {
@@ -331,6 +340,7 @@ pub fn main(argv: &[String]) -> Result<Exit, PremanError> {
         "run" => run_command(&values, &dir, rest, json, verbose),
         FLOW_COMMAND => crate::flow::command(&values, &dir, rest, json, verbose),
         MOCK_COMMAND => crate::mock::command(&values, &dir, rest, json),
+        CONNECTIONS_COMMAND => crate::connections::command(&values, &dir, rest, json),
         "open" => {
             let root = open_in_app(rest.first().map_or(dir.as_str(), String::as_str))?;
             out(&format!("opened {root} in preman\n"));

@@ -5055,6 +5055,7 @@ dependencies = [
  "indexmap 2.14.2",
  "inquire",
  "preman-api",
+ "preman-connection",
  "preman-errors",
  "preman-flow",
  "preman-grpc",

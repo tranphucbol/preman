@@ -529,6 +529,9 @@ fn header_lines(outcome: &RunOutcome) -> Vec<String> {
             };
             let call = format!("{method} {}", kafka.topics.join(", "));
             let mut target = format!("brokers {} [{tls}]", kafka.brokers.join(", "));
+            if let Some(connection) = &kafka.connection {
+                target.insert_str(0, &format!("{connection} · "));
+            }
             if let Some(read) = &kafka.read {
                 target.push_str(&format!(" · from {}", read.start));
             }

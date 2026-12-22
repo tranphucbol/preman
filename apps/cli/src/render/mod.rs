@@ -1,6 +1,7 @@
 //! `packages/cli/src/render/`: how each command's result looks in a terminal, and as `--json`.
 
 pub mod command;
+pub mod connections;
 pub mod env;
 pub mod flow;
 pub mod import;
