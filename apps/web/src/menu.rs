@@ -101,6 +101,36 @@ impl<A: Clone + PartialEq + 'static> Entry<A> {
         }
         self
     }
+
+    /// The same row without its action, for `Menu`.
+    fn bare(&self) -> Entry<()> {
+        match self {
+            Self::Item {
+                label,
+                icon,
+                shortcut,
+                danger,
+                disabled,
+                checked,
+                ..
+            } => Entry::Item {
+                label: label.clone(),
+                icon: icon.clone(),
+                shortcut: *shortcut,
+                danger: *danger,
+                disabled: *disabled,
+                checked: *checked,
+                action: (),
+            },
+            Self::Separator => Entry::Separator,
+            Self::Label(text) => Entry::Label(text.clone()),
+            Self::Submenu { label, icon, entries } => Entry::Submenu {
+                label: label.clone(),
+                icon: icon.clone(),
+                entries: entries.iter().map(Self::bare).collect(),
+            },
+        }
+    }
 }
 
 /// The next item from `from` in `step`'s direction, wrapping, skipping separators.
@@ -198,6 +228,30 @@ pub fn ContextMenu<A: Clone + PartialEq + 'static>(
     on_pick: EventHandler<A>,
     on_dismiss: EventHandler<()>,
 ) -> Element {
+    let rows = entries.iter().map(Entry::bare).collect::<Vec<_>>();
+    rsx! {
+        Menu {
+            anchor,
+            entries: rows,
+            on_pick: move |(parent, index)| {
+                if let Some(action) = action_at(&entries, parent, index) {
+                    on_pick.call(action);
+                }
+            },
+            on_dismiss,
+        }
+    }
+}
+
+/// The menu itself, which knows its rows by their place (a submenu's row, then the item in it): it
+/// is compiled once, and not again for every kind of action.
+#[component]
+fn Menu(
+    anchor: Anchor,
+    entries: Vec<Entry<()>>,
+    on_pick: EventHandler<(Option<usize>, usize)>,
+    on_dismiss: EventHandler<()>,
+) -> Element {
     let mut highlighted = use_signal(|| None::<usize>);
     // The open submenu: its row and where that row was when it opened.
     let mut open = use_signal(|| None::<(usize, Rect)>);
@@ -211,9 +265,9 @@ pub fn ContextMenu<A: Clone + PartialEq + 'static>(
     let count = entries.len();
     let pick_entries = entries.clone();
     let pick = move |parent: Option<usize>, index: usize| {
-        if let Some(action) = action_at(&pick_entries, parent, index) {
+        if action_at(&pick_entries, parent, index).is_some() {
             on_dismiss.call(());
-            on_pick.call(action);
+            on_pick.call((parent, index));
         }
     };
     // `enter` is the submenu row the keyboard lands on; the pointer opens it with none.
