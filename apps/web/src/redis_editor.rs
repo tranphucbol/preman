@@ -2,8 +2,10 @@
 //! it may write.
 
 use dioxus::prelude::*;
+use protocol::connection::{ConnectionKind, url};
 use serde_json::Value;
 
+use crate::connection_picker::ConnectionPicker;
 use crate::controls::{Field, Switch};
 use crate::editor::{CodeEditor, EditorEvent};
 use crate::icons::{self, ICON_SIZE, glyph};
@@ -52,6 +54,8 @@ pub fn RedisRequestBar(node_id: String, data: Value, dirty: bool) -> Element {
     let workspace = use_context::<WorkspaceStore>();
     let mut clicked = use_signal(|| None::<ClickedToken>);
     let connection = read_connection(&data);
+    // A name that holds a variable is the engine's to resolve, so no row of the picker is marked.
+    let picked = Some(connection.clone()).filter(|name| url::token_names(name).is_empty());
     let current = connection.clone();
     rsx! {
         div { class: "flex shrink-0 items-center gap-1.5 border-b border-line px-gutter py-2",
@@ -60,25 +64,37 @@ pub fn RedisRequestBar(node_id: String, data: Value, dirty: bool) -> Element {
                 {glyph(icons::REDIS_REQUEST, ICON_SIZE, "")}
                 "{REDIS_NAME}"
             }
-            div { class: "relative min-w-0 flex-1",
-                Field {
-                    id: "redis-connection",
-                    value: connection,
-                    placeholder: CONNECTION_PLACEHOLDER,
-                    label: "Connection",
-                    mono: true,
-                    on_token: move |token: ClickedToken| clicked.set(Some(token)),
-                    on_commit: {
-                        let node_id = node_id.clone();
-                        move |typed: String| {
-                            if typed != current {
-                                apply(workspace, &node_id, vec![edit_connection(&typed)]);
+            div { class: "relative flex min-w-0 flex-1 items-center gap-1",
+                div { class: "min-w-0 flex-1",
+                    Field {
+                        id: "redis-connection",
+                        value: connection,
+                        placeholder: CONNECTION_PLACEHOLDER,
+                        label: "Connection",
+                        mono: true,
+                        on_token: move |token: ClickedToken| clicked.set(Some(token)),
+                        on_commit: {
+                            let node_id = node_id.clone();
+                            move |typed: String| {
+                                if typed != current {
+                                    apply(workspace, &node_id, vec![edit_connection(&typed)]);
+                                }
                             }
-                        }
-                    },
+                        },
+                    }
                 }
                 for token in clicked().into_iter() {
                     TokenBox { key: "{token.name}", clicked: token.clone(), on_dismiss: move |()| clicked.set(None) }
+                }
+                ConnectionPicker {
+                    prefix: "redis",
+                    kind: ConnectionKind::Redis,
+                    side: "right-0",
+                    current: picked,
+                    on_pick: {
+                        let node_id = node_id.clone();
+                        move |name: String| apply(workspace, &node_id, vec![edit_connection(&name)])
+                    },
                 }
             }
             RunControls { node_id, dirty }

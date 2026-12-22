@@ -31,7 +31,7 @@ impl RedisConnection {
     }
 
     /// Whether `url` can only be a Redis one.
-    pub(crate) fn owns(url: &str) -> bool {
+    pub fn owns(url: &str) -> bool {
         url.split_once(SCHEME_END).is_some_and(|(scheme, _)| {
             SCHEMES
                 .iter()

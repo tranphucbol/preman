@@ -32,6 +32,7 @@ pub mod palette;
 mod perf;
 pub mod protos;
 pub mod redis;
+pub mod redis_url;
 pub mod reflection;
 pub mod request;
 pub mod resources;

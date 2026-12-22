@@ -342,7 +342,7 @@ fn test_redis(
         TEST_TIMEOUT_MS,
         Box::pin(std::future::pending()),
     ))?;
-    let reached = Some(resolved.masked_url());
+    let reached = resolved.place().map(str::to_owned);
     Ok(match outcome.result {
         Ok(probe) => ConnectionTest {
             ok: true,

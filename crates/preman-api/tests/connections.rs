@@ -460,10 +460,7 @@ fn given_a_redis_connection_when_tested_then_the_server_names_itself_and_the_pas
     assert!(test.ok, "{:?} {:?}", test.message, test.detail);
     assert_eq!(test.facts.server.as_deref(), Some("Redis 7.4.1"));
     assert_eq!(test.facts.tls.as_deref(), Some("Off"));
-    assert_eq!(
-        test.facts.reached,
-        Some(format!("redis://app:•••••@{}/1", server.address()))
-    );
+    assert_eq!(test.facts.reached, Some(server.address()));
     let places = connections::places(&clone.root, Some("qc")).expect("places");
     assert_eq!(places[0].place.as_deref(), Some(&*server.address()));
     assert_eq!(places[0].database, None);

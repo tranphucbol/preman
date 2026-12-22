@@ -69,6 +69,7 @@ pub enum Verb<'a> {
 pub fn connection_verb(node: Option<&CatalogNode>) -> (&'static str, &'static str) {
     match node.map(verb) {
         Some(Verb::Kafka { label }) => (label, KAFKA_CLASS),
+        Some(Verb::Redis) => (REDIS_LABEL, REDIS_CLASS),
         _ => (SQL_LABEL, SQL_CLASS),
     }
 }

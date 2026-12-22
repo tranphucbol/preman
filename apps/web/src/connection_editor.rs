@@ -2,8 +2,8 @@
 //! fields of its kind, the test, the requests that name it, and its YAML.
 //!
 //! A database is one url. A field commits by rewriting its span of the url, and the url
-//! commits by being read back into the fields, so neither can drift from the other. A Kafka
-//! cluster is one value per field.
+//! commits by being read back into the fields, so neither can drift from the other. A Redis server
+//! is one url as well. A Kafka cluster is one value per field.
 
 use dioxus::prelude::*;
 use protocol::connection::url::{self, Database, Tls, UrlParts};
@@ -20,12 +20,14 @@ use crate::editor::{CodeEditor, EditorEvent};
 use crate::icons::{self, CARET_SIZE, ICON_SIZE, glyph};
 use crate::model::body::CodeLanguage;
 use crate::model::connection::{
-    self, BROKERS, Draft, KIND, LABEL, NAME, NEW_TITLE, PASSWORD, Part, REGISTRY, SASL, SASL_NONE, TLS, TLS_ENCRYPT,
-    TLS_OFF, TLS_VERIFY, Tested, URL, USERNAME, changed_since, default_port_label, in_environment, is_literal,
-    is_new_tab, not_tested_since, shown_url, source_note, source_phrase, tls_value, tls_written_label, typed_brokers,
-    typed_url, use_location, uses_through, with_database, with_part, with_tls, yaml_of,
+    self, BROKERS, Draft, KIND, LABEL, NAME, NEW_TITLE, PASSWORD, Part, REDIS_PORT, REGISTRY, SASL, SASL_NONE, TLS,
+    TLS_ENCRYPT, TLS_OFF, TLS_VERIFY, Tested, URL, USERNAME, changed_since, default_port_label, in_environment,
+    is_literal, is_new_tab, kind_of_url, not_tested_since, shown_url, source_note, source_phrase, tls_of, tls_value,
+    tls_written_label, typed_brokers, typed_url, use_location, uses_through, with_database, with_part, with_redis,
+    with_tls, yaml_of,
 };
 use crate::model::kafka::MECHANISMS;
+use crate::model::redis_url;
 use crate::model::response::Tone;
 use crate::model::tabs::{SubTab, SubTabEntry};
 use crate::request_editor::{DocumentBanners, SAVE_LABEL, SAVED_LABEL, load_failure};
@@ -92,6 +94,7 @@ fn examples(kind: ConnectionKind) -> (&'static str, &'static str) {
             "orders_events",
             "Test reaches the brokers once and closes the connection.",
         ),
+        ConnectionKind::Redis => ("sessions", "Test reaches the server once and closes the connection."),
     }
 }
 
@@ -208,6 +211,15 @@ fn set(workspace: WorkspaceStore, node_id: &str, key: &str, value: &str) {
     tabs.write().set_field(node_id, connection::edit(key, value));
 }
 
+/// A url put into the bar. One for a server of another kind changes the type of a new connection.
+fn set_url(workspace: WorkspaceStore, node_id: &str, kind: ConnectionKind, fresh: bool, url: &str) {
+    let named = kind_of_url(url, kind);
+    if fresh && named != kind {
+        set(workspace, node_id, KIND, named.name());
+    }
+    set(workspace, node_id, URL, url);
+}
+
 /// The type, where it connects, Test and Save.
 #[component]
 fn ConnectionBar(node_id: String, draft: Draft, dirty: bool, fresh: bool) -> Element {
@@ -244,6 +256,13 @@ fn ConnectionBar(node_id: String, draft: Draft, dirty: bool, fresh: bool) -> Ele
             ..Choice::new(ConnectionKind::Kafka.name(), ConnectionKind::Kafka.label())
         });
     }
+    if fresh || kind == ConnectionKind::Redis {
+        choices.push(Choice {
+            mark: Some(connection_mark(ConnectionKind::Redis, None)),
+            end: Some(REDIS_PORT.to_owned()),
+            ..Choice::new(ConnectionKind::Redis.name(), ConnectionKind::Redis.label())
+        });
+    }
     let picked = match kind {
         ConnectionKind::Sql => database.map(Database::slug).unwrap_or_default(),
         other => other.name(),
@@ -270,6 +289,9 @@ fn ConnectionBar(node_id: String, draft: Draft, dirty: bool, fresh: bool) -> Ele
                             set(workspace, &node_id, URL, &with_database(&current, database));
                         } else {
                             set(workspace, &node_id, KIND, &slug);
+                            if slug == ConnectionKind::Redis.name() {
+                                set(workspace, &node_id, URL, &with_redis(&current));
+                            }
                         }
                     }
                 },
@@ -306,9 +328,9 @@ fn ConnectionBar(node_id: String, draft: Draft, dirty: bool, fresh: bool) -> Ele
                                 typed_length.set(typed.len());
                                 if pasted
                                     && current.is_empty()
-                                    && url::parse(&typed).is_some_and(|parts| parts.database.is_some())
+                                    && kind_of_url(&typed, ConnectionKind::Kafka) != ConnectionKind::Kafka
                                 {
-                                    set(workspace, &node_id, URL, &typed);
+                                    set_url(workspace, &node_id, kind, fresh, &typed);
                                     spawn(async {
                                         dom::next_frame_within().await;
                                         dom::focus("#connection-url");
@@ -322,7 +344,7 @@ fn ConnectionBar(node_id: String, draft: Draft, dirty: bool, fresh: bool) -> Ele
                             move |typed: String| {
                                 let next = typed_url(typed.trim(), &current);
                                 if next != current {
-                                    set(workspace, &node_id, URL, &next);
+                                    set_url(workspace, &node_id, kind, fresh, &next);
                                 }
                             }
                         },
@@ -377,11 +399,17 @@ fn ConnectionForm(node_id: String, draft: Draft, environment: Option<String>) ->
         .unwrap_or_default()
     }));
     let sources = sources.read().clone().unwrap_or_default();
-    let database = draft.kind == ConnectionKind::Sql;
-    let parts = draft.parts().filter(|parts| database && parts.database.is_some());
-    let whole = url::token_name(draft.url.trim())
-        .filter(|_| database)
-        .map(str::to_owned);
+    let redis = draft.kind == ConnectionKind::Redis;
+    let one_url = redis || draft.kind == ConnectionKind::Sql;
+    let parts = draft
+        .parts()
+        .filter(|parts| redis || (one_url && parts.database.is_some()));
+    let whole = url::token_name(draft.url.trim()).filter(|_| one_url).map(str::to_owned);
+    let url = if redis && draft.url.trim().is_empty() {
+        redis_url::BLANK.to_owned()
+    } else {
+        draft.url.clone()
+    };
     rsx! {
         div { id: "connection-form", class: FORM,
             div { class: "col-span-3",
@@ -419,7 +447,7 @@ fn ConnectionForm(node_id: String, draft: Draft, environment: Option<String>) ->
             if draft.kind == ConnectionKind::Kafka {
                 KafkaFields { node_id, draft, sources, environment }
             } else if let Some(parts) = parts {
-                UrlFields { node_id, url: draft.url.clone(), parts, sources, environment }
+                UrlFields { node_id, url, parts, sources, environment }
             }
         }
     }
@@ -468,6 +496,7 @@ fn UrlFields(
 ) -> Element {
     let workspace = use_context::<WorkspaceStore>();
     let database = parts.database;
+    let redis = redis_url::owns(&url);
     let file = database.is_some_and(Database::is_file);
     let postgres = database.is_some_and(Database::is_postgres);
     let field = |part: Part, span: &'static str, mono: bool| {
@@ -479,6 +508,7 @@ fn UrlFields(
                     Field {
                         id: part.id(),
                         value: part.get(&parts),
+                        placeholder: if redis { part.redis_example() } else { "" },
                         label: part.label(),
                         mono,
                         on_commit: move |typed: String| {
@@ -508,7 +538,7 @@ fn UrlFields(
             }
         };
     }
-    let tls = parts.tls();
+    let tls = tls_of(&parts);
     let tls_current = tls_value(&tls);
     let written = match &tls {
         Tls::Written(written) => Some(tls_written_label(written)),
@@ -539,6 +569,7 @@ fn UrlFields(
         TlsField {
             value: tls_current,
             written,
+            verified_only: redis,
             on_change: {
                 let node_id = node_id.clone();
                 let url = url.clone();
@@ -574,14 +605,20 @@ fn browse(workspace: WorkspaceStore, node_id: String, url: String) {
     });
 }
 
-/// Off, Encrypt or Verify identity, and a mode only the file names.
+/// Off, Encrypt or Verify identity, and a mode only the file names. Redis has no Encrypt: its TLS
+/// always checks the certificate.
 #[component]
-fn TlsField(value: String, #[props(default)] written: Option<String>, on_change: EventHandler<String>) -> Element {
-    let mut choices = vec![
-        Choice::new(TLS_OFF, "Off"),
-        Choice::new(TLS_ENCRYPT, "Encrypt"),
-        Choice::new(TLS_VERIFY, "Verify identity"),
-    ];
+fn TlsField(
+    value: String,
+    #[props(default)] written: Option<String>,
+    #[props(default)] verified_only: bool,
+    on_change: EventHandler<String>,
+) -> Element {
+    let mut choices = vec![Choice::new(TLS_OFF, "Off")];
+    if !verified_only {
+        choices.push(Choice::new(TLS_ENCRYPT, "Encrypt"));
+    }
+    choices.push(Choice::new(TLS_VERIFY, "Verify identity"));
     choices.extend(written.map(|label| Choice::new(value.clone(), label)));
     rsx! {
         div { class: "col-span-2",
