@@ -60,6 +60,37 @@ async function failsWith(...texts: string[]): Promise<void> {
   await expect($("#response-tab-reply")).toBeDisplayed();
 }
 
+/** Types into a field in one step, the way a paste arrives. */
+async function paste(selector: string, text: string): Promise<void> {
+  await browser.execute(
+    (target: string, next: string) => {
+      const input = document.querySelector<HTMLInputElement>(target);
+      if (!input) throw new Error(`no ${target}`);
+      input.focus();
+      input.value = next;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    },
+    selector,
+    text,
+  );
+}
+
+async function commit(selector: string, text: string): Promise<void> {
+  await $(selector).click();
+  await $(selector).setValue(text);
+  await browser.keys("Enter");
+}
+
+async function openConnection(name: string): Promise<void> {
+  await $(`#sidebar-connections [data-connection='${name}'] button`).click();
+  await expect($("#connection-name")).toHaveValue(name);
+}
+
+async function testConnection(tag: string): Promise<void> {
+  await $("#connection-test").click();
+  await expect($("#connection-test-tag")).toHaveText(tag);
+}
+
 describe("a Redis request against a server that holds the shop's keys", () => {
   before(async () => {
     await closeSettings();
@@ -239,5 +270,86 @@ describe("a Redis request against a server that holds the shop's keys", () => {
     expect(saved).toContain("command: DBSIZE");
     await $("#request-send").click();
     await expect($("#redis-kind")).toHaveText("Integer");
+  });
+
+  it("givenARequestsBar_whenAnotherConnectionIsPicked_thenTheRequestNamesIt", async () => {
+    await open("Missing Profile");
+    await $("#redis-connections").click();
+    const list = $("#redis-connection-list");
+    await expect(list.$("[data-connection='sessions']")).toBeDisplayed();
+    // The workspace's database is no choice for a Redis request.
+    await expect(list.$("[data-connection='shop']")).not.toBeExisting();
+    await shoot("redis-picker", async () => {
+      await open("Missing Profile");
+      if (!(await list.isExisting())) await $("#redis-connections").click();
+      await expect(list).toBeDisplayed();
+    });
+    await list.$("[data-connection='cache']").click();
+    await expect($("#redis-connection")).toHaveValue("cache");
+    await browser.keys([MOD, "s"]);
+    await expect($("#request-editor")).toHaveAttribute("data-dirty", "false");
+    const saved = readFileSync(join(WORKSPACE, COLLECTION, "Missing Profile.request.yaml"), "utf8");
+    expect(saved).toContain("connection: cache");
+  });
+
+  it("givenARedisConnection_whenTested_thenThePaneSaysWhatAnswered", async () => {
+    await openConnection("sessions");
+    await expect($("#connection-kind")).toHaveText(expect.stringContaining("Redis"));
+    await expect($("#connection-database")).toHaveValue("0");
+    await expect($("#connection-tls")).toHaveText(expect.stringContaining("Off"));
+    await testConnection("CONNECTED");
+    await expect($("#connection-test-result")).toHaveText(expect.stringContaining("Redis 7.4.1"));
+    await expect($("#connection-test-result")).toHaveText(expect.stringMatching(/127\.0\.0\.1:\d+/));
+    await shoot("redis-connection", () => testConnection("CONNECTED"));
+  });
+
+  it("givenALoginTheServerRefuses_whenTested_thenThePaneSaysWhereThePasswordComesFrom", async () => {
+    await openConnection("guarded");
+    await testConnection("ERROR");
+    const failure = $("#connection-test-failure");
+    await expect(failure).toHaveText(expect.stringContaining("refused the login"));
+    await expect(failure).toHaveText(expect.stringContaining("WRONGPASS"));
+    await expect(failure).toHaveText(expect.stringContaining("cachePassword"));
+    await expect($("#connection-edit-variable")).toHaveText("Edit cachePassword");
+    await shoot("redis-test-fail", () => testConnection("ERROR"));
+  });
+
+  it("givenANewConnection_whenRedisIsPicked_thenItsFieldsWriteTheUrl", async () => {
+    await $("#sidebar-new-connection").click();
+    await expect($("#connection-editor")).toBeDisplayed();
+    const openTypes = async (): Promise<void> => {
+      if (!(await $("#connection-kind-list").isExisting())) await $("#connection-kind").click();
+      await expect($("#connection-kind-list")).toBeDisplayed();
+    };
+    await openTypes();
+    await shoot("new-type", openTypes);
+    await openTypes();
+    await pick("#connection-kind", "redis");
+    await expect($("#connection-kind")).toHaveText(expect.stringContaining("Redis"));
+    await expect($("#connection-url")).toHaveValue("");
+    await expect($("#connection-test")).toBeDisabled();
+    await expect($("#connection-host")).toHaveAttribute("placeholder", "localhost");
+    await shoot("new-redis");
+    await commit("#connection-host", "cache.example.test");
+    await commit("#connection-user", "app");
+    await commit("#connection-database", "3");
+    await pick("#connection-tls", "verify");
+    await commit("#connection-name", "orders");
+    await $("#connection-save").click();
+    await expect($("#connection-editor")).toHaveAttribute("data-dirty", "false");
+    const saved = readFileSync(join(WORKSPACE, ".postman", "connections.yaml"), "utf8");
+    expect(saved).toMatch(/orders:\n\s+kind: redis\n\s+url: "?rediss:\/\/app:@cache\.example\.test\/3"?/);
+    await expect($("#sidebar-connections [data-connection='orders']")).toBeDisplayed();
+  });
+
+  it("givenANewConnection_whenARedisUrlIsPasted_thenTheTypeFollowsIt", async () => {
+    await $("#sidebar-new-connection").click();
+    await expect($("#connection-editor")).toBeDisplayed();
+    await paste("#connection-url", "redis://:{{cachePassword}}@cache.example.test:6380/1");
+    await expect($("#connection-kind")).toHaveText(expect.stringContaining("Redis"));
+    await expect($("#connection-host")).toHaveValue("cache.example.test");
+    await expect($("#connection-port")).toHaveValue("6380");
+    await expect($("#connection-user")).toHaveValue("");
+    await expect($("#connection-database")).toHaveValue("1");
   });
 });
