@@ -5,6 +5,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Map, Number, Value, json};
 
+use crate::command::Command;
+
 /// The largest integer JavaScript holds exactly; one beyond it becomes text, as in a SQL cell.
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
@@ -38,6 +40,23 @@ fn counted(count: usize, noun: &str) -> String {
 }
 
 impl Reply {
+    /// The reply with the passwords of its command masked in its error texts, nested ones too.
+    pub(crate) fn without_secrets(self, command: &Command) -> Self {
+        let masked = |reply: Self| reply.without_secrets(command);
+        match self {
+            Self::Error(error) => Self::Error(command.without_secrets(&error)),
+            Self::Array(items) => Self::Array(items.into_iter().map(masked).collect()),
+            Self::Set(items) => Self::Set(items.into_iter().map(masked).collect()),
+            Self::Map(pairs) => Self::Map(
+                pairs
+                    .into_iter()
+                    .map(|(key, value)| (masked(key), masked(value)))
+                    .collect(),
+            ),
+            reply => reply,
+        }
+    }
+
     /// The reply's kind and size in a few words, such as `String, 70 bytes`.
     pub fn summary(&self) -> String {
         match self {

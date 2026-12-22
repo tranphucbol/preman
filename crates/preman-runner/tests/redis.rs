@@ -227,7 +227,7 @@ fn given_no_server_when_run_then_exit_2() -> Result<(), Failure> {
 #[test]
 fn given_a_wrong_password_when_run_then_exit_3_and_the_password_is_not_shown() -> Result<(), Failure>
 {
-    const WRONG: &str = "not-the-password";
+    const WRONG: &str = "not/the?pass#word@1";
     let shop = Shop::start(FakeRedisOptions {
         login: Some(("app".to_owned(), "secret".to_owned())),
         ..FakeRedisOptions::default()

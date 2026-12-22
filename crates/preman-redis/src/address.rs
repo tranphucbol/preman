@@ -198,6 +198,14 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// `text` with every occurrence of `secret` masked. An empty secret hides nothing.
+pub(crate) fn hide(text: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        return text.to_owned();
+    }
+    text.replace(secret, MASKED_PASSWORD)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,7 +272,7 @@ mod tests {
     #[test]
     fn given_urls_when_masked_then_only_the_password_is_hidden() {
         assert_eq!(
-            mask_password("redis://app:s3/c@r@h/1"),
+            mask_password("redis://app:s3/c?d#e@r@h/1"),
             "redis://app:•••••@h/1"
         );
         assert_eq!(mask_password("redis://:pw@h"), "redis://:•••••@h");

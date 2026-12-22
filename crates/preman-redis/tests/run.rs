@@ -396,3 +396,49 @@ fn given_an_old_server_when_probed_then_its_version_comes_from_info() {
     assert_eq!(found.tls, None);
     assert_eq!(server.received(), ["HELLO 3", "INFO server"]);
 }
+
+#[test]
+fn given_a_server_that_repeats_a_password_when_it_refuses_then_no_answer_holds_it() {
+    const RULE: &str = "ACL SETUSER app >hunter2";
+    let (_server, url) = fake(FakeRedisOptions {
+        canned: vec![(
+            RULE.into(),
+            b"-ERR Error in ACL SETUSER modifier '>hunter2': Syntax error\r\n".to_vec(),
+        )],
+        ..FakeRedisOptions::default()
+    });
+    let result = send(&url, RULE, WRITES).unwrap();
+    assert_eq!(
+        result.failure().unwrap().message,
+        "ERR Error in ACL SETUSER modifier '•••••': Syntax error"
+    );
+    assert!(!result.body().to_string().contains("hunter2"));
+    assert!(!result.value().to_string().contains("hunter2"));
+}
+
+#[test]
+fn given_a_server_that_repeats_the_login_when_it_refuses_then_the_error_masks_it() {
+    let hello = "HELLO 3 AUTH app hunter2".to_owned();
+    let echo = |code: &str| format!("-{code} refused `AUTH`, `app`, `hunter2`\r\n").into_bytes();
+    for canned in [
+        vec![(hello.clone(), echo("WRONGPASS"))],
+        vec![(hello.clone(), echo("LOADING"))],
+        vec![
+            (hello.clone(), echo("ERR")),
+            ("AUTH app hunter2".to_owned(), echo("WRONGPASS")),
+        ],
+    ] {
+        let (server, _) = fake(FakeRedisOptions {
+            canned,
+            ..FakeRedisOptions::default()
+        });
+        let url = format!("redis://app:hunter2@{}", server.address());
+        let error = send(&url, "PING", Settings::default()).unwrap_err();
+        assert_eq!(error.exit_code, Exit::Business);
+        let shown = format!("{error:?}");
+        assert!(
+            shown.contains("•••••") && !shown.contains("hunter2"),
+            "{shown}"
+        );
+    }
+}

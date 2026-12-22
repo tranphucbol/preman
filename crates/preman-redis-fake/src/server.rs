@@ -240,7 +240,23 @@ fn joined(command: &[Bytes]) -> String {
         .join(" ")
 }
 
+/// The reply the options hold for this command.
+fn canned(state: &State, command: &[Bytes]) -> Option<Out> {
+    let line = joined(command);
+    let (_, raw) = state
+        .options
+        .canned
+        .iter()
+        .find(|(text, _)| *text == line)?;
+    Some(Out::Raw(raw.clone()))
+}
+
 fn answer(state: &mut State, session: &mut Session, name: &str, command: Vec<Bytes>) -> Out {
+    if matches!(name, "HELLO" | "AUTH")
+        && let Some(reply) = canned(state, &command)
+    {
+        return reply;
+    }
     let arguments = &command[1..];
     match name {
         // Looked up before the login is asked for, as Redis does.
@@ -352,9 +368,8 @@ fn number(word: &[u8]) -> Option<i64> {
 }
 
 fn execute(state: &mut State, name: &str, command: &[Bytes]) -> Out {
-    let line = joined(command);
-    if let Some((_, raw)) = state.options.canned.iter().find(|(text, _)| *text == line) {
-        return Out::Raw(raw.clone());
+    if let Some(reply) = canned(state, command) {
+        return reply;
     }
     let keys = &mut state.keys;
     match (name, &command[1..]) {

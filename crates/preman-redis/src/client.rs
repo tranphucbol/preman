@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-use crate::address::Address;
+use crate::address::{Address, hide};
 use crate::probe::Tls;
 use crate::reply::Reply;
 use crate::resp::{Decoded, Decoder, encode};
@@ -110,12 +110,14 @@ impl Connection {
             }
             Err(error) => error,
         };
+        // Some servers repeat the words of a command they refuse, the password among them.
+        let shown = |error: &str| hide(error, address.password.as_deref().unwrap_or_default());
         let code = code_of(&error);
         if LOGIN_CODES.contains(&code) {
-            return Err(refused(address, &error));
+            return Err(refused(address, &shown(&error)));
         }
         if !NO_HELLO.contains(&code) {
-            return Err(rejected(&error, Vec::new()));
+            return Err(rejected(&shown(&error), Vec::new()));
         }
         let Some(password) = &address.password else {
             return Ok(());
@@ -126,7 +128,7 @@ impl Connection {
         };
         match self.handshake(address, &auth).await? {
             Ok(_) => Ok(()),
-            Err(error) => Err(refused(address, &error)),
+            Err(error) => Err(refused(address, &shown(&error))),
         }
     }
 

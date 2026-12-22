@@ -163,7 +163,7 @@ pub async fn run(request: &Request, mut cancel: Cancel<'_>) -> Result<RedisResul
         server: connection.server,
         protocol: connection.protocol,
         command: shown,
-        reply: answer.reply,
+        reply: answer.reply.without_secrets(command),
         truncated: answer.truncated,
         duration_ms: elapsed_ms(started),
     })

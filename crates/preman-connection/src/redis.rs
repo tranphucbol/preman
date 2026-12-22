@@ -141,6 +141,10 @@ mod tests {
     fn given_redis_urls_when_masked_then_only_a_written_password_is_hidden() {
         for (url, shown) in [
             ("redis://app:s3/c@r@h:6380/1", "redis://app:•••••@h:6380/1"),
+            (
+                "rediss://app:s3?c#r@h:6380/1",
+                "rediss://app:•••••@h:6380/1",
+            ),
             ("rediss://:pw@h", "rediss://:•••••@h"),
             ("redis://pw@h", "redis://•••••@h"),
             ("redis://app:{{pw}}@h", "redis://app:{{pw}}@h"),
@@ -157,6 +161,7 @@ mod tests {
     fn given_redis_urls_when_placed_then_the_login_never_shows() {
         for (url, place, host) in [
             ("redis://app:s3/c@r@h:6380/1", Some("h:6380"), Some("h")),
+            ("redis://app:s3?c#r@h:6380/1", Some("h:6380"), Some("h")),
             ("redis://h", Some("h"), Some("h")),
             ("redis://[::1]:7000/1", Some("[::1]:7000"), Some("[::1]")),
             ("redis://[::1]", Some("[::1]"), Some("[::1]")),

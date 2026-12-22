@@ -89,8 +89,8 @@ mod tests {
         );
         assert_eq!(read(""), fields(["", "", "", "", ""]));
         assert_eq!(
-            read("redis://app:s3/c@r@h:1/2"),
-            fields(["h", "1", "app", "s3/c@r", "2"])
+            read("redis://app:s3/c?d#e@r@h:1/2"),
+            fields(["h", "1", "app", "s3/c?d#e@r", "2"])
         );
         assert_eq!(
             read("redis://pw@h"),
@@ -126,13 +126,13 @@ mod tests {
 
     #[test]
     fn given_a_written_password_when_the_url_is_shown_and_committed_then_it_is_hidden_and_kept() {
-        let written = "redis://app:s3/cret@h:6379/1";
+        let written = "redis://app:s3/c?r#et@h:6379/1";
         let shown = shown_url(written);
         assert_eq!(shown, "redis://app:•••••@h:6379/1");
         assert_eq!(typed_url(&shown, written), written);
         assert_eq!(
             typed_url(&shown.replace("h:", "h2:"), written),
-            "redis://app:s3/cret@h2:6379/1"
+            "redis://app:s3/c?r#et@h2:6379/1"
         );
     }
 }

@@ -8,7 +8,7 @@ use std::fmt;
 use preman_errors::PremanError;
 use preman_vars::interpolate::next_token;
 
-use crate::address::MASKED_PASSWORD;
+use crate::address::{MASKED_PASSWORD, hide};
 
 const COMMENT: char = '#';
 /// How much of an argument [`Command::shown`] prints: a stored document would bury the command.
@@ -22,6 +22,10 @@ const SECRET_PARAMETERS: [&str; 5] = [
     "tls-key-file-pass",
     "tls-client-key-file-pass",
 ];
+/// The same for `SENTINEL SET` and `SENTINEL CONFIG SET`.
+const SENTINEL_SECRET_PARAMETERS: [&str; 2] = ["auth-pass", "sentinel-pass"];
+/// The first characters of the `ACL SETUSER` rules that hold a password or its hash.
+const SECRET_RULES: &[u8] = b"><#!";
 
 /// Why a text is not one command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +186,24 @@ impl Command {
             .join(" ")
     }
 
+    /// A server's words without the command's passwords, which an error can repeat: `ACL SETUSER`
+    /// quotes the rule it refuses.
+    pub(crate) fn without_secrets(&self, text: &str) -> String {
+        self.secret_arguments()
+            .into_iter()
+            .filter_map(|index| self.arguments.get(index))
+            .fold(text.to_owned(), |text, argument| {
+                let secret = String::from_utf8_lossy(argument);
+                let text = hide(&text, &secret);
+                match secret.strip_prefix(|first: char| {
+                    u8::try_from(first).is_ok_and(|first| SECRET_RULES.contains(&first))
+                }) {
+                    Some(bare) => hide(&text, bare),
+                    None => text,
+                }
+            })
+    }
+
     fn secret_arguments(&self) -> Vec<usize> {
         let count = self.arguments.len();
         let after = |word: &str, offset: usize| {
@@ -190,24 +212,29 @@ impl Command {
                 .map(|index| index + offset)
                 .collect::<Vec<_>>()
         };
+        let values_of = |first: usize, names: &[&str]| {
+            (first..count)
+                .step_by(2)
+                .filter(|index| names.contains(&self.word(*index).to_ascii_lowercase().as_str()))
+                .map(|index| index + 1)
+                .collect::<Vec<_>>()
+        };
         match (self.word(0).as_str(), self.word(1).as_str()) {
-            // The last argument: `AUTH password` and `AUTH user password`.
-            ("AUTH", _) => vec![count.saturating_sub(1).max(1)],
+            // `AUTH password` and `AUTH user password`; a password with a space left unquoted
+            // makes more words, all of them part of it.
+            ("AUTH", _) if count > 2 => (2..count).collect(),
+            ("AUTH", _) => vec![1],
             ("HELLO", _) => after("AUTH", 2),
             ("MIGRATE", _) => [after("AUTH", 1), after("AUTH2", 2)].concat(),
-            ("CONFIG", "SET") => (2..count)
-                .step_by(2)
-                .filter(|index| {
-                    SECRET_PARAMETERS.contains(&self.word(*index).to_ascii_lowercase().as_str())
-                })
-                .map(|index| index + 1)
-                .collect(),
+            ("CONFIG", "SET") => values_of(2, &SECRET_PARAMETERS),
+            // After the name of the watched server, and after `CONFIG SET`.
+            ("SENTINEL", "SET" | "CONFIG") => values_of(3, &SENTINEL_SECRET_PARAMETERS),
             // `>password`, `<password`, `#hash` and `!hash` rules.
             ("ACL", "SETUSER") => (3..count)
                 .filter(|index| {
                     self.arguments[*index]
                         .first()
-                        .is_some_and(|first| b"><#!".contains(first))
+                        .is_some_and(|first| SECRET_RULES.contains(first))
                 })
                 .collect(),
             _ => Vec::new(),
@@ -622,8 +649,27 @@ mod tests {
                 "MIGRATE h 6379 k 0 10 AUTH2 app •••••",
             ),
             (vec!["AUTH"], "AUTH"),
+            (vec!["AUTH", "app", "my", "pw"], "AUTH app ••••• •••••"),
+            (
+                vec!["SENTINEL", "SET", "main", "quorum", "2", "auth-pass", "pw"],
+                "SENTINEL SET main quorum 2 auth-pass •••••",
+            ),
+            (
+                vec!["sentinel", "config", "set", "sentinel-pass", "pw"],
+                "sentinel config set sentinel-pass •••••",
+            ),
         ] {
             assert_eq!(command(&words).shown(), shown);
         }
+    }
+
+    #[test]
+    fn given_a_servers_words_when_they_repeat_a_password_then_it_is_masked() {
+        let rule = command(&["ACL", "SETUSER", "app", ">hunter2"]);
+        assert_eq!(
+            rule.without_secrets("ERR modifier '>hunter2': hunter2 is refused"),
+            "ERR modifier '•••••': ••••• is refused"
+        );
+        assert_eq!(command(&["AUTH", ""]).without_secrets("ERR no"), "ERR no");
     }
 }
