@@ -71,7 +71,7 @@ pub fn ResultGrid(columns: Vec<GridColumn>, rows: Vec<Vec<Cell>>, ids: GridIds, 
     rsx! {
         div { class: "flex min-h-0 flex-1 flex-col overflow-x-auto",
             div { class: "flex min-h-0 flex-1 flex-col", style: "min-width: {total_ch}ch",
-                div { id: ids.columns, class: "flex h-row shrink-0 items-center border-b border-line font-mono",
+                div { id: ids.columns, class: "flex h-row shrink-0 items-center border-b border-line font-mono text-xs",
                     span { class: "shrink-0", style: "width: {INDEX_CH}ch" }
                     for (at, column) in columns.iter().enumerate() {
                         span {
