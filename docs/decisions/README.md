@@ -822,4 +822,9 @@ flows have no draft representation, those tools refuse direct writes when the co
 switch is off; `run_flow` remains under its separate permission, and deleting the flow file remains
 the user's action.
 
+137 gives the entries of `.postman/connections.yaml` a `kind`: one without it stays a database, and
+`kind: kafka` holds a cluster's brokers, login, TLS and schema registry. A `kafka-request` names it
+as `preman.connection` and takes it whole; a request with its own brokers runs as before. Every
+kind shares one model, `preman-connection`, and one set of edits.
+
 `TEMPLATE.md` is the shape of a new one.
