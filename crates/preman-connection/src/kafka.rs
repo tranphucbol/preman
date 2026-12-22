@@ -1,10 +1,11 @@
 use std::fmt;
 
 use preman_errors::PremanError;
-use preman_sql_url::{masked, token_names};
+use preman_sql_url::token_names;
 use serde::{Deserialize, Serialize};
 
 use crate::shown;
+use crate::url_login::masked;
 
 /// The SASL mechanisms preman's Kafka client speaks, as a file writes them (record 124). Here
 /// rather than in the client, which the page cannot build; a test there holds the two equal.
@@ -110,6 +111,27 @@ impl KafkaConnection {
         if let Some(registry) = &mut self.schema_registry {
             registry.url = masked(&registry.url);
         }
+    }
+
+    pub(crate) fn rows(self) -> Vec<(&'static str, String)> {
+        let tls = match (self.secure_connection, self.strict_ssl) {
+            (false, _) => "Off",
+            (true, true) => "Verify identity",
+            (true, false) => "Encrypt",
+        };
+        let mut rows = vec![
+            ("Brokers", self.brokers.join(", ")),
+            ("TLS", tls.to_owned()),
+        ];
+        if let Some(sasl) = self.sasl {
+            rows.push(("SASL", sasl.mechanism));
+            rows.push(("Username", sasl.username));
+            rows.push(("Password", sasl.password));
+        }
+        if let Some(registry) = self.schema_registry {
+            rows.push(("Schema registry", registry.url));
+        }
+        rows
     }
 
     pub(crate) fn check(&self) -> Result<(), PremanError> {

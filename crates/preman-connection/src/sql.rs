@@ -17,7 +17,7 @@ impl SqlConnection {
 impl fmt::Debug for SqlConnection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SqlConnection")
-            .field("url", &preman_sql_url::masked(&self.url))
+            .field("url", &crate::url_login::masked(&self.url))
             .finish()
     }
 }

@@ -22,9 +22,11 @@ use preman_yaml::parse::{Mode, parse as parse_yaml};
 use serde::Serialize;
 
 mod kafka_move;
+mod manage;
 mod probe;
 
 pub use kafka_move::{MovedRequest, OwnCluster, move_to_connection, own_cluster, use_connection};
+pub use manage::{ConnectionView, NameGone, add, describe, edit, remove, rename};
 pub use probe::{ConnectionTest, test};
 
 /// The layers a connection reads outside a request, lowest precedence first.

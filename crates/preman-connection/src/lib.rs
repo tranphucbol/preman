@@ -10,15 +10,17 @@
 #![forbid(unsafe_code)]
 
 mod facts;
+mod fields;
 mod kafka;
 mod sql;
 pub mod url_login;
 
 use preman_errors::PremanError;
-use preman_sql_url::{MASKED_PASSWORD, token_names};
+use preman_sql_url::{MASKED_PASSWORD, token_name, token_names};
 use serde::{Deserialize, Serialize};
 
 pub use facts::{ConnectionFacts, FactRow, RegistryFacts};
+pub use fields::{ConnectionFields, TLS_MODES};
 pub use kafka::{KafkaConnection, KafkaSasl, SASL_MECHANISMS, SchemaRegistry};
 pub use sql::SqlConnection;
 
@@ -204,11 +206,20 @@ impl ConnectionSpec {
     pub fn masked(&self) -> Self {
         let mut masked = self.clone();
         match &mut masked {
-            ConnectionSpec::Sql(sql) => sql.url = preman_sql_url::masked(&sql.url),
+            ConnectionSpec::Sql(sql) => sql.url = url_login::masked(&sql.url),
             ConnectionSpec::Kafka(kafka) => kafka.mask(),
             ConnectionSpec::Unknown { .. } => {}
         }
         masked
+    }
+
+    /// What it holds as a list shows it, a label and a value each, passwords masked.
+    pub fn rows(&self) -> Vec<(&'static str, String)> {
+        match self.masked() {
+            ConnectionSpec::Sql(sql) => vec![("URL", sql.url)],
+            ConnectionSpec::Kafka(kafka) => kafka.rows(),
+            ConnectionSpec::Unknown { .. } => Vec::new(),
+        }
     }
 
     /// Refuses what a save must not write: a mask in place of a password, and per kind what no
@@ -248,12 +259,13 @@ pub(crate) fn is_literal(password: &str) -> bool {
     !password.is_empty() && token_names(password).is_empty()
 }
 
-/// `password` as it may be shown: the mask when it is written out, else as it is.
+/// `password` as it may be shown: itself when a `{{variable}}` holds the whole of it, else the
+/// mask, so a password only partly in a variable does not show its other part.
 pub(crate) fn shown(password: &str) -> String {
-    if is_literal(password) {
-        MASKED_PASSWORD.to_owned()
-    } else {
+    if password.is_empty() || token_name(password).is_some() {
         password.to_owned()
+    } else {
+        MASKED_PASSWORD.to_owned()
     }
 }
 
