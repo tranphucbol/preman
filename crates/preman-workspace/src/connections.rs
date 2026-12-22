@@ -43,10 +43,11 @@ pub struct Connections {
 }
 
 impl Connections {
-    /// The connection called `name`, of any kind; an unknown name lists the ones there are.
+    /// The connection called `name`, of any kind, for one who manages connections; an unknown name
+    /// lists the ones there are.
     pub fn named(&self, name: &str) -> Result<&Connection, PremanError> {
         self.find(name)
-            .ok_or_else(|| self.not_found(name, None, ConnectionKind::Sql))
+            .ok_or_else(|| not_found(name).with_details([self.known(None)]))
     }
 
     /// The database a SQL request names.
@@ -70,7 +71,13 @@ impl Connections {
         typed: impl Fn(&'a ConnectionSpec) -> Option<&'a T>,
     ) -> Result<&'a T, PremanError> {
         let Some(connection) = self.find(name) else {
-            return Err(self.not_found(name, Some(kind), kind));
+            return Err(not_found(name).with_details([
+                self.known(Some(kind)),
+                format!(
+                    "add it to {DOT_POSTMAN_DIR}/{CONNECTIONS_FILE_NAME} with {}",
+                    kind.needs()
+                ),
+            ]));
         };
         typed(&connection.spec).ok_or_else(|| {
             PremanError::new(format!(
@@ -82,22 +89,7 @@ impl Connections {
         })
     }
 
-    /// `only` limits the names listed to one kind; `wanted` is what the hint says to add.
-    fn not_found(
-        &self,
-        name: &str,
-        only: Option<ConnectionKind>,
-        wanted: ConnectionKind,
-    ) -> PremanError {
-        PremanError::new(format!("no connection named \"{name}\"")).with_details([
-            self.known(only),
-            format!(
-                "add it to {DOT_POSTMAN_DIR}/{CONNECTIONS_FILE_NAME} with {}",
-                wanted.needs()
-            ),
-        ])
-    }
-
+    /// `only` limits the names listed to one kind.
     fn known(&self, only: Option<ConnectionKind>) -> String {
         let names: Vec<&str> = self
             .list
@@ -163,6 +155,10 @@ pub fn load_connections(root: &str) -> Result<Connections, PremanError> {
     }
 }
 
+fn not_found(name: &str) -> PremanError {
+    PremanError::new(format!("no connection named \"{name}\""))
+}
+
 const COPY_SUFFIX: &str = "_copy";
 const FIRST_NUMBERED_COPY: u32 = 2;
 const COPY_LIMIT: u32 = 100;
@@ -174,16 +170,16 @@ const TOKEN_BRACES: [&str; 2] = ["{{", "}}"];
 /// when `connection.name` differs. A saved connection keeps its kind: the requests that name it
 /// are of that kind. Only the values that changed are spliced, so every other byte of
 /// `.postman/connections.yaml` stays as it was (record 069).
+pub fn save_connection(
+    root: &str,
+    previous: Option<&str>,
+    connection: &Connection,
 ) -> Result<(), PremanError> {
     let _turn = writer_turn(root);
     save_in_turn(root, previous, connection)
 }
 
 fn save_in_turn(
-    root: &str,
-    previous: Option<&str>,
-    connection: &Connection,
-pub fn save_connection(
     root: &str,
     previous: Option<&str>,
     connection: &Connection,
@@ -252,11 +248,11 @@ fn appended(text: &str, name: &str, entry: Map) -> String {
     let separator = if text.ends_with('\n') { "" } else { "\n" };
     format!("{text}{separator}{block}")
 }
-    let _turn = writer_turn(root);
 
 /// Copies `name` to the first free `<name>_copy`, `<name>_copy_2`, ... at the end of the file, and
 /// returns the new name.
 pub fn duplicate_connection(root: &str, name: &str) -> Result<String, PremanError> {
+    let _turn = writer_turn(root);
     let existing = load_connections(root)?;
     let source = existing.named(name)?.clone();
     let taken = |n: &str| existing.list.iter().any(|c| c.name == n);
@@ -279,6 +275,10 @@ pub fn duplicate_connection(root: &str, name: &str) -> Result<String, PremanErro
             name: copy.clone(),
             ..source
         },
+    )?;
+    Ok(copy)
+}
+
 /// Waits until no other preman, window or CLI, is between reading and writing the connections of
 /// `root`; the turn ends when the answer is dropped, or its process dies. A disk that cannot lock
 /// gives none, and the write goes ahead as it would have without one.
@@ -309,13 +309,9 @@ fn lock_file(root: &str) -> std::io::Result<File> {
         .open(std::env::temp_dir().join(format!("preman-{name}.lock")))
 }
 
-    )?;
-    Ok(copy)
-    let _turn = writer_turn(root);
-}
-
 /// Takes `name` out of `.postman/connections.yaml`, the rest of the file as it was.
 pub fn delete_connection(root: &str, name: &str) -> Result<(), PremanError> {
+    let _turn = writer_turn(root);
     let existing = load_connections(root)?;
     existing.named(name)?;
     let file = connections_path(root);

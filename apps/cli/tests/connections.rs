@@ -308,3 +308,77 @@ fn given_a_wrong_call_when_run_then_it_says_what_was_expected() {
     let absent = ws.preman(1, &["connections", "delete", "nope"]);
     assert!(absent.contains("connections: events"), "{absent}");
 }
+
+#[test]
+fn given_an_unknown_environment_when_a_connection_would_change_then_nothing_is_written() {
+    let ws = Workspace::new();
+    add_events(&ws, "localhost:9092", PASSWORD);
+    let before = ws.file();
+    for args in [
+        &["add", "other", "--url", "sqlite:shop.db"][..],
+        &["edit", "events", "--label", "Orders"],
+        &["duplicate", "events"],
+        &["rename", "events", "other"],
+        &["delete", "events"],
+    ] {
+        let mut line = vec!["connections"];
+        line.extend(args);
+        line.extend(["-e", "nowhere"]);
+        let printed = ws.preman(1, &line);
+        assert!(
+            printed.contains("environment \"nowhere\" not found"),
+            "{printed}"
+        );
+        assert_eq!(ws.file(), before, "{args:?}");
+    }
+}
+
+#[test]
+fn given_a_name_no_connection_has_when_managed_then_the_error_lists_the_names_only() {
+    let ws = Workspace::new();
+    add_events(&ws, "localhost:9092", PASSWORD);
+    for args in [
+        &["show", "nope"][..],
+        &["test", "nope"],
+        &["edit", "nope", "--label", "x"],
+        &["rename", "nope", "other"],
+        &["duplicate", "nope"],
+        &["delete", "nope"],
+    ] {
+        let mut line = vec!["connections"];
+        line.extend(args);
+        let printed = ws.preman(1, &line);
+        assert!(
+            printed.contains("no connection named \"nope\""),
+            "{printed}"
+        );
+        assert!(printed.contains("connections: events"), "{printed}");
+        assert!(!printed.contains("add it to"), "{printed}");
+    }
+}
+
+#[test]
+fn given_several_premans_at_once_when_each_adds_then_every_connection_is_kept() {
+    const WRITERS: usize = 12;
+    let ws = Workspace::new();
+    let names: Vec<String> = (0..WRITERS).map(|n| format!("db_{n}")).collect();
+    std::thread::scope(|scope| {
+        for name in &names {
+            scope.spawn(|| {
+                ws.preman(0, &["connections", "add", name, "--url", "sqlite:shop.db"]);
+            });
+        }
+    });
+    let file = ws.file();
+    for name in &names {
+        assert!(
+            file.contains(&format!("{name}:\n")),
+            "{name} is gone:\n{file}"
+        );
+    }
+    let left: Vec<_> = std::fs::read_dir(ws.path(".postman"))
+        .expect("the directory")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert_eq!(left, ["connections.yaml"]);
+}

@@ -6,7 +6,7 @@ use preman_connection::ConnectionFields;
 use preman_errors::{Exit, PremanError};
 use preman_tls::certs::TlsCertLayer;
 use preman_workspace::discover::{Workspace, require_workspace};
-use preman_workspace::environments::list_environments;
+use preman_workspace::environments::{find_environment, list_environments};
 
 use crate::args::Parsed;
 use crate::cli::{cwd, out, tls_certs};
@@ -60,9 +60,15 @@ fn usage(line: &str) -> PremanError {
     PremanError::new(format!("usage: preman connections {line}"))
 }
 
-/// The environment `--env` names, or the only one there is.
+/// The environment `--env` names, or the only one there is. One that does not exist is refused
+/// here, before a command that writes has written anything.
 fn environment(ws: &Workspace, values: &Parsed) -> Result<Option<String>, PremanError> {
     if let Some(name) = values.string("env") {
+        if find_environment(ws, name)?.is_none() {
+            return Err(PremanError::new(format!(
+                "environment \"{name}\" not found"
+            )));
+        }
         return Ok(Some(name.to_owned()));
     }
     let mut all = list_environments(ws)?;
