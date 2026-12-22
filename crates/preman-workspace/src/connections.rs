@@ -19,7 +19,7 @@ use super::discover::{ROOT_PATH, or_empty};
 use super::path;
 use super::paths::DOT_POSTMAN_DIR;
 use super::schemas::CONNECTIONS_FILE;
-use super::splice::splice;
+use super::splice::{checked, splice, with_line_endings_of};
 use super::text::{exists, read_utf8};
 
 pub const CONNECTIONS_FILE_NAME: &str = "connections.yaml";
@@ -193,7 +193,15 @@ pub fn save_connection(
                 if taken(name) {
                     return Err(already_exists(name));
                 }
-                text = edit(&file, rename_key_in(&text, &[key(previous)], name))?;
+                let renamed = edit(&file, rename_key_in(&text, &[key(previous)], name))?;
+                let wanted = document(&file, &text)?
+                    .iter()
+                    .map(|(k, entry)| {
+                        let k = if k == previous { name } else { k.as_str() };
+                        (k.to_owned(), entry.clone())
+                    })
+                    .collect();
+                text = edit(&file, checked(&text, &renamed, &Value::Map(wanted)))?;
             }
             Some(found)
         }
@@ -211,7 +219,12 @@ pub fn save_connection(
             let before = connection_entry::written(&before.spec, before.label.as_deref());
             edit(&file, splice(&text, &[key(name)], &before, &after))?
         }
-        None => appended(&text, name, after),
+        None => {
+            let mut wanted = document(&file, &text)?;
+            wanted.insert(name, Value::Map(after.clone()));
+            let written = appended(&text, name, after);
+            edit(&file, checked(&text, &written, &Value::Map(wanted)))?
+        }
     };
     write_file_atomic(&file, &written)
 }
@@ -266,9 +279,12 @@ pub fn delete_connection(root: &str, name: &str) -> Result<(), PremanError> {
     let text = current_text(&file)?;
     let written = if existing.list.len() == 1 {
         // The splice cannot take a map's last key; the comments above the map are what is left.
-        leading_comments(&text)
+        with_line_endings_of(&text, &leading_comments(&text))
     } else {
-        edit(&file, delete_in(&text, &[key(name)]))?
+        let mut wanted = document(&file, &text)?;
+        wanted.remove(name);
+        let written = edit(&file, delete_in(&text, &[key(name)]))?;
+        edit(&file, checked(&text, &written, &Value::Map(wanted)))?
     };
     write_file_atomic(&file, &written)
 }
@@ -284,7 +300,15 @@ fn current_text(file: &str) -> Result<String, PremanError> {
     read_utf8(file).map_err(|message| PremanError::new(format!("failed to read {file}: {message}")))
 }
 
-fn edit(file: &str, result: Result<String, String>) -> Result<String, PremanError> {
+/// The entries of the file's `text`, none for an empty one.
+fn document(file: &str, text: &str) -> Result<Map, PremanError> {
+    match or_empty(edit(file, parse(text, Mode::Strict))?) {
+        Value::Map(entries) => Ok(entries),
+        _ => Ok(Map::new()),
+    }
+}
+
+fn edit<T>(file: &str, result: Result<T, String>) -> Result<T, PremanError> {
     result.map_err(|message| PremanError::new(format!("failed to edit {file}: {message}")))
 }
 

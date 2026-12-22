@@ -157,4 +157,22 @@ mod tests {
             text.replace("events", "audit")
         );
     }
+
+    #[test]
+    fn given_a_connection_name_written_as_a_block_when_changed_then_the_next_line_stays() {
+        let text = "$kind: kafka-request\nmode: consumer\npreman:\n  connection: >-\n    events\n  startPosition: run-start\norder: 2\n";
+        assert_eq!(
+            on_connection(text, "audit").unwrap(),
+            text.replace("events", "audit")
+        );
+    }
+
+    #[test]
+    fn given_a_request_in_crlf_when_put_on_a_connection_then_every_line_still_ends_so() {
+        let text = "$kind: kafka-request\r\nurl:\r\n  - localhost:9092\r\nmode: consumer\r\n";
+        assert_eq!(
+            on_connection(text, "events").unwrap(),
+            "$kind: kafka-request\r\nmode: consumer\r\npreman:\r\n  connection: events\r\n"
+        );
+    }
 }

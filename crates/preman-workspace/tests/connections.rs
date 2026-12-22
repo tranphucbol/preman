@@ -377,3 +377,122 @@ fn given_each_kind_when_its_requests_are_looked_for_then_the_request_kind_is_the
     assert_eq!(ConnectionKind::Sql.request_kind(), SQL_KIND);
     assert_eq!(ConnectionKind::Kafka.request_kind(), KAFKA_KIND);
 }
+
+const BLOCK_SCALARS: &str = "orders_db:
+  url: >-
+    mysql://app@localhost:3306/orders
+events:
+  kind: kafka
+  brokers:
+    - localhost:9092
+  sasl:
+    mechanism: plain
+    username: |-
+      app
+    password: >-
+      {{eventsPw}}
+last:
+  url: sqlite:x.db # kept
+";
+
+#[test]
+fn given_a_url_written_as_a_block_when_edited_then_the_next_connection_stays() {
+    let ws = Workspace::new(BLOCK_SCALARS);
+    let mut orders = ws.connection("orders_db");
+    orders.spec = ConnectionSpec::sql("mysql://app@localhost:3307/orders");
+    save_connection(&ws.root, Some("orders_db"), &orders).unwrap();
+    assert_eq!(ws.text(), BLOCK_SCALARS.replace("3306", "3307"));
+}
+
+#[test]
+fn given_a_login_written_as_blocks_when_edited_then_the_keys_after_it_stay() {
+    let ws = Workspace::new(BLOCK_SCALARS);
+    ws.edit_kafka("events", |kafka| {
+        let sasl = kafka.sasl.as_mut().unwrap();
+        sasl.username = "reader".into();
+        sasl.password = "{{readerPw}}".into();
+    });
+    assert_eq!(
+        ws.text(),
+        BLOCK_SCALARS
+            .replace("      app\n", "      reader\n")
+            .replace("eventsPw", "readerPw")
+    );
+}
+
+const ANCHORED: &str = "events:
+  kind: kafka
+  brokers:
+    - localhost:9092
+  sasl: &login
+    mechanism: plain
+    username: app
+    password: \"{{eventsPw}}\"
+audit:
+  kind: kafka
+  brokers:
+    - localhost:9093
+  sasl: *login
+";
+
+#[test]
+fn given_a_login_another_connection_points_at_when_removed_or_changed_then_nothing_is_written() {
+    let changes: [Change; 2] = [
+        |kafka| kafka.sasl = None,
+        |kafka| kafka.sasl.as_mut().unwrap().username = "reader".into(),
+    ];
+    for change in changes {
+        let ws = Workspace::new(ANCHORED);
+        let mut events = ws.connection("events");
+        let ConnectionSpec::Kafka(kafka) = &mut events.spec else {
+            panic!("events is not a Kafka connection");
+        };
+        change(kafka);
+        let error = save_connection(&ws.root, Some("events"), &events).unwrap_err();
+        assert!(
+            error.message.contains("nothing was written"),
+            "{}",
+            error.message
+        );
+        assert_eq!(ws.text(), ANCHORED);
+    }
+    let ws = Workspace::new(ANCHORED);
+    let error = delete_connection(&ws.root, "events").unwrap_err();
+    assert!(
+        error.message.contains("nothing was written"),
+        "{}",
+        error.message
+    );
+    assert_eq!(ws.text(), ANCHORED);
+}
+
+#[test]
+fn given_a_file_in_crlf_when_changed_in_any_way_then_every_line_still_ends_so() {
+    let ws = Workspace::new(&MIXED.replace('\n', "\r\n"));
+    let ends_in_crlf = |ws: &Workspace| {
+        let text = ws.text();
+        assert_eq!(
+            text.matches('\n').count(),
+            text.matches("\r\n").count(),
+            "{text:?}"
+        );
+    };
+    ws.edit_kafka("events", |kafka| {
+        kafka.brokers.push("localhost:9095".into());
+        kafka.sasl = None;
+    });
+    ends_in_crlf(&ws);
+    let mut added = ws.connection("events");
+    added.name = "audit".into();
+    save_connection(&ws.root, None, &added).unwrap();
+    ends_in_crlf(&ws);
+    added.name = "audits".into();
+    save_connection(&ws.root, Some("audit"), &added).unwrap();
+    ends_in_crlf(&ws);
+    duplicate_connection(&ws.root, "audits").unwrap();
+    ends_in_crlf(&ws);
+    for name in ["audits", "audits_copy", "events", "orders_db", "pigeons"] {
+        delete_connection(&ws.root, name).unwrap();
+        ends_in_crlf(&ws);
+    }
+}

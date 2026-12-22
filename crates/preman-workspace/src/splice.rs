@@ -1,10 +1,14 @@
 //! A map in a YAML file changed to another, value by value: what differs is written in its own
-//! place and quoting style and every other byte stays (record 069).
+//! place and quoting style and every other byte stays (record 069). The new text is read back
+//! before it is returned, so an edit that would change anything else is refused.
 
-use preman_yaml::edit_in::{Step, delete_in, set_in};
+use preman_yaml::edit_in::{Step, delete_in, delete_value, set_in, set_value};
 use preman_yaml::emit::{self, Ctx};
-use preman_yaml::parse::{Kind, Mode, Node, parse_document};
+use preman_yaml::parse::{Kind, Mode, Node, Style, parse, parse_document};
 use preman_yaml::{Map, Value};
+
+const LINE_FEED: &str = "\n";
+const CARRIAGE_RETURN_LINE_FEED: &str = "\r\n";
 
 /// `text` with the map at `path` changed from `before`, which it holds now, to `after`. Keys
 /// preman does not know are in both, so they stay.
@@ -16,12 +20,71 @@ pub(crate) fn splice(
 ) -> Result<String, String> {
     let mut edits = Vec::new();
     map_edits(path, before, after, &mut edits);
-    edits
-        .iter()
-        .try_fold(text.to_owned(), |text, (path, value)| match value {
-            Some(value) => set(&text, path, value),
-            None => delete(&text, path),
-        })
+    let mut wanted = parse(text, Mode::Strict)?;
+    let mut written = text.to_owned();
+    for (path, value) in &edits {
+        written = match value {
+            Some(value) => {
+                set_value(&mut wanted, path, value)?;
+                set(&written, path, value)?
+            }
+            None => {
+                delete_value(&mut wanted, path)?;
+                delete(&written, path)?
+            }
+        };
+    }
+    checked(text, &written, &wanted)
+}
+
+/// `written`, an edit of `text`, in the line endings of `text`; an error when it does not read as
+/// `wanted`, as when an anchor another entry uses was in what the edit replaced.
+pub(crate) fn checked(text: &str, written: &str, wanted: &Value) -> Result<String, String> {
+    let written = with_line_endings_of(text, written);
+    match parse(&written, Mode::Strict) {
+        Ok(read) if same(&read, wanted) => Ok(written),
+        Ok(_) => Err(
+            "the change would alter another part of the file, so nothing was written; \
+                      edit the file by hand"
+                .into(),
+        ),
+        Err(message) => Err(format!(
+            "the change would leave the file unreadable ({message}), so nothing was written; \
+             edit the file by hand"
+        )),
+    }
+}
+
+/// Equal whatever the order of the keys: an added key's place is the text's business.
+fn same(read: &Value, wanted: &Value) -> bool {
+    match (read, wanted) {
+        (Value::Map(read), Value::Map(wanted)) => {
+            read.iter().count() == wanted.iter().count()
+                && read
+                    .iter()
+                    .all(|(key, value)| wanted.get(key).is_some_and(|other| same(value, other)))
+        }
+        (Value::Seq(read), Value::Seq(wanted)) => {
+            read.len() == wanted.len()
+                && read
+                    .iter()
+                    .zip(wanted)
+                    .all(|(value, other)| same(value, other))
+        }
+        (Value::Num(read), Value::Num(wanted)) if read.is_nan() => wanted.is_nan(),
+        _ => read == wanted,
+    }
+}
+
+/// A file that ends every line in CRLF keeps doing so; one that mixes them is left as it is.
+pub(crate) fn with_line_endings_of(text: &str, written: &str) -> String {
+    let breaks = text.matches(LINE_FEED).count();
+    if breaks == 0 || text.matches(CARRIAGE_RETURN_LINE_FEED).count() != breaks {
+        return written.to_owned();
+    }
+    written
+        .replace(CARRIAGE_RETURN_LINE_FEED, LINE_FEED)
+        .replace(LINE_FEED, CARRIAGE_RETURN_LINE_FEED)
 }
 
 /// A value to write at a path, or `None` to take what is there out.
@@ -115,7 +178,14 @@ fn set(text: &str, path: &[Step], value: &Value) -> Result<String, String> {
             Value::Str(value) => emit::string(value, Some(*style), &ctx),
             other => emit::node(other, &ctx),
         };
-        return Ok(over(text, last.start, last.end, &written));
+        // A block scalar's range takes in the line break after it, which the next line needs.
+        let end = last.start + text[last.start..last.end].trim_end().len();
+        if let (true, Value::Str(value)) = (matches!(style, Style::Literal | Style::Folded), value)
+            && let Some(at) = only_line(&text[last.start..end], value)
+        {
+            return Ok(over(text, last.start + at, end, value));
+        }
+        return Ok(over(text, last.start, end, written.trim_end_matches('\n')));
     }
     if let Some(flow) = flow {
         return rewrite_flow(text, nodes[flow], &path[flow..], Some(value));
@@ -124,6 +194,15 @@ fn set(text: &str, path: &[Step], value: &Value) -> Result<String, String> {
         return Ok(added(text, last, &path[path.len() - 1], value));
     }
     set_in(text, path, value)
+}
+
+/// Where the one line of a block scalar starts, when `value` can take that line's place: the
+/// header must drop the line break after it (`>-`, `|-`), as `value` ends in none.
+fn only_line(written: &str, value: &str) -> Option<usize> {
+    let (header, line) = written.split_once('\n')?;
+    let strips = header.split('#').next()?.contains('-');
+    let fits = !value.is_empty() && value.trim() == value && !value.contains(['\n', '\r']);
+    (strips && fits && !line.contains('\n')).then(|| written.len() - line.trim_start().len())
 }
 
 fn delete(text: &str, path: &[Step]) -> Result<String, String> {
@@ -165,29 +244,9 @@ fn rewrite_flow(
     value: Option<&Value>,
 ) -> Result<String, String> {
     let mut whole = node.value.clone();
-    let (last, steps) = path.split_last().ok_or("an edit needs a path")?;
-    let mut target = &mut whole;
-    for step in steps {
-        target = match (step, target) {
-            (Step::Key(key), Value::Map(map)) => map.get_mut(key),
-            (Step::Index(i), Value::Seq(items)) => items.get_mut(*i),
-            _ => None,
-        }
-        .ok_or("an edit's path must exist")?;
-    }
-    match (last, target, value) {
-        (Step::Key(key), Value::Map(map), Some(value)) => map.insert(key.clone(), value.clone()),
-        (Step::Key(key), Value::Map(map), None) => {
-            map.remove(key);
-        }
-        (Step::Index(i), Value::Seq(items), Some(value)) if *i < items.len() => {
-            items[*i] = value.clone();
-        }
-        (Step::Index(_), Value::Seq(items), Some(value)) => items.push(value.clone()),
-        (Step::Index(i), Value::Seq(items), None) if *i < items.len() => {
-            items.remove(*i);
-        }
-        _ => return Err("an edit's path must exist".into()),
+    match value {
+        Some(value) => set_value(&mut whole, path, value)?,
+        None => delete_value(&mut whole, path)?,
     }
     let end = flow_end(text, node);
     Ok(over(text, node.start, end, &emit::flow(&whole)))
