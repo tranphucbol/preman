@@ -14,6 +14,23 @@ use preman_redis::{Access, Command, RedisResult, Request, Settings, classify, pa
 use preman_tls::certs::TlsCertOptions;
 use serde_json::{Value, json};
 
+/// Commands the server keeps for administrators that only report: preman calls them reads.
+const ADMIN_READS: [&str; 13] = [
+    "module|list",
+    "client|list",
+    "cluster|replicas",
+    "cluster|slaves",
+    "cluster|count-failure-reports",
+    "latency|doctor",
+    "latency|histogram",
+    "latency|history",
+    "latency|graph",
+    "latency|latest",
+    "acl|dryrun",
+    "slowlog|get",
+    "slowlog|len",
+];
+
 const URL: &str = "PREMAN_REDIS_URL";
 /// Flagged as writes for the `STORE` option they may take; without it preman calls them reads.
 const WRITES_WITH_STORE: [&str; 3] = ["sort", "georadius", "georadiusbymember"];
@@ -82,15 +99,15 @@ fn given_a_live_server_when_every_kind_is_read_then_it_reads_as_written() {
     assert_eq!(send(&url, CLEAN).value(), 3);
 }
 
-/// The server's own flags against preman's lists: nothing the server calls a write may be a read
-/// here, whatever version it is.
+/// The server's own flags against preman's lists: nothing the server calls a write, or keeps for
+/// administrators, may be a read here, whatever version it is.
 #[test]
 #[ignore = "needs a server: see the module"]
-fn given_a_live_server_when_its_commands_are_classified_then_no_write_is_called_a_read() {
+fn given_a_live_server_when_its_commands_are_classified_then_no_write_or_admin_command_is_called_a_read()
+ {
     let Ok(url) = std::env::var(URL) else { return };
     let result = send(&url, "COMMAND");
     let mut wrong = Vec::new();
-    let mut admin = Vec::new();
     let mut unknown = Vec::new();
     let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
     walk(&result.value(), &mut |name, flags| {
@@ -101,14 +118,15 @@ fn given_a_live_server_when_its_commands_are_classified_then_no_write_is_called_
         if access == Access::Read && writes && !WRITES_WITH_STORE.contains(&name) {
             wrong.push(name.to_owned());
         }
-        if access == Access::Read && flags.iter().any(|flag| flag == "admin") {
-            admin.push(name.to_owned());
+        let admin = flags.iter().any(|flag| flag == "admin");
+        if access == Access::Read && admin && !ADMIN_READS.contains(&name) {
+            wrong.push(name.to_owned());
         }
         if access == Access::Unknown {
             unknown.push(name.to_owned());
         }
     });
-    println!("{kinds:?}\nnot known: {unknown:?}\nadmin, called a read: {admin:?}");
+    println!("{kinds:?}\nnot known: {unknown:?}");
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 

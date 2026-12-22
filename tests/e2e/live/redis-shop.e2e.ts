@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { $, $$, browser, expect } from "@wdio/globals";
-import { REQUEST_COUNT } from "../redis.js";
+import { REFUSED_PASSWORD, REQUEST_COUNT } from "../redis.js";
 import { MOD, closeAll, closeSettings, open, pick, row, waitForTree } from "../support.js";
 
 // The Redis workspace of tests/e2e/redis.ts: one collection, a request for each kind of answer.
@@ -226,7 +226,11 @@ describe("a Redis request against a server that holds the shop's keys", () => {
   it("givenALoginTheServerRefuses_whenRun_thenThePasswordIsNotShown", async () => {
     await run("Ping Guarded");
     await failsWith("The server refused the login", "WRONGPASS");
-    expect(await $("#response-failure").getText()).not.toContain("wrong@");
+    const page = await browser.execute(() => {
+      const fields = document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
+      return [document.documentElement.outerHTML, ...Array.from(fields, (field) => field.value)].join("\n");
+    });
+    expect(page.includes(REFUSED_PASSWORD)).toBe(false);
     await shoot("redis-login");
   });
 

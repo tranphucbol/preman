@@ -37,11 +37,13 @@ down:
   kind: redis
   url: redis://127.0.0.1:1/0
 `;
+/** What the guarded connection logs in with: a value no message or page would hold by chance. */
+export const REFUSED_PASSWORD = "pw-not-shown-7341";
 // The server has no user "app", so the guarded connection's login is refused.
 const VALUES = `  - key: userId
     value: u-1042
   - key: cachePassword
-    value: wrong
+    value: ${REFUSED_PASSWORD}
 `;
 
 const REQUESTS: [name: string, connection: string, command: string][] = [

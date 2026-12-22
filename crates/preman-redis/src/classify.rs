@@ -728,4 +728,60 @@ mod tests {
             );
         }
     }
+
+    /// Runs without a server, where the live test only compares flags.
+    #[test]
+    fn given_scripts_and_server_state_commands_when_writes_are_off_then_each_is_refused() {
+        for text in [
+            "EVAL x 0",
+            "EVALSHA x 0",
+            "FCALL x 0",
+            "EVAL_RO x 0",
+            "EVALSHA_RO x 0",
+            "FCALL_RO x 0",
+            "SCRIPT LOAD x",
+            "SCRIPT FLUSH",
+            "SCRIPT KILL",
+            "FUNCTION LOAD x",
+            "FUNCTION DELETE x",
+            "FUNCTION FLUSH",
+            "FUNCTION RESTORE x",
+            "FUNCTION KILL",
+            "CONFIG GET requirepass",
+            "CONFIG SET maxmemory 1",
+            "CONFIG RESETSTAT",
+            "CONFIG REWRITE",
+            "SHUTDOWN",
+            "DEBUG SLEEP 1",
+            "SAVE",
+            "BGSAVE",
+            "BGREWRITEAOF",
+            "FAILOVER",
+            "REPLICAOF NO ONE",
+            "SLAVEOF NO ONE",
+            "ACL SETUSER app",
+            "ACL DELUSER app",
+            "ACL LOAD",
+            "ACL SAVE",
+            "ACL LOG RESET",
+            "CLIENT KILL x",
+            "CLIENT PAUSE 1",
+            "CLIENT UNPAUSE",
+            "CLIENT NO-EVICT on",
+            "SLOWLOG RESET",
+            "LATENCY RESET",
+            "MEMORY PURGE",
+            "MODULE LOAD x",
+            "MODULE UNLOAD x",
+            "CLUSTER RESET",
+            "CLUSTER FAILOVER",
+            "SWAPDB 0 1",
+            "FLUSHALL",
+            "FLUSHDB",
+        ] {
+            let command = crate::command::parse(text).unwrap().as_written();
+            assert!(permit(&command, false).is_err(), "{text}");
+            assert!(permit(&command, true).is_ok(), "{text}");
+        }
+    }
 }
