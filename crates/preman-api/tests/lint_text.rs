@@ -501,3 +501,53 @@ fn given_a_redis_connection_that_is_not_there_when_linted_then_it_is_an_error() 
         "\"cache\" is a SQL connection, not a Redis one"
     );
 }
+
+#[test]
+fn given_a_setting_that_is_no_count_when_linted_then_it_warns_for_redis_and_sql_alike() {
+    let sql = |name: &str, number: &str| {
+        format!(
+            "$kind: sql-request\nname: Orders\nconnection: shop\nquery: SELECT 1\nsettings:\n  {name}: {number}\norder: 2000\n"
+        )
+    };
+    let redis =
+        |number: &str| redis_request("GET a", &format!("settings:\n  timeoutMs: {number}\n"));
+    let connections = format!("{CACHE}shop:\n  url: sqlite://shop.db\n");
+    let rules = |request: &str| {
+        let ws = redis_beside(request, &connections);
+        rules_of(&findings_of(&ws.root, "Orders"))
+            .into_iter()
+            .map(|(rule, _)| rule.to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    for number in ["-5", "1.5", "1e30"] {
+        for request in [
+            redis(number),
+            sql("queryTimeoutMs", number),
+            sql("rowLimit", number),
+        ] {
+            assert_eq!(rules(&request), ["setting-number-invalid"], "{request}");
+        }
+    }
+    for number in ["0", "5000"] {
+        assert!(rules(&redis(number)).is_empty(), "{number}");
+        assert!(rules(&sql("queryTimeoutMs", number)).is_empty(), "{number}");
+    }
+}
+
+#[test]
+fn given_a_key_a_redis_request_does_not_have_when_linted_then_it_warns() {
+    for (extra, count) in [
+        ("url: redis://cache.test\nbody: GET a\n", 2),
+        ("settings:\n  queryTimeoutMs: 5\n", 1),
+        (
+            "description: what the queue holds\nsettings:\n  timeoutMs: 5\n",
+            0,
+        ),
+    ] {
+        let ws = redis_with(&redis_request("GET a", extra));
+        let findings = findings_of(&ws.root, "Orders");
+        let rules: Vec<&str> = rules_of(&findings).iter().map(|(rule, _)| *rule).collect();
+        assert_eq!(rules, vec!["redis-unknown-key"; count], "{extra}");
+    }
+}

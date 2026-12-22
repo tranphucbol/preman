@@ -91,6 +91,8 @@ pub mod rules {
     pub const REDIS_READ_ONLY: &str = "redis-read-only";
     pub const REDIS_STREAM_COMMAND: &str = "redis-stream-command";
     pub const REDIS_CONNECTION_UNKNOWN: &str = "redis-connection-unknown";
+    pub const REDIS_UNKNOWN_KEY: &str = "redis-unknown-key";
+    pub const SETTING_NUMBER_INVALID: &str = "setting-number-invalid";
     pub const MOCK_LEGACY: &str = "mock-legacy";
     pub const MOCK_MANIFEST: &str = "mock-manifest";
     pub const MOCK_NEEDS_NODE: &str = "mock-needs-node";
@@ -959,7 +961,7 @@ fn lint_request(entry: &RequestEntry, root: &str, specs: &DeclaredSpecs) -> Vec<
 /// A SQL request: a connection the workspace does not define, more than one statement, and a
 /// token in a select list, where it binds as a constant and never names a column (record 131).
 fn lint_sql(request: &Value, root: &str) -> Vec<LintFinding> {
-    let mut findings = Vec::new();
+    let mut findings = lint_counts(request, &SQL_COUNTS);
     let name = request
         .get(CONNECTION_FIELD)
         .and_then(Value::as_str)
@@ -1033,7 +1035,8 @@ fn lint_redis(request: &Value, root: &str) -> Vec<LintFinding> {
         .get(CONNECTION_FIELD)
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let mut findings = Vec::new();
+    let mut findings = lint_redis_keys(request);
+    findings.extend(lint_counts(request, &REDIS_COUNTS));
     // A templated name is only known once an environment resolves it, at run time.
     if !is_templated(name)
         && let Err(error) = load_connections(root).and_then(|all| all.redis(name).map(|_| ()))
@@ -1047,6 +1050,76 @@ fn lint_redis(request: &Value, root: &str) -> Vec<LintFinding> {
         ));
     }
     findings.extend(lint_redis_command(request));
+    findings
+}
+
+/// The largest whole number a YAML number holds exactly.
+const MAX_COUNT: f64 = 9_007_199_254_740_991.0;
+const SQL_COUNTS: [&str; 2] = ["queryTimeoutMs", "rowLimit"];
+const REDIS_COUNTS: [&str; 1] = ["timeoutMs"];
+const REDIS_KEYS: [&str; 9] = [
+    "$kind",
+    "id",
+    "name",
+    "description",
+    "connection",
+    "command",
+    "settings",
+    "scripts",
+    "order",
+];
+const REDIS_SETTINGS: [&str; 2] = ["timeoutMs", "mutationsEnabled"];
+
+/// Settings that count something and hold a number a run cannot count with. The run goes on
+/// without a word, so lint is the one place that tells.
+fn lint_counts(request: &Value, names: &[&str]) -> Vec<LintFinding> {
+    names
+        .iter()
+        .filter_map(|name| {
+            let value = request.get("settings")?.get(name)?;
+            let Value::Num(number) = value else {
+                return None;
+            };
+            if number.fract() == 0.0 && (0.0..=MAX_COUNT).contains(number) {
+                return None;
+            }
+            Some(finding(
+                rules::SETTING_NUMBER_INVALID,
+                LintSeverity::Warning,
+                Some(&format!("settings.{name}")),
+                format!("{} is not a whole number a run can use", shown(Some(value))),
+                "write a whole number, 0 or more".to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// Keys no Redis request has, such as `url` or `body`: the schema lets them through, and a run
+/// never reads them.
+fn lint_redis_keys(request: &Value) -> Vec<LintFinding> {
+    let unknown = |value: Option<&Value>, known: &[&str], prefix: &str| {
+        value
+            .and_then(Value::as_map)
+            .into_iter()
+            .flat_map(|map| map.iter())
+            .filter(|(key, _)| !known.contains(&key.as_str()))
+            .map(|(key, _)| {
+                finding(
+                    rules::REDIS_UNKNOWN_KEY,
+                    LintSeverity::Warning,
+                    Some(&format!("{prefix}{key}")),
+                    format!("a Redis request has no \"{prefix}{key}\", so a run ignores it"),
+                    format!("remove it, or use one of: {}", known.join(", ")),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut findings = unknown(Some(request), &REDIS_KEYS, "");
+    findings.extend(unknown(
+        request.get("settings"),
+        &REDIS_SETTINGS,
+        "settings.",
+    ));
     findings
 }
 

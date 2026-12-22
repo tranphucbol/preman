@@ -68,14 +68,18 @@ adds that Postman refuses. A `preman` that only names a connection is not warned
 For a Redis request, lint reports what the run would refuse before it connects. A command whose name
 is a `{{token}}` is left to the run:
 
-| Rule                       | Level | When                                                                                         |
-| -------------------------- | ----- | -------------------------------------------------------------------------------------------- |
-| `redis-connection-unknown` | error | `connection` names no Redis connection in `.postman/connections.yaml`                        |
-| `redis-no-command`         | error | `command` is empty, or holds only comments                                                   |
-| `redis-syntax`             | error | a quote in `command` is never closed, or text follows a closing quote without a space        |
-| `redis-multiple-commands`  | error | `command` holds a second command; one request holds one (record 138)                         |
-| `redis-read-only`          | error | the command changes data, or preman does not know it, and `settings.mutationsEnabled` is off |
-| `redis-stream-command`     | error | the command keeps the connection open, such as `SUBSCRIBE` or `MONITOR`                      |
+| Rule                       | Level | When                                                                                          |
+| -------------------------- | ----- | --------------------------------------------------------------------------------------------- |
+| `redis-connection-unknown` | error | `connection` names no Redis connection in `.postman/connections.yaml`                         |
+| `redis-no-command`         | error | `command` is empty, or holds only comments                                                    |
+| `redis-syntax`             | error | a quote in `command` is never closed, or text follows a closing quote without a space         |
+| `redis-multiple-commands`  | error | `command` holds a second command; one request holds one (record 138)                          |
+| `redis-read-only`          | error | the command changes data, or preman does not know it, and `settings.mutationsEnabled` is off  |
+| `redis-stream-command`     | error | the command keeps the connection open, such as `SUBSCRIBE` or `MONITOR`                       |
+| `redis-unknown-key`        | warn  | the file holds a key a Redis request does not have, such as `url` or `body`; a run ignores it |
+
+A SQL or Redis request whose `settings` hold a number a run cannot count with, such as `-5` or `1.5`
+for `timeoutMs`, `queryTimeoutMs` or `rowLimit`, gets the warning `setting-number-invalid`.
 
 It also parses the text preman parses before a request goes out, and the text a request's own
 scripts hold:
