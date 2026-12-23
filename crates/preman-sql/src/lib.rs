@@ -391,6 +391,18 @@ pub(crate) fn refused_comment(comment: &str) -> PremanError {
     )
 }
 
+/// A read of `length` bytes whose check does not fit in a message of `max_packet` bytes, refused
+/// before it is sent.
+pub(crate) fn refused_too_long(length: usize, max_packet: u64) -> PremanError {
+    rejected(
+        "the query is too long for the server to check, and this request is read-only",
+        vec![format!(
+            "the check takes twice the query's {length} bytes, and max_allowed_packet is {max_packet}: \
+             shorten the query or raise max_allowed_packet"
+        )],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

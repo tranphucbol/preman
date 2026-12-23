@@ -114,7 +114,8 @@ On MySQL and TiDB the server also checks that a query without `{{vars}}` is a si
 preman prepares it before it runs it. That is one more round trip, and TiDB runs a subquery that uses
 no column of the outer query during the prepare as well, so a slow one takes twice as long. When the
 server has no prepared statement left (`max_prepared_stmt_count`, error 1461), the query is refused
-with that error and not sent; it runs again once other sessions let theirs go.
+with that error and not sent; it runs again once other sessions let theirs go. The check sends the
+query at twice its length, so one longer than about half of `max_allowed_packet` is refused too.
 
 With it on, the statement runs in a transaction, and what happens next depends on who ran it:
 

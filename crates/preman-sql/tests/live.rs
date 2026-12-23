@@ -514,3 +514,98 @@ fn given_init_connect_with_another_charset_when_run_then_text_is_utf8_and_no_tab
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }
+
+/// Sets the global `max_allowed_packet`, which sessions opened later take, until it is dropped.
+struct MaxAllowedPacket<'u> {
+    url: &'u str,
+    before: String,
+}
+
+impl<'u> MaxAllowedPacket<'u> {
+    fn set(url: &'u str, bytes: usize) -> Self {
+        let before = exec(
+            url,
+            "SELECT CAST(@@global.max_allowed_packet AS CHAR)",
+            WriteMode::ReadOnly,
+        );
+        let before = before.rows[0][0].as_str().expect("a number").to_owned();
+        exec(
+            url,
+            &format!("SET GLOBAL max_allowed_packet = {bytes}"),
+            WriteMode::Commit,
+        );
+        Self { url, before }
+    }
+}
+
+impl Drop for MaxAllowedPacket<'_> {
+    fn drop(&mut self) {
+        exec(
+            self.url,
+            &format!("SET GLOBAL max_allowed_packet = {}", self.before),
+            WriteMode::Commit,
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs live servers; the url's user must be allowed to set globals"]
+fn given_a_read_too_long_to_check_when_run_then_it_is_refused_and_names_the_limit() {
+    const LIMIT: usize = 1024 * 1024;
+    let text = |length: usize| {
+        let around = "SELECT LENGTH('')".len();
+        format!("SELECT LENGTH('{}')", "x".repeat(length - around))
+    };
+    for (name, url) in mysql_family() {
+        let _limit = MaxAllowedPacket::set(&url, LIMIT);
+        let attempt = |sql: &str, vars: &[(&str, &str)], write: WriteMode| {
+            runtime().block_on(run(query(&url, sql, vars, write)))
+        };
+        let runs = |length: usize| match attempt(&text(length), &[], WriteMode::ReadOnly) {
+            Ok(_) => true,
+            Err(error) => {
+                assert_eq!(
+                    error.message,
+                    "the query is too long for the server to check, and this request is read-only",
+                    "{name}: {length} bytes: {:?}",
+                    error.details
+                );
+                assert_eq!(error.exit_code, Exit::Business, "{name}");
+                assert!(
+                    error.details[0].contains(&format!("max_allowed_packet is {LIMIT}")),
+                    "{name}: {:?}",
+                    error.details
+                );
+                false
+            }
+        };
+        // The two lengths meet at the longest query preman sends, which the server must still take.
+        let (mut fits, mut too_long) = (LIMIT * 49 / 100, LIMIT * 51 / 100);
+        assert!(runs(fits), "{name}: {fits} bytes run");
+        assert!(!runs(too_long), "{name}: {too_long} bytes are refused");
+        while too_long - fits > 1 {
+            let middle = usize::midpoint(fits, too_long);
+            if runs(middle) {
+                fits = middle;
+            } else {
+                too_long = middle;
+            }
+        }
+        eprintln!("{name}: up to {fits} of {LIMIT} bytes run");
+
+        let long = text(LIMIT * 9 / 10);
+        for (what, sql, vars, write) in [
+            ("a write", long.clone(), vec![], WriteMode::Commit),
+            (
+                "a read with a value",
+                format!("{long}, {{{{v}}}}"),
+                vec![("v", "1")],
+                WriteMode::ReadOnly,
+            ),
+        ] {
+            if let Err(error) = attempt(&sql, &vars, write) {
+                panic!("{name}: {what}: {} {:?}", error.message, error.details);
+            }
+        }
+    }
+}

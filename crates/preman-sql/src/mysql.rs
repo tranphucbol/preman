@@ -18,7 +18,7 @@ use crate::tidb::{Kill, kill_for, server_label, tidb_version};
 use crate::value::{self, Collector};
 use crate::{
     Column, Decision, Dialect, Ending, Finish, Query, SqlResult, Stop, WriteMode, ending_for,
-    refused_comment, refused_write, rejected, timed_out,
+    refused_comment, refused_too_long, refused_write, rejected, timed_out,
 };
 
 const MYSQL_SCHEME: &str = "mysql";
@@ -34,6 +34,8 @@ const KILL_TIMEOUT: Duration = Duration::from_secs(2);
 const NOT_PREPARABLE_CODE: u16 = 1295;
 /// The session variable and the prepared statement that check a read-only text.
 const CHECK_NAME: &str = "preman_check";
+/// The byte in front of a query's text that says the message is a query.
+const COMMAND_BYTES: u64 = 1;
 /// Makes a session read and print UTF-8, which is all preman sends, whatever `init_connect` or the
 /// login set. The client charset alone is not enough: rows would still come back in the results
 /// charset, and MySQL turns a character the connection charset lacks into `?`. A connection charset
@@ -141,16 +143,21 @@ pub(crate) async fn execute<F: Finish>(
         })
         .await?;
     let timeout_ms = stop.timeout_ms();
-    let (version, connection_id): (String, u64) = stop
+    let (version, connection_id, server_packet): (String, u64, u64) = stop
         .guard(async {
-            conn.query_first("SELECT VERSION(), CONNECTION_ID()")
+            conn.query_first("SELECT VERSION(), CONNECTION_ID(), @@max_allowed_packet")
                 .await
                 .map_err(|error| failure(&error, query, "", timeout_ms))
                 .map(Option::unwrap_or_default)
         })
         .await?;
+    let max_packet = opts
+        .max_allowed_packet()
+        .map_or(server_packet, |own| server_packet.min(own as u64));
     let ran = stop
-        .guard(statement(&mut conn, query, &version, timeout_ms))
+        .guard(statement(
+            &mut conn, query, &version, max_packet, timeout_ms,
+        ))
         .await;
     let mut result = match ran {
         Ok(result) => result,
@@ -275,6 +282,7 @@ async fn statement(
     conn: &mut Conn,
     query: &Query,
     version: &str,
+    max_packet: u64,
     timeout_ms: u64,
 ) -> Result<SqlResult, PremanError> {
     if query.write == WriteMode::ReadOnly {
@@ -284,13 +292,14 @@ async fn statement(
             None => {}
         }
     }
-    send(conn, query, version, timeout_ms).await
+    send(conn, query, version, max_packet, timeout_ms).await
 }
 
 async fn send(
     conn: &mut Conn,
     query: &Query,
     version: &str,
+    max_packet: u64,
     timeout_ms: u64,
 ) -> Result<SqlResult, PremanError> {
     let fail = |error: mysql_async::Error, server: &str| failure(&error, query, server, timeout_ms);
@@ -310,7 +319,12 @@ async fn send(
     }
     // Before the transaction, whose start clears the warnings the prepare may leave.
     if query.write == WriteMode::ReadOnly && query.bound.params.is_empty() {
-        holds_one_statement(conn, sql)
+        let check = prepare_only(sql);
+        // Sending a longer message would fail as if the server had gone away.
+        if check.len() as u64 + COMMAND_BYTES >= max_packet {
+            return Err(refused_too_long(sql.len(), max_packet));
+        }
+        holds_one_statement(conn, check)
             .await
             .map_err(|error| fail(error, &server))?;
     }
@@ -351,13 +365,14 @@ async fn send(
     })
 }
 
-/// Fails unless the server itself reads `sql` as one statement. mysql_async lets every text query
-/// hold several and cannot turn that off, so a second one the classification missed would run. A
-/// prepare takes one only, and the statement itself waits for its execute; TiDB does run the
-/// subqueries that name no outer column while it prepares, so those run twice. The text is sent as
-/// text all the same, for the values the two protocols print differently.
-async fn holds_one_statement(conn: &mut Conn, sql: &str) -> Result<(), mysql_async::Error> {
-    match conn.query_drop(prepare_only(sql)).await {
+/// Sends `check`, the [`prepare_only`] message of a text, and fails unless the server itself reads
+/// that text as one statement. mysql_async lets every text query hold several and cannot turn that
+/// off, so a second one the classification missed would run. A prepare takes one only, and the
+/// statement itself waits for its execute; TiDB does run the subqueries that name no outer column
+/// while it prepares, so those run twice. The text is sent as text all the same, for the values the
+/// two protocols print differently.
+async fn holds_one_statement(conn: &mut Conn, check: String) -> Result<(), mysql_async::Error> {
+    match conn.query_drop(check).await {
         Err(mysql_async::Error::Server(error)) if error.code == NOT_PREPARABLE_CODE => Ok(()),
         checked => checked,
     }
@@ -681,7 +696,7 @@ mod tests {
                 format!("DROP TABLE {TABLE}; SELECT 1"),
                 format!("BEGIN; INSERT INTO {TABLE} VALUES (1); COMMIT"),
             ] {
-                let result = send(&mut conn, &read_only(sql.clone()), &version, 0).await;
+                let result = send(&mut conn, &read_only(sql.clone()), &version, u64::MAX, 0).await;
                 let count: Option<u64> = conn
                     .query_first(format!("SELECT count(*) FROM {TABLE}"))
                     .await
@@ -748,7 +763,14 @@ mod tests {
                     conn.query_drop(format!("CREATE TABLE IF NOT EXISTS {TABLE} (id INT)"))
                         .await
                         .unwrap();
-                    let _ = send(&mut conn, &read_only(&url, sql.clone()), &version, 0).await;
+                    let _ = send(
+                        &mut conn,
+                        &read_only(&url, sql.clone()),
+                        &version,
+                        u64::MAX,
+                        0,
+                    )
+                    .await;
                     let stays: Option<String> = conn
                         .query_first(format!("SHOW TABLES LIKE '{TABLE}'"))
                         .await
