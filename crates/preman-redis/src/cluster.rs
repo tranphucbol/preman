@@ -17,8 +17,12 @@ const ASK: &str = "ASK";
 /// What a node writes for a host it was told to announce by name and has no name for.
 const UNKNOWN_HOST: &str = "?";
 const NOT_RUN: &str = "the command has not run";
-/// The advice for the error codes of a cluster that are no redirect.
-const ADVICE: [(&str, &str); 3] = [
+const UNREADABLE: &str = "the server is one node of a Redis Cluster, and it names the node that holds the key in a way preman cannot read: connect to that node";
+/// The advice for the error codes of a cluster. A redirect is only an error reply when preman
+/// cannot read it.
+const ADVICE: [(&str, &str); 5] = [
+    (MOVED, UNREADABLE),
+    (ASK, UNREADABLE),
     (
         "CROSSSLOT",
         "on a Redis Cluster every key of a command must be in one slot: give the keys the same {hash tag}, as in {user1}:name and {user1}:mail",

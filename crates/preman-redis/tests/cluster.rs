@@ -452,6 +452,23 @@ fn given_a_cluster_node_when_probed_then_only_that_node_is_asked() {
     assert_eq!(node.received(), [GREETING]);
 }
 
+#[test]
+fn given_a_redirect_that_cannot_be_read_when_answered_then_the_reply_has_advice() {
+    for code in ["MOVED", "ASK"] {
+        let node = plain_node();
+        node.reply("GET k", format!("-{code} 1 10.0.0.5:99999\r\n"));
+        let failure = send(&url(&node), "GET k", WRITES)
+            .unwrap()
+            .failure()
+            .unwrap();
+        assert_eq!(failure.message, format!("{code} 1 10.0.0.5:99999"));
+        assert!(
+            failure.details[0].contains("connect to that node"),
+            "{failure:?}"
+        );
+    }
+}
+
 /// Runs `text` against a node whose answers the test chose, and says what the user would read.
 fn told(url: &str, text: &str, tls: TlsCertOptions) -> String {
     let settings = Settings {
