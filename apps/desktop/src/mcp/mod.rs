@@ -8,6 +8,9 @@
 
 mod bridge;
 #[cfg(test)]
+mod connection_tests;
+mod connections;
+#[cfg(test)]
 mod end_to_end;
 mod flows;
 pub mod live;

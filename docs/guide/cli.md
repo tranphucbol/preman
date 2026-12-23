@@ -187,7 +187,8 @@ descriptor` when it fell back to the embedded descriptor, or `schema reflection`
   `SCRAM`, and TLS from the same certificate options. `afterProduce` scripts read the written
   records through `pm.response.json()` and `pm.response.messages`. For a producer and a consumer
   alike, connecting waits at most 10 seconds, or the request timeout when it is shorter, and a
-  refused login exits `2` at once with the broker's reason
+  refused login exits `2` at once with the broker's reason. The cluster is the request's own, or a
+  [saved connection](connections.md) it names
 - Kafka reads from a `kafka-request` in consumer mode, without a consumer group and without
   committing an offset: Postman's `topics`, `startPosition` and `stopAfter`, plus preman's own
   `preman` key for a read from the start of the run, a key or value filter, a read that never

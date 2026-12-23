@@ -1,5 +1,6 @@
 //! Catalogs to show before there is an engine to build one.
 
+use crate::connection::{ConnectionSpec, KafkaConnection};
 use crate::mock::{
     AmbiguousCandidate, AnswerKind, BodyEncoding, CapturedCall, CapturedHeader, CapturedResponse, MOCK_PREVIEW_BYTES,
     MockConflict, MockRoute, MockRouteExample, MockRouteTable, MockSettings, MockState, MockStatus, SavedExample,
@@ -267,8 +268,37 @@ pub fn sql_target(connection: &str) -> crate::SqlTarget {
     }
 }
 
-/// The sample's connections read in an environment, as `sql-connection-places` answers.
-pub fn sql_connection_places() -> Vec<crate::connection::ConnectionPlace> {
+const SAMPLE_CLUSTER: &str = "orders_events";
+
+fn sample_cluster() -> ConnectionSpec {
+    ConnectionSpec::Kafka(KafkaConnection::with_brokers([
+        "broker-1.events.internal:9093",
+        "broker-2.events.internal:9093",
+    ]))
+}
+
+/// What `connection-target` answers in the sample, which sets no variables.
+pub fn connection_target(connection: &str) -> crate::connection::ConnectionTarget {
+    let listed = connection_places().into_iter().find(|place| place.name == connection);
+    crate::connection::ConnectionTarget {
+        connection: listed.as_ref().map(|place| place.name.clone()),
+        label: listed.as_ref().and_then(|place| place.label.clone()),
+        spec: listed.map(|place| place.spec),
+        ..Default::default()
+    }
+}
+
+/// The cluster any sample request with its own brokers holds.
+pub fn own_cluster() -> crate::connection::OwnCluster {
+    crate::connection::OwnCluster {
+        spec: ConnectionSpec::Kafka(KafkaConnection::with_brokers(["localhost:9092"])),
+        same: None,
+        inherited: None,
+    }
+}
+
+/// The sample's connections read in an environment, as `connection-places` answers.
+pub fn connection_places() -> Vec<crate::connection::ConnectionPlace> {
     sql_connections()
         .into_iter()
         .map(|connection| crate::connection::ConnectionPlace {
@@ -276,35 +306,70 @@ pub fn sql_connection_places() -> Vec<crate::connection::ConnectionPlace> {
             database: connection.dialect,
             name: connection.name,
             label: connection.label,
-            url: connection.url,
+            spec: ConnectionSpec::sql(connection.url),
             missing: Vec::new(),
         })
+        .chain([crate::connection::ConnectionPlace {
+            name: SAMPLE_CLUSTER.to_owned(),
+            label: Some("Order events".to_owned()),
+            spec: sample_cluster(),
+            database: None,
+            place: Some("broker-1.events.internal:9093 +1".to_owned()),
+            missing: Vec::new(),
+        }])
         .collect()
 }
 
 /// One sample connection as its tab reads it; the sample keeps no password.
-pub fn sql_connection(name: &str) -> Option<crate::connection::ConnectionDetail> {
+pub fn connection(name: &str) -> Option<crate::connection::ConnectionDetail> {
+    if name == SAMPLE_CLUSTER {
+        return Some(crate::connection::ConnectionDetail {
+            name: name.to_owned(),
+            label: Some("Order events".to_owned()),
+            spec: sample_cluster(),
+            variables: Vec::new(),
+        });
+    }
     sql_connections()
         .into_iter()
         .find(|connection| connection.name == name)
         .map(|connection| crate::connection::ConnectionDetail {
             name: connection.name,
             label: connection.label,
-            url: connection
-                .url
-                .replace(crate::connection::url::MASKED_PASSWORD, "{{ordersPw}}"),
+            spec: ConnectionSpec::sql(
+                connection
+                    .url
+                    .replace(crate::connection::url::MASKED_PASSWORD, "{{ordersPw}}"),
+            ),
             variables: Vec::new(),
         })
 }
 
-/// What a test of any url finds in the sample: a server that answered.
-pub fn sql_connection_test(url: &str) -> crate::connection::ConnectionTest {
+/// What a test of any connection finds in the sample: a server that answered.
+pub fn connection_test(spec: &ConnectionSpec) -> crate::connection::ConnectionTest {
+    let mut facts = crate::connection::ConnectionFacts {
+        tls: Some("Off".to_owned()),
+        ..Default::default()
+    };
+    if let Some(cluster) = spec.as_kafka() {
+        let brokers = cluster.broker_list();
+        facts.brokers = Some(brokers.len());
+        facts.reached = brokers.into_iter().next();
+        facts.topics = Some(42);
+        facts.schema_registry = Some(crate::connection::RegistryFacts {
+            ok: true,
+            subjects: Some(18),
+            message: None,
+            detail: None,
+        });
+    } else {
+        facts.server = Some("MySQL 8.4.13".to_owned());
+        facts.reached = spec.masked().as_sql().map(|sql| sql.url.clone());
+    }
     crate::connection::ConnectionTest {
         ok: true,
         duration_ms: 38,
-        server: Some("MySQL 8.4.13".to_owned()),
-        reached: Some(crate::connection::url::masked(url)),
-        tls: Some("Off".to_owned()),
+        facts,
         message: None,
         detail: None,
         field: None,
@@ -312,22 +377,16 @@ pub fn sql_connection_test(url: &str) -> crate::connection::ConnectionTest {
     }
 }
 
-/// The sample moves no file: the url with the variable in the password's place.
-pub fn sql_moved_password(name: &str, url: &str) -> crate::connection::MovedPassword {
+/// The sample moves no file: the connection with the variable in the password's place.
+pub fn moved_password(name: &str, mut spec: ConnectionSpec) -> crate::connection::MovedPassword {
     let variable = crate::connection::url::password_variable(name);
-    let url = match crate::connection::url::parse(url) {
-        Some(mut parts) => {
-            parts.password = format!("{{{{{variable}}}}}");
-            parts.compose()
-        }
-        None => url.to_owned(),
-    };
-    crate::connection::MovedPassword { variable, url }
+    spec.set_password(&format!("{{{{{variable}}}}}"));
+    crate::connection::MovedPassword { variable, spec }
 }
 
-/// In the sample every variable of a url is set in the environment, which is personal.
-pub fn sql_connection_sources(url: &str, environment: Option<&str>) -> Vec<crate::connection::VariableSource> {
-    crate::connection::url::token_names(url)
+/// In the sample every variable of a connection is set in the environment, which is personal.
+pub fn connection_sources(spec: &ConnectionSpec, environment: Option<&str>) -> Vec<crate::connection::VariableSource> {
+    spec.token_names()
         .into_iter()
         .map(|token| crate::connection::VariableSource {
             token,

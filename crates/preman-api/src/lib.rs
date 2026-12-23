@@ -43,6 +43,7 @@ pub mod proto_health;
 pub mod protos;
 pub mod select;
 pub mod selection;
+mod shown;
 pub mod spec_check;
 pub mod specs;
 pub mod sql;

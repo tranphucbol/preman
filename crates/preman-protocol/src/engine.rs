@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::connection::{ConnectionFields, ConnectionKind, ConnectionSpec};
 use crate::flow::{FlowEnvelope, FlowRunRequest};
 use crate::mock::{
     CapturedCall, CodeMockList, CodeMockSettings, CodeMockState, ExampleSource, MockLogRecord, MockSettings, MockState,
@@ -670,60 +671,94 @@ pub enum EngineCall {
         commit: bool,
     },
     /// Every connection read in `environment`, for the sidebar and the picker: a
-    /// `Vec<ConnectionPlace>` (record 134).
-    SqlConnectionPlaces {
+    /// `Vec<ConnectionPlace>` (records 134 and 137).
+    ConnectionPlaces {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         environment: Option<String>,
     },
     /// One connection as its tab edits it: a `ConnectionDetail`.
-    SqlConnectionRead {
+    ConnectionRead {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         environment: Option<String>,
     },
     /// Creates the connection, or writes it over `previous`, renaming it when the names differ.
     /// Only the edited values change in the file (record 069).
-    SqlConnectionSave {
+    ConnectionSave {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         previous: Option<String>,
         name: String,
-        url: String,
+        spec: ConnectionSpec,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
     },
+    /// Changes the fields given and the label, an empty one dropping it; the rest stays as the file
+    /// holds it at the time of the write, so two edits at once both last.
+    ConnectionEdit {
+        name: String,
+        fields: ConnectionFields,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+    /// Gives the connection another name and changes nothing else: its `ConnectionDetail`.
+    ConnectionRename {
+        name: String,
+        renamed: String,
+    },
     /// A copy of the connection under a free name, which is the answer.
-    SqlConnectionDuplicate {
+    ConnectionDuplicate {
         name: String,
     },
-    SqlConnectionDelete {
+    ConnectionDelete {
         name: String,
     },
-    /// Connects once to `url` read in `environment`, reads the version and closes: a
+    /// Connects once to `spec` read in `environment`, reads the version and closes: a
     /// `ConnectionTest`.
-    SqlConnectionTest {
-        url: String,
+    ConnectionTest {
+        spec: ConnectionSpec,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         environment: Option<String>,
     },
-    /// The SQL requests that reach the connection in `environment`: a `Vec<ConnectionUse>`.
-    SqlConnectionUsedBy {
+    /// The requests that reach the connection in `environment`: a `Vec<ConnectionUse>`.
+    ConnectionUsedBy {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         environment: Option<String>,
     },
-    /// Moves the literal password of `url`, the url the tab of `name` holds, into the personal
-    /// `environment`: a [`crate::connection::MovedPassword`], whose url the tab writes back.
-    SqlConnectionMovePassword {
+    /// Moves the literal password of `spec`, what the tab of `name` holds, into the personal
+    /// `environment`: a [`crate::connection::MovedPassword`], whose `spec` the tab writes back.
+    ConnectionMovePassword {
         name: String,
-        url: String,
+        spec: ConnectionSpec,
         environment: String,
     },
-    /// Where each `{{variable}}` of `url` takes its value in `environment`: a
+    /// Where each `{{variable}}` of `spec` takes its value in `environment`: a
     /// `Vec<`[`crate::connection::VariableSource`]`>`.
-    SqlConnectionSources {
-        url: String,
+    ConnectionSources {
+        spec: ConnectionSpec,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         environment: Option<String>,
+    },
+    /// Which connection of `kind` the request at `at`, naming `connection`, reaches in
+    /// `environment`: a [`crate::connection::ConnectionTarget`].
+    ConnectionTarget {
+        connection_kind: ConnectionKind,
+        connection: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        environment: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
+    },
+    /// The brokers, login, TLS and registry the Kafka request at `request` holds itself: a
+    /// [`crate::connection::OwnCluster`].
+    KafkaOwnCluster {
+        request: String,
+    },
+    /// Moves them into the connection `name`, or onto the saved one that already holds them, and
+    /// points the request at it: a [`crate::connection::MovedRequest`].
+    KafkaMove {
+        request: String,
+        name: String,
     },
     /// Every node kind preman runs, as the palette and the inspector draw them: a
     /// `Vec<KindDescriptor>`.

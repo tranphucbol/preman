@@ -1,11 +1,12 @@
 //! A Confluent-compatible schema registry, read only: the schema a subject's latest version or an
-//! id names. preman never registers a schema (record 124).
+//! id names, and how many subjects there are. preman never registers a schema (record 124).
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use preman_errors::{Exit, PremanError};
 use preman_http::headers::KeyValue;
 use preman_http::invoke::{HttpInvokeOptions, invoke_http};
+use preman_sql_url::masked;
 use preman_tls::certs::TlsCertOptions;
 use serde_json::Value;
 use url::Url;
@@ -64,6 +65,21 @@ impl Registry<'_> {
         })
     }
 
+    /// How many subjects the registry lists to this login.
+    pub async fn subjects(&self) -> Result<usize, PremanError> {
+        let endpoint = self.endpoint(&[SUBJECTS])?;
+        let body = self.get_as(endpoint, &self.shown()?).await?;
+        body.as_array().map(Vec::len).ok_or_else(|| {
+            PremanError::new("the schema registry's answer is not a list of subjects")
+                .with_exit_code(Exit::Transport)
+        })
+    }
+
+    /// The URL without a login in it, for a message.
+    pub fn shown(&self) -> Result<String, PremanError> {
+        self.endpoint(&[]).map(|(url, _)| shown_url(url.as_str()))
+    }
+
     /// The URL to ask, without its userinfo, and the Basic login the userinfo stood for. A hosted
     /// registry is often written `https://key:secret@host`; the secret must reach the registry
     /// and never an error message, a report or history.
@@ -71,14 +87,14 @@ impl Registry<'_> {
         let mut url = Url::parse(self.url.trim()).map_err(|error| {
             PremanError::new(format!(
                 "the schema registry URL \"{}\" is not a URL: {error}",
-                past_userinfo(self.url)
+                past_userinfo(&shown_url(self.url.trim()))
             ))
         })?;
         let login = basic_login(&url);
         // Only fails for a URL that cannot have userinfo, and then it has none.
         let _ = url.set_username("");
         let _ = url.set_password(None);
-        let shown = url.to_string();
+        let shown = shown_url(url.as_str());
         url.path_segments_mut()
             .map_err(|()| {
                 PremanError::new(format!(
@@ -90,8 +106,17 @@ impl Registry<'_> {
         Ok((url, login))
     }
 
-    async fn get(&self, (url, login): (Url, Option<KeyValue>)) -> Result<Value, PremanError> {
-        let shown = url.to_string();
+    async fn get(&self, endpoint: (Url, Option<KeyValue>)) -> Result<Value, PremanError> {
+        let shown = shown_url(endpoint.0.as_str());
+        self.get_as(endpoint, &shown).await
+    }
+
+    /// `shown` is the URL an error names.
+    async fn get_as(
+        &self,
+        (url, login): (Url, Option<KeyValue>),
+        shown: &str,
+    ) -> Result<Value, PremanError> {
         let result = invoke_http(HttpInvokeOptions {
             url,
             method: GET.to_owned(),
@@ -170,6 +195,18 @@ fn percent_decode(part: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A URL as a message names it: where the registry is, without the parameters or the fragment, and
+/// without a password that stood before them.
+fn shown_url(url: &str) -> String {
+    let shown = masked(url);
+    shown
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('/')
+        .to_owned()
 }
 
 /// A URL that does not parse, shown from past its last `@`, where a secret would end.

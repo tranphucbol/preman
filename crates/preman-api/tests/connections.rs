@@ -3,6 +3,7 @@
 mod support;
 
 use preman_api::connections::{self, VariableSource};
+use preman_connection::{ConnectionFields, ConnectionSpec};
 use preman_errors::Exit;
 use preman_workspace::paths::personal_environments_dir_for;
 
@@ -13,6 +14,7 @@ fn connections_file(root: &str) -> String {
 }
 
 fn write_connections(root: &str, text: &str) {
+    std::fs::create_dir_all(format!("{root}/.postman")).expect("dir");
     std::fs::write(format!("{root}/.postman/connections.yaml"), text).expect("connections");
 }
 
@@ -47,7 +49,7 @@ fn given_a_resolving_url_when_placed_then_the_host_and_port_come_back() {
         Some("orders-qc.db.internal:3306")
     );
     assert_eq!(
-        places[5].url,
+        places[5].spec.as_sql().expect("sql").url,
         "mysql://app:•••••@orders-qc.db.internal:3306/orders?ssl-mode=VERIFY_IDENTITY"
     );
 }
@@ -61,7 +63,10 @@ fn given_a_variable_password_when_read_then_its_layer_is_named() {
     );
     personal_environment(&clone.root, "qc", "  - key: ordersPw\n    value: hunter2\n");
     let detail = connections::read(&clone.root, "orders_db", Some("qc")).expect("detail");
-    assert_eq!(detail.url, "mysql://app:{{ordersPw}}@{{host}}:3306/orders");
+    assert_eq!(
+        detail.spec,
+        ConnectionSpec::sql("mysql://app:{{ordersPw}}@{{host}}:3306/orders")
+    );
     assert_eq!(
         detail.variables,
         [
@@ -140,22 +145,24 @@ fn given_a_literal_password_when_moved_then_the_personal_environment_holds_it_an
     text.push_str(ORDERS);
     write_connections(&clone.root, &text);
     let env = personal_environment(&clone.root, "qc", "  - key: other\n    value: x\n");
-    let url = connections::read(&clone.root, "orders_db", None)
+    let spec = connections::read(&clone.root, "orders_db", None)
         .expect("read")
-        .url;
+        .spec;
     let moved =
-        connections::move_password(&clone.root, "orders_db", &url, Some("qc")).expect("moved");
+        connections::move_password(&clone.root, "orders_db", &spec, Some("qc")).expect("moved");
     assert_eq!(moved.variable, "ordersPw");
     assert_eq!(
-        moved.url,
-        "mysql://app:{{ordersPw}}@orders-qc.db.internal:3306/orders?ssl-mode=VERIFY_IDENTITY"
+        moved.spec,
+        ConnectionSpec::sql(
+            "mysql://app:{{ordersPw}}@orders-qc.db.internal:3306/orders?ssl-mode=VERIFY_IDENTITY"
+        )
     );
     assert_eq!(
         connections_file(&clone.root),
         text,
         "the tab writes the url back"
     );
-    let sources = connections::sources(&clone.root, &moved.url, Some("qc")).expect("sources");
+    let sources = connections::sources(&clone.root, &moved.spec, Some("qc")).expect("sources");
     assert_eq!(sources[0].scope, Some("environment"));
     assert!(sources[0].personal);
     let env_text = std::fs::read_to_string(env).expect("env");
@@ -172,7 +179,7 @@ fn given_a_shared_environment_when_moving_a_password_then_it_is_refused() {
     let error = connections::move_password(
         &clone.root,
         "orders_db",
-        "mysql://app:s3cr%40t@orders-qc.db.internal:3306/orders",
+        &ConnectionSpec::sql("mysql://app:s3cr%40t@orders-qc.db.internal:3306/orders"),
         Some("local"),
     )
     .expect_err("shared");
@@ -187,7 +194,13 @@ fn given_a_shared_environment_when_moving_a_password_then_it_is_refused() {
 #[test]
 fn given_a_missing_variable_when_tested_then_it_fails_before_connecting() {
     let clone = support::clone_of(FIXTURE_SQL_WS);
-    let test = connections::test(&clone.root, "{{mysqlUrl}}", Some("local")).expect("test");
+    let test = connections::test(
+        &clone.root,
+        &ConnectionSpec::sql("{{mysqlUrl}}"),
+        Some("local"),
+        None,
+    )
+    .expect("test");
     assert!(!test.ok);
     assert_eq!(
         test.message.as_deref(),
@@ -202,18 +215,29 @@ fn given_a_missing_variable_when_tested_then_it_fails_before_connecting() {
 #[test]
 fn given_the_sqlite_file_when_tested_then_the_server_answers_without_tls() {
     let clone = support::clone_of(FIXTURE_SQL_WS);
-    let test = connections::test(&clone.root, "sqlite:shop.db", None).expect("test");
+    let test = connections::test(
+        &clone.root,
+        &ConnectionSpec::sql("sqlite:shop.db"),
+        None,
+        None,
+    )
+    .expect("test");
     assert!(test.ok, "{test:?}");
-    assert!(test.server.expect("server").starts_with("SQLite 3."));
-    assert_eq!(test.tls, None);
-    assert_eq!(test.reached.as_deref(), Some("sqlite:shop.db"));
+    assert!(test.facts.server.expect("server").starts_with("SQLite 3."));
+    assert_eq!(test.facts.tls, None);
+    assert_eq!(test.facts.reached.as_deref(), Some("sqlite:shop.db"));
 }
 
 #[test]
 fn given_a_closed_port_when_tested_then_the_cause_reads_under_the_message() {
     let clone = support::clone_of(FIXTURE_SQL_WS);
-    let test =
-        connections::test(&clone.root, "mysql://root:pw@127.0.0.1:1/shop", None).expect("test");
+    let test = connections::test(
+        &clone.root,
+        &ConnectionSpec::sql("mysql://root:pw@127.0.0.1:1/shop"),
+        None,
+        None,
+    )
+    .expect("test");
     assert!(!test.ok);
     assert_eq!(
         test.message.as_deref(),
@@ -228,12 +252,13 @@ fn given_a_url_with_a_query_when_tested_then_where_it_reached_leaves_the_query_o
     let clone = support::clone_of(FIXTURE_SQL_WS);
     let test = connections::test(
         &clone.root,
-        "postgres://app:pw@127.0.0.1:1/ledger?sslmode=disable",
+        &ConnectionSpec::sql("postgres://app:pw@127.0.0.1:1/ledger?sslmode=disable"),
+        None,
         None,
     )
     .expect("test");
     assert_eq!(
-        test.reached.as_deref(),
+        test.facts.reached.as_deref(),
         Some("postgres://app:•••••@127.0.0.1:1/ledger")
     );
 }
@@ -246,7 +271,7 @@ fn given_a_new_connection_when_saved_then_renamed_duplicated_and_deleted_the_fil
         &clone.root,
         None,
         "orders_db",
-        "mysql://app@orders:3306/orders",
+        &ConnectionSpec::sql("mysql://app@orders:3306/orders"),
         Some(" "),
     )
     .expect("created");
@@ -258,7 +283,7 @@ fn given_a_new_connection_when_saved_then_renamed_duplicated_and_deleted_the_fil
         &clone.root,
         Some("orders_db"),
         "orders",
-        "mysql://app@orders:3306/orders",
+        &ConnectionSpec::sql("mysql://app@orders:3306/orders"),
         None,
     )
     .expect("renamed");
@@ -269,4 +294,133 @@ fn given_a_new_connection_when_saved_then_renamed_duplicated_and_deleted_the_fil
     connections::delete(&clone.root, "orders").expect("deleted");
     connections::delete(&clone.root, "orders_copy").expect("deleted");
     assert_eq!(connections_file(&clone.root), before);
+}
+
+const FIXTURE_KAFKA_WS: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/kafka-ws");
+const EVENTS: &str = r#"events:
+  kind: kafka
+  brokers:
+    - broker-1.test:9093
+    - "{{moreBrokers}}"
+  secureConnection: true
+  sasl:
+    mechanism: scram-sha-512
+    username: app
+    password: s3cr@t
+  schemaRegistry:
+    url: https://reader:r3g@registry.test
+"#;
+
+#[test]
+fn given_a_kafka_connection_when_placed_then_its_first_broker_and_the_count_of_the_rest_show() {
+    let clone = support::clone_of(FIXTURE_SQL_WS);
+    let before = connections_file(&clone.root);
+    write_connections(&clone.root, &format!("{before}{EVENTS}"));
+    let unset = connections::places(&clone.root, Some("local")).expect("places");
+    let events = unset.last().expect("events");
+    assert_eq!(events.missing, ["moreBrokers"]);
+    assert_eq!(events.place, None);
+    let shown = events.spec.as_kafka().expect("kafka");
+    assert_eq!(shown.sasl.as_ref().expect("sasl").password, "•••••");
+    assert_eq!(
+        shown.schema_registry.as_ref().expect("registry").url,
+        "https://reader:•••••@registry.test"
+    );
+    personal_environment(
+        &clone.root,
+        "qc",
+        "  - key: moreBrokers\n    value: \"b2.test:9093,b3.test:9093\"\n",
+    );
+    let places = connections::places(&clone.root, Some("qc")).expect("places");
+    let events = places.last().expect("events");
+    assert_eq!(events.place.as_deref(), Some("broker-1.test:9093 +2"));
+    assert_eq!(events.database, None);
+}
+
+#[test]
+fn given_kafka_requests_when_used_by_then_the_name_under_the_preman_key_counts() {
+    let clone = support::clone_of(FIXTURE_KAFKA_WS);
+    write_connections(&clone.root, EVENTS);
+    let folder = support::collection_path(&clone.root, &["shop"]);
+    for (file, named) in [
+        ("By Name", "events"),
+        ("By Variable", "\"{{cluster}}\""),
+        ("Elsewhere", "other"),
+    ] {
+        std::fs::write(
+            format!("{folder}/{file}.request.yaml"),
+            format!(
+                "$kind: kafka-request\nname: {file}\nmode: consumer\npreman:\n  connection: {named}\n"
+            ),
+        )
+        .expect("request");
+    }
+    personal_environment(&clone.root, "qc", "  - key: cluster\n    value: events\n");
+    let mut uses: Vec<(String, Option<String>)> =
+        connections::used_by(&clone.root, "events", Some("qc"))
+            .expect("uses")
+            .into_iter()
+            .map(|used| (used.name, used.through))
+            .collect();
+    uses.sort();
+    assert_eq!(
+        uses,
+        [
+            ("By Name".to_owned(), None),
+            ("By Variable".to_owned(), Some("cluster".to_owned())),
+        ]
+    );
+}
+
+#[test]
+fn given_a_kafka_password_when_moved_then_its_variable_holds_it_as_written() {
+    let clone = support::clone_of(FIXTURE_KAFKA_WS);
+    write_connections(&clone.root, EVENTS);
+    let env = personal_environment(&clone.root, "qc", "  - key: other\n    value: x\n");
+    let spec = connections::read(&clone.root, "events", None)
+        .expect("read")
+        .spec;
+    let moved =
+        connections::move_password(&clone.root, "events", &spec, Some("qc")).expect("moved");
+    assert_eq!(moved.variable, "eventsPw");
+    connections::save(&clone.root, Some("events"), "events", &moved.spec, None).expect("saved");
+    assert_eq!(
+        connections_file(&clone.root),
+        EVENTS.replace("s3cr@t", "\"{{eventsPw}}\"")
+    );
+    let env_text = std::fs::read_to_string(env).expect("env");
+    assert!(env_text.contains("value: s3cr@t"), "{env_text}");
+    let error = connections::move_password(&clone.root, "events", &moved.spec, Some("qc"))
+        .expect_err("already a variable");
+    assert_eq!(error.message, "\"events\" has no password written out");
+}
+
+#[test]
+fn given_edits_of_different_fields_at_once_when_written_then_every_one_lasts() {
+    const ROUNDS: usize = 30;
+    let clone = support::clone_of(FIXTURE_SQL_WS);
+    let root = clone.root.as_str();
+    let fields = |url: Option<String>| ConnectionFields {
+        url,
+        ..ConnectionFields::default()
+    };
+    connections::add(root, "busy", &fields(Some("sqlite:0.db".into())), None).expect("added");
+    for round in 1..=ROUNDS {
+        let (url, label) = (format!("sqlite:{round}.db"), format!("label {round}"));
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                connections::edit(root, "busy", &fields(Some(url.clone())), None).expect("the url");
+            });
+            scope.spawn(|| {
+                start.wait();
+                connections::edit(root, "busy", &fields(None), Some(&label)).expect("the label");
+            });
+        });
+        let saved = connections::read(root, "busy", None).expect("the connection");
+        assert_eq!(saved.spec, ConnectionSpec::sql(url), "round {round}");
+        assert_eq!(saved.label, Some(label), "round {round}");
+    }
 }

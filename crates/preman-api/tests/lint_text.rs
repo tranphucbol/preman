@@ -316,6 +316,54 @@ fn given_a_consumer_that_never_stops_within_a_time_when_linted_then_only_the_pre
     );
 }
 
+const ON_A_CONNECTION: &str =
+    "$kind: kafka-request\nname: On Connection\nmode: consumer\ntopics:\n  - name: orders\n";
+const EVENTS_CONNECTION: &str = "orders_events:\n  kind: kafka\n  brokers:\n    - localhost:9092\n";
+
+fn on_a_connection(rest: &str) -> Vec<LintFinding> {
+    let ws = http_with("On Connection", &format!("{ON_A_CONNECTION}{rest}"));
+    std::fs::create_dir_all(format!("{}/.postman", ws.root)).unwrap();
+    std::fs::write(
+        format!("{}/.postman/connections.yaml", ws.root),
+        EVENTS_CONNECTION,
+    )
+    .unwrap();
+    findings_of(&ws.root, "On Connection")
+}
+
+#[test]
+fn given_a_consumer_on_a_connection_when_linted_then_neither_its_key_nor_the_folders_auth_counts() {
+    let findings = on_a_connection("preman:\n  connection: orders_events\n");
+
+    assert_eq!(rules_of(&findings), []);
+}
+
+#[test]
+fn given_a_connection_the_workspace_has_not_when_linted_then_it_is_an_error_with_the_candidates() {
+    let findings = on_a_connection("preman:\n  connection: refunds\n");
+
+    assert_eq!(
+        rules_of(&findings),
+        [("kafka-connection-unknown", Some("preman.connection"))]
+    );
+    assert_eq!(findings[0].severity, LintSeverity::Error);
+    assert_eq!(findings[0].message, "no connection named \"refunds\"");
+    assert!(findings[0].remedy.contains("orders_events"));
+}
+
+#[test]
+fn given_a_connection_beside_the_requests_own_brokers_when_linted_then_the_fields_are_named() {
+    let findings = on_a_connection(
+        "url:\n  - localhost:9092\nsettings:\n  strictSSL: false\npreman:\n  connection: orders_events\n",
+    );
+
+    assert_eq!(
+        rules_of(&findings),
+        [("kafka-connection-mixed", Some("url"))]
+    );
+    assert!(findings[0].message.contains("url, settings.strictSSL"));
+}
+
 #[test]
 fn given_a_kafka_request_without_auth_under_a_bearer_collection_when_linted_then_the_inherited_auth_is_an_error()
  {

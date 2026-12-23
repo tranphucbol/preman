@@ -1,12 +1,12 @@
 //! Which server a connection url names, and the url as it may be shown.
 
 use preman_errors::PremanError;
+pub use preman_sql_url::MASKED_PASSWORD;
+use preman_sql_url::masked_login;
 
 const MYSQL_SCHEMES: [&str; 3] = ["mysql", "mariadb", "tidb"];
 const POSTGRES_SCHEMES: [&str; 2] = ["postgres", "postgresql"];
 const SQLITE_SCHEME: &str = "sqlite";
-/// What a password is replaced with wherever a url is shown or recorded (decision 15).
-pub const MASKED_PASSWORD: &str = "•••••";
 const SUPPORTED_SCHEMES: &str = "mysql://, tidb://, postgres://, sqlite:";
 
 /// The SQL a statement is written in, from the connection url's scheme.
@@ -147,24 +147,10 @@ fn scheme_of(url: &str) -> String {
         .unwrap_or_default()
 }
 
-/// `url` with the password of its user info replaced by [`MASKED_PASSWORD`]; a url without one
-/// is returned as it is.
+/// `url` as it may be shown or recorded (decision 15): no password in it, of its login or of its
+/// parameters.
 pub fn mask_password(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_owned();
-    };
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(authority_end);
-    let Some(at) = authority.rfind('@') else {
-        return url.to_owned();
-    };
-    let (user_info, host) = authority.split_at(at);
-    match user_info.split_once(':') {
-        Some((user, password)) if !password.is_empty() => {
-            format!("{scheme}://{user}:{MASKED_PASSWORD}{host}{tail}")
-        }
-        _ => url.to_owned(),
-    }
+    masked_login(url)
 }
 
 #[cfg(test)]

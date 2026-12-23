@@ -14,7 +14,7 @@ use crate::controls::{
 };
 use crate::editor::{CodeEditor, EditorEvent};
 use crate::icons::{self, ICON_SIZE, glyph};
-use crate::method::{CONSUME_LABEL, KAFKA_CLASS, PRODUCE_LABEL};
+use crate::kafka_connection::{AvroNote, ConnectionTargetFields, MoveButton, OwnBrokers};
 use crate::model::body::CodeLanguage;
 use crate::model::command::draft_of;
 use crate::model::kafka::{
@@ -22,14 +22,14 @@ use crate::model::kafka::{
     DEFAULT_MECHANISM, ENCODINGS, Encoding, FILTER_KEY, FILTER_VALUE, IDLE, MAX_DURATION, MAX_RECORDS, MECHANISM,
     MECHANISMS, MESSAGE_TYPE, NAME, PARTITION, PARTITIONS, PASSWORD, PREMAN, PROTO, Part, REGISTRY_URL, SECURE,
     START_OFFSET, START_TIMESTAMP, STARTS, STRICT_SSL, SUBJECT, StartAt, USERNAME, WRITE_ENCODINGS, edit_auth_kind,
-    edit_bar_topic, edit_brokers, edit_credential, edit_message, edit_never, edit_read_encoding, edit_registry,
-    edit_start, edit_topic, edit_topic_added, edit_topic_removed, edit_write_encoding, message_count, number_or_text,
-    offset_value, partitions_value, read_auth_kind, read_bar_topic, read_brokers, read_credential, read_flag,
-    read_message, read_never, read_read_encoding, read_start, read_topics, read_write_encoding, text_or_absent,
+    edit_bar_topic, edit_credential, edit_message, edit_never, edit_read_encoding, edit_registry, edit_start,
+    edit_topic, edit_topic_added, edit_topic_removed, edit_write_encoding, message_count, number_or_text, offset_value,
+    on_connection, partitions_value, read_auth_kind, read_bar_topic, read_credential, read_flag, read_message,
+    read_never, read_read_encoding, read_start, read_topics, read_write_encoding, text_or_absent,
 };
 use crate::model::request::{edit, is_kafka_consumer, read_text, steps};
 use crate::model::tabs::{SubTab, SubTabEntry};
-use crate::request_editor::{SAVE_LABEL, SAVED_LABEL, apply};
+use crate::request_editor::{NO_SETTINGS, SAVE_LABEL, SAVED_LABEL, apply};
 use crate::session::SessionStore;
 use crate::shell::AppearanceStore;
 use crate::workspace::WorkspaceStore;
@@ -84,7 +84,6 @@ pub const KAFKA_CONSUMER_SUB_TABS: [SubTabEntry; 5] = [
     },
 ];
 
-const BROKERS_PLACEHOLDER: &str = "{{kafkaBrokers}}";
 const TOPIC_PLACEHOLDER: &str = "orders";
 const PICK_TOPIC_LABEL: &str = "Pick a topic";
 const FILTER_TOPICS_PLACEHOLDER: &str = "Filter topics";
@@ -107,7 +106,6 @@ const BY_NUMBER: &str = "number";
 const PROTO_PLACEHOLDER: &str = "../proto/orders.proto";
 const MESSAGE_TYPE_PLACEHOLDER: &str = "shop.Order";
 const SUBJECT_PLACEHOLDER: &str = "orders-value";
-const AVRO_NOTE: &str = "Avro reads its schema from the registry set on the Settings tab.";
 const NO_TOPICS_YET: &str = "No topic yet. Name one in the bar above or add one here.";
 const ADD_TOPIC_LABEL: &str = "Add topic";
 const REMOVE_TOPIC_LABEL: &str = "Remove topic";
@@ -127,34 +125,15 @@ pub fn KafkaRequestBar(node_id: String, data: Value, dirty: bool) -> Element {
     let session = use_context::<SessionStore>();
     let consumer = is_kafka_consumer(&data);
     let running = session.runs.read().running_for(&node_id).map(|run| run.run_id.clone());
-    let brokers = read_brokers(&data);
     let topic = read_bar_topic(&data, consumer);
     let picking = use_signal(|| false);
     rsx! {
         div { class: "flex shrink-0 items-center gap-1.5 border-b border-line px-gutter py-2",
             "data-alert-anchor": "",
-            span {
-                id: "kafka-verb",
-                class: "flex h-control shrink-0 items-center px-1.5 font-mono text-xs font-medium {KAFKA_CLASS}",
-                if consumer { "{CONSUME_LABEL}" } else { "{PRODUCE_LABEL}" }
-            }
-            div { class: "w-72 shrink-0",
-                Field {
-                    id: "kafka-brokers",
-                    value: brokers,
-                    placeholder: BROKERS_PLACEHOLDER,
-                    label: "Brokers",
-                    mono: true,
-                    on_commit: {
-                        let node_id = node_id.clone();
-                        let data = data.clone();
-                        move |typed: String| {
-                            if typed != read_brokers(&data) {
-                                apply(workspace, &node_id, vec![edit_brokers(&data, &typed)]);
-                            }
-                        }
-                    },
-                }
+            if on_connection(&data) {
+                ConnectionTargetFields { node_id: node_id.clone(), data: data.clone() }
+            } else {
+                OwnBrokers { node_id: node_id.clone(), data: data.clone() }
             }
             div { class: "relative flex min-w-0 flex-1 items-center gap-1",
                 div { class: "min-w-0 flex-1",
@@ -424,7 +403,7 @@ pub fn KafkaMessagePane(node_id: String, data: Value) -> Element {
     };
     let current_value = value.clone();
     rsx! {
-        div { id: "kafka-message", class: "flex min-h-0 flex-1 flex-col",
+        div { id: "kafka-message", class: "flex min-h-0 flex-1 flex-col overflow-y-auto",
             div { class: "flex shrink-0 flex-col gap-4 border-b border-line p-gutter",
                 if count > 1 {
                     p { id: "kafka-more-messages", class: NOTE, "{count} {MORE_MESSAGES}" }
@@ -517,7 +496,7 @@ pub fn KafkaMessagePane(node_id: String, data: Value) -> Element {
                 }
                 CodecFields { node_id: node_id.clone(), data: data.clone(), part: Part::Value, encoding: value_encoding, producer: true }
             }
-            div { id: "kafka-value", class: "flex min-h-0 flex-1 flex-col",
+            div { id: "kafka-value", class: "flex min-h-24 flex-1 flex-col",
                 for language in std::iter::once(language) {
                     CodeEditor {
                         key: "{language:?}",
@@ -614,7 +593,7 @@ fn CodecFields(node_id: String, data: Value, part: Part, encoding: Encoding, pro
                         }
                     }
                 }
-                p { class: "pb-1.5 {NOTE}", "{AVRO_NOTE}" }
+                AvroNote { data }
             }
         },
         _ => rsx! {},
@@ -1001,29 +980,32 @@ pub fn KafkaSettings(node_id: String, data: Value) -> Element {
         empty if empty.is_empty() => DEFAULT_COMPRESSION.to_owned(),
         named => named,
     };
+    let own = !on_connection(&data);
     let registry = read_text(&data, REGISTRY_URL);
     let current_registry = registry.clone();
     rsx! {
         div { id: "kafka-settings", class: "flex flex-col gap-3",
-            h3 { class: HEADING, "Connection" }
-            Switch {
-                id: "kafka-secure",
-                title: "TLS",
-                checked: secure,
-                on_change: {
-                    let node_id = node_id.clone();
-                    move |checked: bool| apply(workspace, &node_id, vec![edit(steps(SECURE), Some(Value::Bool(checked)))])
-                },
-            }
-            Switch {
-                id: "kafka-strict-ssl",
-                title: "Verify the broker's certificate",
-                checked: strict,
-                disabled: !secure,
-                on_change: {
-                    let node_id = node_id.clone();
-                    move |checked: bool| apply(workspace, &node_id, vec![edit(steps(STRICT_SSL), Some(Value::Bool(checked)))])
-                },
+            if own {
+                h3 { class: HEADING, "Connection" }
+                Switch {
+                    id: "kafka-secure",
+                    title: "TLS",
+                    checked: secure,
+                    on_change: {
+                        let node_id = node_id.clone();
+                        move |checked: bool| apply(workspace, &node_id, vec![edit(steps(SECURE), Some(Value::Bool(checked)))])
+                    },
+                }
+                Switch {
+                    id: "kafka-strict-ssl",
+                    title: "Verify the broker's certificate",
+                    checked: strict,
+                    disabled: !secure,
+                    on_change: {
+                        let node_id = node_id.clone();
+                        move |checked: bool| apply(workspace, &node_id, vec![edit(steps(STRICT_SSL), Some(Value::Bool(checked)))])
+                    },
+                }
             }
             if !consumer {
                 Labelled { label: "Compression", id: "kafka-compression",
@@ -1043,21 +1025,30 @@ pub fn KafkaSettings(node_id: String, data: Value) -> Element {
                     }
                 }
             }
-            Labelled { label: "Schema registry", id: "kafka-registry",
-                div { class: WIDE,
-                    Field {
-                        id: "kafka-registry",
-                        value: registry,
-                        placeholder: REGISTRY_PLACEHOLDER,
-                        label: "Schema registry",
-                        mono: true,
-                        on_commit: move |typed: String| {
-                            if typed != current_registry {
-                                apply(workspace, &node_id, edit_registry(&typed));
-                            }
-                        },
+            if consumer && !own {
+                p { class: "text-2xs text-ink-faint", "{NO_SETTINGS}" }
+            }
+            if own {
+                Labelled { label: "Schema registry", id: "kafka-registry",
+                    div { class: WIDE,
+                        Field {
+                            id: "kafka-registry",
+                            value: registry,
+                            placeholder: REGISTRY_PLACEHOLDER,
+                            label: "Schema registry",
+                            mono: true,
+                            on_commit: {
+                                let node_id = node_id.clone();
+                                move |typed: String| {
+                                    if typed != current_registry {
+                                        apply(workspace, &node_id, edit_registry(&typed));
+                                    }
+                                }
+                            },
+                        }
                     }
                 }
+                MoveButton { node_id, data }
             }
         }
     }

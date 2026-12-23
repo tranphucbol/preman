@@ -12,8 +12,8 @@ use preman_scripts::chain::{
 use preman_scripts::live::{LiveBody, LiveRequest, Url};
 use preman_scripts::sandbox::ScriptResponse;
 use preman_sql::{
-    Cancel, DEFAULT_ROW_LIMIT, DEFAULT_TIMEOUT_MS, Dialect, Ending, Param, Query, Settings,
-    SqlResult, WriteMode, mask_password,
+    Cancel, DEFAULT_ROW_LIMIT, DEFAULT_TIMEOUT_MS, Dialect, Ending, Param, Query, ResolvedUrl,
+    Settings, SqlResult, WriteMode,
 };
 use preman_workspace::connections::load_connections;
 use preman_yaml::Value as Yaml;
@@ -117,9 +117,12 @@ pub(crate) fn run_sql_request(
     let mut warnings = chain.warnings.clone();
     let connections = load_connections(&options.workspace.root)?;
     let name = resolve(&connection_authored, store, CONNECTION_LABEL)?;
-    let connection = connections.named(&name)?;
-    let url = resolve(&connection.url, store, CONNECTION_LABEL)?;
-    let dialect = Dialect::of_url(&url)?;
+    let connection = connections.sql(&name)?;
+    let url = ResolvedUrl::read(&connection.url, |text| {
+        resolve(text, store, CONNECTION_LABEL)
+    })?;
+    let shown_url = url.shown().to_owned();
+    let dialect = Dialect::of_url(&shown_url)?;
     let bound = preman_sql::bind::bind(&query_text, dialect, &mut |token| {
         resolve(token, store, QUERY_LABEL)
     })?;
@@ -131,7 +134,6 @@ pub(crate) fn run_sql_request(
     if mutations && options.sql_writes == SqlWrites::Refuse {
         warnings.push(READ_ONLY_HERE.to_owned());
     }
-    let shown_url = mask_password(&url);
     let params: Vec<Json> = bound.params.iter().map(param_json).collect();
     let sent_sql = bound.sql.clone();
 

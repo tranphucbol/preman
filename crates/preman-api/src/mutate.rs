@@ -5,6 +5,7 @@
 use preman_errors::PremanError;
 use preman_workspace::atomic::write_file_atomic;
 use preman_workspace::environments::existing_environment_name;
+use preman_workspace::kafka_cluster;
 use preman_workspace::path;
 use preman_workspace::paths::{
     DEFINITION_FILE, ENVIRONMENT_SUFFIX, FLOW_SUFFIX, REQUEST_SUFFIX, collections_dir_for,
@@ -242,6 +243,14 @@ fn replace_flow_text(file: &str, name: &str, text: &str) -> Result<(), PremanErr
     write_file_atomic(file, text)
 }
 
+/// `preman: {connection: ""}`: a new Kafka request starts from a saved connection (record 137),
+/// and this is where its name goes.
+fn unnamed_connection() -> Value {
+    let mut preman = Map::new();
+    preman.insert(kafka_cluster::CONNECTION_FIELD, Value::Str(String::new()));
+    Value::Map(preman)
+}
+
 fn skeleton_for(kind: RequestKind, name: &str, order: f64) -> String {
     let mut map = Map::new();
     map.insert("$kind", Value::Str(kind.tag().into()));
@@ -256,7 +265,7 @@ fn skeleton_for(kind: RequestKind, name: &str, order: f64) -> String {
             map.insert("method", Value::Str(DEFAULT_HTTP_METHOD.into()));
         }
         RequestKind::KafkaProducer => {
-            map.insert("url", Value::Seq(Vec::new()));
+            map.insert(kafka_cluster::PREMAN_FIELD, unnamed_connection());
             map.insert(KAFKA_MODE_KEY, Value::Str(KAFKA_PRODUCER_MODE.into()));
             let mut message = Map::new();
             message.insert("$kind", Value::Str(KAFKA_MESSAGE_KIND.into()));
@@ -264,7 +273,7 @@ fn skeleton_for(kind: RequestKind, name: &str, order: f64) -> String {
             map.insert("messages", Value::Seq(vec![Value::Map(message)]));
         }
         RequestKind::KafkaConsumer => {
-            map.insert("url", Value::Seq(Vec::new()));
+            map.insert(kafka_cluster::PREMAN_FIELD, unnamed_connection());
             map.insert(KAFKA_MODE_KEY, Value::Str(KAFKA_CONSUMER_MODE.into()));
             map.insert("topics", Value::Seq(Vec::new()));
         }

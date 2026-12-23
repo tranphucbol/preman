@@ -256,7 +256,8 @@ fn remove_lines(text: &str, start: usize, end: usize, item: bool) -> Option<Stri
     Some(splice(text, line, to, ""))
 }
 
-fn set_value(target: &mut Value, path: &[Step], value: &Value) -> Result<(), String> {
+/// [`set_in`] on the value itself: what the edited text has to read as.
+pub fn set_value(target: &mut Value, path: &[Step], value: &Value) -> Result<(), String> {
     let Some((step, rest)) = path.split_first() else {
         *target = value.clone();
         return Ok(());
@@ -290,7 +291,8 @@ fn set_value(target: &mut Value, path: &[Step], value: &Value) -> Result<(), Str
     }
 }
 
-fn delete_value(target: &mut Value, path: &[Step]) -> Result<(), String> {
+/// [`delete_in`] on the value itself.
+pub fn delete_value(target: &mut Value, path: &[Step]) -> Result<(), String> {
     let Some((step, rest)) = path.split_first() else {
         return Ok(());
     };
@@ -393,6 +395,19 @@ mod tests {
 
     fn reads_as(text: &str) -> Value {
         parse::parse(text, Mode::Strict).unwrap_or(Value::Other(crate::Other::Date))
+    }
+
+    #[test]
+    fn given_a_block_scalar_when_replaced_then_the_next_key_stays() {
+        for style in [">-", "|-", "|", ">"] {
+            let text = format!("a:\n  url: {style}\n    one\n  next: 1\nb: 2\n");
+            let edited = set(&text, &[key("a"), key("url")], Value::Str("two".into()));
+            let read = reads_as(&edited);
+            let a = read.get("a").expect(&edited);
+            assert_eq!(a.get("url"), Some(&Value::Str("two".into())), "{edited}");
+            assert_eq!(a.get("next"), Some(&Value::Num(1.0)), "{edited}");
+            assert_eq!(read.get("b"), Some(&Value::Num(2.0)), "{edited}");
+        }
     }
 
     #[test]

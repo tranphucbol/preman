@@ -19,6 +19,9 @@ use preman_json::mask_comments;
 use preman_workspace::collections::{RequestEntry, list_requests};
 use preman_workspace::discover::require_workspace;
 use preman_workspace::files::resolve_auth;
+use preman_workspace::kafka_cluster::{
+    CONNECTION_FIELD, CONNECTION_PATH, connection_name, own_auth, own_fields,
+};
 use preman_workspace::links::{repo_root_for, shared_proto_root};
 use preman_workspace::path;
 use preman_workspace::paths::node_id_for;
@@ -73,6 +76,8 @@ pub mod rules {
     pub const KAFKA_READ_UNBOUNDED: &str = "kafka-read-unbounded";
     pub const KAFKA_READ_NO_TOPIC: &str = "kafka-read-no-topic";
     pub const KAFKA_PREMAN_FIELDS: &str = "kafka-preman-fields";
+    pub const KAFKA_CONNECTION_UNKNOWN: &str = "kafka-connection-unknown";
+    pub const KAFKA_CONNECTION_MIXED: &str = "kafka-connection-mixed";
     pub const KAFKA_HEADER_REPEATED: &str = "kafka-header-repeated";
     pub const KAFKA_TOPIC_PATTERN: &str = "kafka-topic-pattern";
     pub const SQL_CONNECTION_UNKNOWN: &str = "sql-connection-unknown";
@@ -926,7 +931,7 @@ fn lint_request(entry: &RequestEntry, root: &str, specs: &DeclaredSpecs) -> Vec<
             findings
         }
         Protocol::Kafka => {
-            let mut findings = lint_kafka(entry, request);
+            let mut findings = lint_kafka(entry, request, root);
             findings.extend(lint_scripts(request, chain::Protocol::Kafka));
             findings
         }
@@ -950,7 +955,7 @@ fn lint_sql(request: &Value, root: &str) -> Vec<LintFinding> {
     // A templated name is only known once an environment resolves it, at run time.
     let named = load_connections(root).and_then(|all| {
         (!is_templated(name))
-            .then(|| all.named(name).cloned())
+            .then(|| all.sql(name).cloned())
             .transpose()
     });
     match named {
@@ -1027,43 +1032,12 @@ fn utf16_at(text: &str, line: usize, column: usize) -> LintAt {
 }
 
 /// A Kafka request: what preman cannot run, and what Postman will refuse in it.
-fn lint_kafka(entry: &RequestEntry, request: &Value) -> Vec<LintFinding> {
-    let mut findings = Vec::new();
-    // The runner takes a folder's or the collection's block when the request has none of its
-    // own, so lint judges that block too: an HTTP collection's bearer stops a Kafka request.
-    let own_auth = request.get("auth").filter(|auth| {
-        auth.get("type")
-            .and_then(Value::as_str)
-            .is_none_or(|kind| trim(kind).to_lowercase() != INHERIT_AUTH)
-    });
-    if let Some(resolved) = resolve_auth(entry, own_auth)
-        && let Some(authored) = resolved.auth.get("type").and_then(Value::as_str)
-    {
-        let kind = trim(authored).to_lowercase();
-        if !kind.is_empty() && kind != INHERIT_AUTH && !KAFKA_AUTH_TYPES.contains(&kind.as_str()) {
-            let supported = KAFKA_AUTH_TYPES.join(", ");
-            findings.push(if resolved.origin.inherited() {
-                finding(
-                    rules::KAFKA_AUTH_UNSUPPORTED,
-                    LintSeverity::Error,
-                    None,
-                    format!(
-                        "auth type \"{authored}\", inherited from {}, is not supported for a Kafka request; it throws before it connects",
-                        resolved.origin.label
-                    ),
-                    format!("give the request its own auth, one of: {supported}"),
-                )
-            } else {
-                finding(
-                    rules::KAFKA_AUTH_UNSUPPORTED,
-                    LintSeverity::Error,
-                    Some("auth.type"),
-                    format!("auth type \"{authored}\" is not supported for a Kafka request; it throws before it connects"),
-                    format!("use one of: {supported}"),
-                )
-            });
-        }
-    }
+fn lint_kafka(entry: &RequestEntry, request: &Value, root: &str) -> Vec<LintFinding> {
+    // A connection brings its own login, so the folders' auth is not used (record 137).
+    let mut findings = match connection_name(request) {
+        Some(name) => lint_kafka_connection(name, request, root),
+        None => lint_kafka_auth(entry, request),
+    };
     if request.get("mode").and_then(Value::as_str) == Some(KAFKA_CONSUMER_MODE) {
         findings.extend(lint_kafka_consumer(request));
     }
@@ -1126,6 +1100,73 @@ fn lint_kafka(entry: &RequestEntry, request: &Value) -> Vec<LintFinding> {
     findings
 }
 
+/// A Kafka request's connection: one the workspace does not define, and fields of the request that
+/// a connection already holds. Both stop a run before it connects (record 137).
+fn lint_kafka_connection(name: &str, request: &Value, root: &str) -> Vec<LintFinding> {
+    let mut findings = Vec::new();
+    // A templated name is only known once an environment resolves it, at run time.
+    if !is_templated(name)
+        && let Err(error) = load_connections(root).and_then(|all| all.kafka(name).map(|_| ()))
+    {
+        findings.push(finding(
+            rules::KAFKA_CONNECTION_UNKNOWN,
+            LintSeverity::Error,
+            Some(CONNECTION_PATH),
+            error.message,
+            error.details.join("; "),
+        ));
+    }
+    let own = own_fields(request);
+    if let Some(first) = own.first() {
+        findings.push(finding(
+            rules::KAFKA_CONNECTION_MIXED,
+            LintSeverity::Error,
+            Some(first),
+            format!(
+                "the request names the connection \"{name}\" and also sets {}; running it fails",
+                own.join(", ")
+            ),
+            format!("remove them, or remove {CONNECTION_PATH} to use the request's own"),
+        ));
+    }
+    findings
+}
+
+/// The runner takes a folder's or the collection's block when the request has none of its own, so
+/// lint judges that block too: an HTTP collection's bearer stops a Kafka request.
+fn lint_kafka_auth(entry: &RequestEntry, request: &Value) -> Vec<LintFinding> {
+    let mut findings = Vec::new();
+    if let Some(resolved) = resolve_auth(entry, own_auth(request))
+        && let Some(authored) = resolved.auth.get("type").and_then(Value::as_str)
+    {
+        let kind = trim(authored).to_lowercase();
+        if !kind.is_empty() && kind != INHERIT_AUTH && !KAFKA_AUTH_TYPES.contains(&kind.as_str()) {
+            let supported = KAFKA_AUTH_TYPES.join(", ");
+            findings.push(if resolved.origin.inherited() {
+                finding(
+                    rules::KAFKA_AUTH_UNSUPPORTED,
+                    LintSeverity::Error,
+                    None,
+                    format!(
+                        "auth type \"{authored}\", inherited from {}, is not supported for a Kafka request; it throws before it connects",
+                        resolved.origin.label
+                    ),
+                    format!("give the request its own auth, one of: {supported}"),
+                )
+            } else {
+                finding(
+                    rules::KAFKA_AUTH_UNSUPPORTED,
+                    LintSeverity::Error,
+                    Some("auth.type"),
+                    format!("auth type \"{authored}\" is not supported for a Kafka request; it throws before it connects"),
+                    format!("use one of: {supported}"),
+                )
+            });
+        }
+    }
+    findings
+}
+
 /// A consumer: a read that never stops, a read of no topic, a topic pattern, and preman's own key.
 fn lint_kafka_consumer(request: &Value) -> Vec<LintFinding> {
     let mut findings = Vec::new();
@@ -1165,6 +1206,12 @@ fn lint_kafka_consumer(request: &Value) -> Vec<LintFinding> {
     let Some(preman) = request.get("preman") else {
         return findings;
     };
+    // The connection alone is how a request says where it runs, as a SQL request does.
+    let only_connection =
+        matches!(preman, Value::Map(keys) if keys.iter().all(|(key, _)| key == CONNECTION_FIELD));
+    if only_connection {
+        return findings;
+    }
     findings.push(finding(
         rules::KAFKA_PREMAN_FIELDS,
         LintSeverity::Warning,

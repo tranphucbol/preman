@@ -254,7 +254,7 @@ const KAFKA_TLS_FAILURE: FailureCopy = copy(
 );
 const KAFKA_UNREACHABLE: FailureCopy = copy(
     "Could not reach the broker",
-    "It is down, or the address is wrong. Check the brokers beside Send.",
+    "It is down, or the address is wrong. Check the brokers it runs on.",
 );
 const KAFKA_UNKNOWN_TOPIC: FailureCopy = copy(
     "The topic does not exist",

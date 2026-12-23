@@ -29,6 +29,7 @@ use serde_json::{Map, Value, json};
 pub use bind::{Bound, Param, TokenKind, TokenUse};
 pub use dialect::{Brand, Dialect, MASKED_PASSWORD, mask_password};
 pub use hold::{HOLD_SECONDS, finish_hold, hold_is_open};
+pub use preman_sql_url::ResolvedUrl;
 pub use probe::{CertCheck, Probe, ProbeOutcome, TlsFacts, probe};
 pub use value::MAX_RESULT_BYTES;
 
@@ -80,7 +81,7 @@ pub enum WriteMode {
 #[derive(Clone, Debug)]
 pub struct Query {
     /// The connection url with its variables resolved.
-    pub url: String,
+    pub url: ResolvedUrl,
     /// Where a relative SQLite path starts: the workspace root.
     pub base_dir: PathBuf,
     pub bound: Bound,
@@ -88,6 +89,39 @@ pub struct Query {
     pub write: WriteMode,
     /// The run's `--ssl-*` layers, which a TLS connection trusts as HTTP and gRPC do.
     pub tls: TlsCertOptions,
+}
+
+impl Query {
+    pub(crate) fn unparsed(&self, cause: impl std::fmt::Display) -> PremanError {
+        PremanError::new(format!(
+            "connection url \"{}\" does not parse",
+            self.url.shown()
+        ))
+        .with_details(self.causes(cause))
+    }
+
+    /// The server could not be reached or refused the connection.
+    pub(crate) fn unreachable(
+        &self,
+        dialect: Dialect,
+        cause: impl std::fmt::Display,
+    ) -> PremanError {
+        PremanError::new(format!(
+            "could not connect to {} at {}",
+            dialect.label(),
+            self.url.shown()
+        ))
+        .with_exit_code(Exit::Transport)
+        .with_details(self.causes(cause))
+    }
+
+    /// The driver's cause, and what to do when a password in the url is behind it.
+    fn causes(&self, cause: impl std::fmt::Display) -> Vec<String> {
+        let advice = self.url.advice().map(str::to_owned);
+        std::iter::once(self.url.cause(cause))
+            .chain(advice)
+            .collect()
+    }
 }
 
 /// One result column.
@@ -196,7 +230,7 @@ pub type Cancel<'a> = Pin<Box<dyn Future<Output = PremanError> + 'a>>;
 
 /// Runs `query`. `cancel` resolving stops it, as a server-side kill where the dialect has one.
 pub async fn run(query: Query, cancel: Cancel<'_>) -> Result<SqlResult, PremanError> {
-    let dialect = Dialect::of_url(&query.url)?;
+    let dialect = Dialect::of_url(query.url.shown())?;
     if query.write == WriteMode::Hold {
         return hold::run_held(query, dialect, cancel).await;
     }
@@ -320,21 +354,6 @@ pub(crate) fn timed_out(timeout_ms: u64) -> PremanError {
     ))
     .with_exit_code(Exit::Transport)
     .with_details(["raise settings.queryTimeoutMs in the request, or narrow the query"])
-}
-
-/// The server could not be reached or refused the connection.
-pub(crate) fn unreachable(
-    dialect: Dialect,
-    url: &str,
-    cause: impl std::fmt::Display,
-) -> PremanError {
-    PremanError::new(format!(
-        "could not connect to {} at {}",
-        dialect.label(),
-        mask_password(url)
-    ))
-    .with_exit_code(Exit::Transport)
-    .with_details([cause.to_string()])
 }
 
 /// The server rejected the statement: exit 3, with the server's own words (decision 12).

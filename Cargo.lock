@@ -5055,6 +5055,7 @@ dependencies = [
  "indexmap 2.14.2",
  "inquire",
  "preman-api",
+ "preman-connection",
  "preman-errors",
  "preman-flow",
  "preman-grpc",
@@ -5089,11 +5090,14 @@ dependencies = [
  "indexmap 2.14.2",
  "notify",
  "preman-auth",
+ "preman-connection",
  "preman-errors",
  "preman-grpc",
  "preman-http",
  "preman-import",
  "preman-json",
+ "preman-kafka",
+ "preman-kafka-fake",
  "preman-mock",
  "preman-postman",
  "preman-protobuf",
@@ -5133,6 +5137,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "preman-connection"
+version = "0.1.0"
+dependencies = [
+ "preman-errors",
+ "preman-sql-url",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "preman-data"
 version = "0.1.0"
 dependencies = [
@@ -5159,6 +5173,7 @@ dependencies = [
  "preman-flow",
  "preman-grpc-fake",
  "preman-history",
+ "preman-kafka-fake",
  "preman-mock",
  "preman-mock-js",
  "preman-postman",
@@ -5348,11 +5363,13 @@ version = "0.1.0"
 dependencies = [
  "apache-avro",
  "base64 0.22.1",
+ "preman-connection",
  "preman-errors",
  "preman-http",
  "preman-json",
  "preman-kafka-fake",
  "preman-protobuf",
+ "preman-sql-url",
  "preman-tls",
  "prost-reflect",
  "rskafka",
@@ -5450,6 +5467,7 @@ dependencies = [
 name = "preman-protocol"
 version = "0.1.0"
 dependencies = [
+ "preman-connection",
  "preman-flow",
  "preman-history",
  "preman-mock",
@@ -5485,6 +5503,7 @@ dependencies = [
  "indexmap 2.14.2",
  "preman-api",
  "preman-auth",
+ "preman-connection",
  "preman-data",
  "preman-errors",
  "preman-grpc",
@@ -5607,6 +5626,7 @@ version = "0.1.0"
 dependencies = [
  "icu_collator",
  "indexmap 2.14.2",
+ "preman-connection",
  "preman-errors",
  "preman-golden",
  "preman-tls",

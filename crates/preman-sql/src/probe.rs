@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use preman_errors::PremanError;
-use preman_sql_url::Database;
+use preman_sql_url::{Database, ResolvedUrl};
 use preman_tls::certs::TlsCertOptions;
 
 use crate::bind::Bound;
@@ -88,10 +88,10 @@ pub(crate) fn host_of(url: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Connects to `url` (resolved) once, reads the version and closes. `timeout_ms` bounds the whole
-/// test; `cancel` resolving stops it.
+/// Connects to `url` once, reads the version and closes.
+/// `timeout_ms` bounds the whole test; `cancel` resolving stops it.
 pub async fn probe(
-    url: String,
+    url: ResolvedUrl,
     base_dir: PathBuf,
     tls: TlsCertOptions,
     timeout_ms: u64,
@@ -105,15 +105,14 @@ pub async fn probe(
     }
 }
 
-async fn run(
-    url: String,
+/// What the drivers' connecting code takes, with nothing to run after it.
+pub(crate) fn no_statement(
+    url: ResolvedUrl,
     base_dir: PathBuf,
     tls: TlsCertOptions,
     timeout_ms: u64,
-    stop: &mut Stop<'_>,
-) -> Result<Probe, PremanError> {
-    let dialect = Dialect::of_url(&url)?;
-    let query = Query {
+) -> Query {
+    Query {
         url,
         base_dir,
         bound: Bound {
@@ -127,7 +126,18 @@ async fn run(
         },
         write: WriteMode::ReadOnly,
         tls,
-    };
+    }
+}
+
+async fn run(
+    url: ResolvedUrl,
+    base_dir: PathBuf,
+    tls: TlsCertOptions,
+    timeout_ms: u64,
+    stop: &mut Stop<'_>,
+) -> Result<Probe, PremanError> {
+    let dialect = Dialect::of_url(url.shown())?;
+    let query = no_statement(url, base_dir, tls, timeout_ms);
     let (server, tls) = match dialect {
         Dialect::Mysql => mysql::probe(&query, stop).await?,
         Dialect::Postgres => postgres::probe(&query, stop).await?,

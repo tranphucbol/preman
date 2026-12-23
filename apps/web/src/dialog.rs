@@ -11,7 +11,7 @@ use protocol::{EngineCall, MethodChoice, MethodChoices, RequestKind};
 use crate::bridge;
 use crate::controls::{Choice, Labelled, Select, Tier, Variant, button_class};
 use crate::icons::{self, ICON_SIZE, glyph};
-use crate::method::{SQL_CLASS, SQL_LABEL, kind_glyph};
+use crate::method::kind_glyph;
 use crate::model::method_field::{self, NO_METHOD};
 use crate::model::mock::parse_status;
 use crate::session::{Ask, CreateTarget, SessionStore};
@@ -87,6 +87,7 @@ fn NameForm(ask: Rc<Ask>) -> Element {
         submit,
         on_confirm,
         check,
+        note,
         ..
     } = &*ask
     else {
@@ -133,6 +134,9 @@ fn NameForm(ask: Rc<Ask>) -> Element {
                 onmounted: autofocus,
             }
             p { id: "ask-name-refusal", class: "mt-1 text-2xs text-danger", "aria-live": "polite", "{refusal}" }
+            if let Some(note) = note {
+                p { id: "ask-name-note", class: "mt-2 text-xs leading-relaxed text-ink-dim", {note.clone()} }
+            }
             Actions { submit: submit.clone(), disabled: trimmed.is_empty(), danger: false }
         }
     }
@@ -193,9 +197,9 @@ fn DeleteForm(ask: Rc<Ask>) -> Element {
             }
             if !items.is_empty() {
                 ul { id: "ask-items", class: "mt-2 flex flex-col",
-                    for item in items.iter() {
+                    for ((verb , class) , item) in items.iter() {
                         li { key: "{item}", class: "flex h-row min-w-0 items-center gap-1.5 text-xs",
-                            span { class: "shrink-0 font-mono text-2xs font-medium {SQL_CLASS}", style: "width: 5ch", "{SQL_LABEL}" }
+                            span { class: "shrink-0 font-mono text-2xs font-medium {class}", style: "min-width: 5ch", "{verb}" }
                             span { class: "min-w-0 truncate text-ink", "{item}" }
                         }
                     }

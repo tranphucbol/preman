@@ -12,11 +12,13 @@ crate-type = ["rlib"]
 
 [dependencies]
 preman-auth.workspace = true
+preman-connection.workspace = true
 preman-errors.workspace = true
 preman-grpc.workspace = true
 preman-http.workspace = true
 preman-import.workspace = true
 preman-json.workspace = true
+preman-kafka.workspace = true
 # The route table without the listener: the desktop host and the command line serve it.
 preman-mock = { path = "../preman-mock", default-features = false, features = ["engine"] }
 preman-postman.workspace = true
@@ -39,6 +41,7 @@ tokio = { workspace = true, features = ["rt", "time"] }
 
 [dev-dependencies]
 preman-errors.workspace = true
+preman-kafka-fake.workspace = true
 futures.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
 tempfile.workspace = true

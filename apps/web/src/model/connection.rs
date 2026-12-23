@@ -1,10 +1,14 @@
-//! A connection's tab as data (record 134): its id, the document it edits, the url split into the
-//! fields the form shows and composed back, and every sentence the tab writes about it.
+//! A connection's tab as data (records 134 and 137): its id, the document it edits, the fields its
+//! form shows, and every sentence the tab writes about it.
 //!
-//! The url is the one value: a field edit rewrites the url, and the fields are read from it.
+//! A database is one url: a field edit rewrites the url, and the fields are read from it. A Kafka
+//! cluster is several values, and each field of its form is one of them.
 
-use protocol::connection::url::{self, Database, MASKED_PASSWORD, Tls, UrlParts, token_name};
-use protocol::connection::{ConnectionPlace, ConnectionTest, ConnectionUse, VariableSource};
+use protocol::connection::url::{self, Database, MASKED_PASSWORD, Tls, UrlParts};
+use protocol::connection::{
+    ConnectionKind, ConnectionPlace, ConnectionSpec, ConnectionTest, ConnectionUse, KafkaConnection, KafkaSasl,
+    SchemaRegistry, VariableSource,
+};
 use protocol::{DocumentKind, FieldEdit, NodeDocument, PathStep};
 use serde_json::{Value, json};
 
@@ -16,11 +20,24 @@ pub const CONNECTIONS_FILE: &str = ".postman/connections.yaml";
 pub const NEW_TITLE: &str = "New connection";
 pub const NAME: &str = "name";
 pub const LABEL: &str = "label";
+pub const KIND: &str = "kind";
 pub const URL: &str = "url";
+pub const BROKERS: &str = "brokers";
+pub const SASL: &str = "sasl";
+pub const USERNAME: &str = "username";
+pub const PASSWORD: &str = "password";
+pub const TLS: &str = "tls";
+pub const REGISTRY: &str = "registry";
+/// What the SASL select writes for a cluster without a login.
+pub const SASL_NONE: &str = "none";
+/// Between two brokers in the one field they share.
+const BROKERS_JOIN: &str = ", ";
 /// What the TLS select writes for each of its three choices.
 pub const TLS_OFF: &str = "off";
 pub const TLS_ENCRYPT: &str = "encrypt";
 pub const TLS_VERIFY: &str = "verify";
+/// TLS off in a file that also says `strictSSL: false`, which a save must leave there.
+const TLS_OFF_UNCHECKED: &str = "off-unchecked";
 const TLS_WRITTEN_PREFIX: &str = "written:";
 const WORDS: [&str; 12] = [
     "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve",
@@ -28,10 +45,10 @@ const WORDS: [&str; 12] = [
 /// How a request's place is written in the dialog and the Used by list.
 const PATH_JOIN: &str = " / ";
 
-/// The last test of a tab: the url and environment it ran with, and what it found once it did.
+/// The last test of a tab: the connection and environment it ran with, and what it found once it did.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tested {
-    pub url: String,
+    pub spec: ConnectionSpec,
     pub environment: Option<String>,
     /// `None` while it runs; `Err` when the engine could not run it at all.
     pub outcome: Option<Result<ConnectionTest, String>>,
@@ -56,35 +73,159 @@ pub fn document(node_id: &str, draft: &Draft) -> NodeDocument {
         file: CONNECTIONS_FILE.to_owned(),
         kind: DocumentKind::Connection,
         text: yaml_of(draft),
-        data: json!({ NAME: draft.name, LABEL: draft.label, URL: draft.url }),
+        data: json!({
+            NAME: draft.name,
+            LABEL: draft.label,
+            KIND: draft.kind.name(),
+            URL: draft.url,
+            BROKERS: draft.brokers,
+            SASL: draft.sasl,
+            USERNAME: draft.username,
+            PASSWORD: draft.password,
+            TLS: draft.tls,
+            REGISTRY: draft.registry,
+        }),
     }
 }
 
-/// What a connection's tab holds: its name, label and url as written.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// What a connection's tab holds: its name, its label, and the values of its kind as written. The
+/// fields of the other kinds stay at their defaults.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
     pub name: String,
     pub label: String,
+    pub kind: ConnectionKind,
     pub url: String,
+    pub brokers: String,
+    pub sasl: String,
+    pub username: String,
+    pub password: String,
+    pub tls: String,
+    pub registry: String,
+}
+
+impl Default for Draft {
+    fn default() -> Self {
+        Self::of(&Value::Null)
+    }
 }
 
 impl Draft {
     pub fn of(data: &Value) -> Self {
-        let text = |key: &str| data.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let text = |key: &str, absent: &str| data.get(key).and_then(Value::as_str).unwrap_or(absent).to_owned();
         Self {
-            name: text(NAME),
-            label: text(LABEL),
-            url: text(URL),
+            name: text(NAME, ""),
+            label: text(LABEL, ""),
+            kind: ConnectionKind::of_name(&text(KIND, "")).unwrap_or(ConnectionKind::Sql),
+            url: text(URL, ""),
+            brokers: text(BROKERS, ""),
+            sasl: text(SASL, SASL_NONE),
+            username: text(USERNAME, ""),
+            password: text(PASSWORD, ""),
+            tls: text(TLS, TLS_OFF),
+            registry: text(REGISTRY, ""),
         }
     }
 
+    pub fn from_spec(name: String, label: Option<String>, spec: &ConnectionSpec) -> Self {
+        let mut draft = Self {
+            name,
+            label: label.unwrap_or_default(),
+            url: url_of(spec),
+            ..Self::default()
+        };
+        if let Some(kafka) = spec.as_kafka() {
+            draft.kind = ConnectionKind::Kafka;
+            draft.brokers = kafka.brokers.join(BROKERS_JOIN);
+            draft.tls = match (kafka.secure_connection, kafka.strict_ssl) {
+                (true, true) => TLS_VERIFY,
+                (true, false) => TLS_ENCRYPT,
+                (false, true) => TLS_OFF,
+                (false, false) => TLS_OFF_UNCHECKED,
+            }
+            .to_owned();
+            if let Some(sasl) = &kafka.sasl {
+                draft.sasl.clone_from(&sasl.mechanism);
+                draft.username.clone_from(&sasl.username);
+                draft.password.clone_from(&sasl.password);
+            }
+            if let Some(registry) = &kafka.schema_registry {
+                draft.registry.clone_from(&registry.url);
+            }
+        }
+        draft
+    }
+
+    /// The connection the engine saves and tests.
+    pub fn spec(&self) -> ConnectionSpec {
+        match self.kind {
+            ConnectionKind::Sql => ConnectionSpec::sql(self.url.clone()),
+            ConnectionKind::Kafka => {
+                let brokers = self.brokers.split(BROKERS_JOIN).filter(|broker| !broker.is_empty());
+                let mut kafka = KafkaConnection::with_brokers(brokers.map(str::to_owned));
+                kafka.secure_connection = self.tls == TLS_ENCRYPT || self.tls == TLS_VERIFY;
+                kafka.strict_ssl = self.tls != TLS_ENCRYPT && self.tls != TLS_OFF_UNCHECKED;
+                kafka.sasl = (self.sasl != SASL_NONE).then(|| KafkaSasl {
+                    mechanism: self.sasl.clone(),
+                    username: self.username.clone(),
+                    password: self.password.clone(),
+                });
+                kafka.schema_registry = (!self.registry.trim().is_empty()).then(|| SchemaRegistry {
+                    url: self.registry.clone(),
+                });
+                ConnectionSpec::Kafka(kafka)
+            }
+        }
+    }
+
+    /// Whether it says where to connect: without that there is nothing to test or save.
+    pub fn reaches_nothing(&self) -> bool {
+        match self.kind {
+            ConnectionKind::Sql => self.url.trim().is_empty(),
+            ConnectionKind::Kafka => self.brokers.trim().is_empty(),
+        }
+    }
+
+    /// The edit that puts the password of `self` into a tab.
+    pub fn password_edit(&self) -> FieldEdit {
+        match self.kind {
+            ConnectionKind::Sql => edit(URL, &self.url),
+            ConnectionKind::Kafka => edit(PASSWORD, &self.password),
+        }
+    }
+
+    /// What the TLS select shows for a Kafka cluster.
+    pub fn tls_shown(&self) -> &str {
+        if self.tls == TLS_OFF_UNCHECKED {
+            TLS_OFF
+        } else {
+            &self.tls
+        }
+    }
+
+    /// The url's fields, `None` too when one of them would show a piece of a password.
     pub fn parts(&self) -> Option<UrlParts> {
-        url::parse(&self.url)
+        url::shown_parts(&self.url)
     }
 
     pub fn database(&self) -> Option<Database> {
-        self.parts().and_then(|parts| parts.database)
+        Database::of_url(&self.url)
     }
+}
+
+/// What the brokers field committed: one separator between brokers, however they were typed.
+pub fn typed_brokers(typed: &str) -> String {
+    typed
+        .split(',')
+        .map(str::trim)
+        .filter(|broker| !broker.is_empty())
+        .collect::<Vec<_>>()
+        .join(BROKERS_JOIN)
+}
+
+/// The url of a database, empty for every other kind.
+pub fn url_of(spec: &ConnectionSpec) -> String {
+    spec.as_sql().map(|sql| sql.url.clone()).unwrap_or_default()
 }
 
 pub fn edit(key: &str, value: &str) -> FieldEdit {
@@ -118,37 +259,59 @@ pub fn yaml_of(draft: &Draft) -> String {
     } else {
         scalar(&draft.name)
     };
-    let mut text = format!("{name}:\n  url: {}\n", scalar(&draft.url));
+    let mut text = format!("{name}:\n");
+    match draft.spec() {
+        ConnectionSpec::Kafka(kafka) => kafka_yaml(&mut text, &kafka),
+        _ => line(&mut text, 1, URL, &scalar(&draft.url)),
+    }
     if !draft.label.trim().is_empty() {
-        text.push_str(&format!("  label: {}\n", scalar(draft.label.trim())));
+        line(&mut text, 1, LABEL, &scalar(draft.label.trim()));
     }
     text
 }
 
-/// A literal password: written into the url, not a `{{variable}}`.
-pub fn literal_password(url: &str) -> bool {
-    url::parse(url).is_some_and(|parts| !parts.password.is_empty() && url::token_names(&parts.password).is_empty())
+fn line(text: &mut String, depth: usize, key: &str, value: &str) {
+    let gap = if value.is_empty() { "" } else { " " };
+    text.push_str(&format!("{}{key}:{gap}{value}\n", "  ".repeat(depth)));
 }
 
-/// The url as the bar shows it: a literal password masked.
-pub fn shown_url(text: &str) -> String {
-    if literal_password(text) {
-        url::masked(text)
-    } else {
-        text.to_owned()
+fn kafka_yaml(text: &mut String, kafka: &KafkaConnection) {
+    line(text, 1, KIND, ConnectionKind::Kafka.name());
+    line(text, 1, BROKERS, "");
+    for broker in &kafka.brokers {
+        text.push_str(&format!("    - {}\n", scalar(broker)));
     }
+    if kafka.secure_connection {
+        line(text, 1, "secureConnection", "true");
+    }
+    if !kafka.strict_ssl {
+        line(text, 1, "strictSSL", "false");
+    }
+    if let Some(sasl) = &kafka.sasl {
+        line(text, 1, SASL, "");
+        line(text, 2, "mechanism", &scalar(&sasl.mechanism));
+        line(text, 2, USERNAME, &scalar(&sasl.username));
+        line(text, 2, PASSWORD, &scalar(&sasl.password));
+    }
+    if let Some(registry) = &kafka.schema_registry {
+        line(text, 1, "schemaRegistry", "");
+        line(text, 2, URL, &scalar(&registry.url));
+    }
+}
+
+/// A password written out, not a `{{variable}}`.
+pub fn is_literal(password: &str) -> bool {
+    !password.is_empty() && url::token_names(password).is_empty()
+}
+
+/// The url as the bar shows it: its passwords masked.
+pub fn shown_url(text: &str) -> String {
+    url::masked(text)
 }
 
 /// What the bar's field committed, the literal password the mask stood for put back.
 pub fn typed_url(typed: &str, current: &str) -> String {
-    let (Some(mut parts), Some(before)) = (url::parse(typed), url::parse(current)) else {
-        return typed.to_owned();
-    };
-    if parts.password != MASKED_PASSWORD {
-        return typed.to_owned();
-    }
-    parts.password = before.password;
-    parts.compose()
+    url::unmasked(typed, current)
 }
 
 /// One field of the form that is a span of the url.
@@ -295,11 +458,33 @@ pub fn tls_written_label(written: &str) -> String {
     }
 }
 
-/// What changed since the url last tested, as the test pane names it.
-pub fn changed_since(tested: &str, current: &str) -> Option<&'static str> {
+/// What changed since the last test, as the test pane names it.
+pub fn changed_since(tested: &ConnectionSpec, current: &ConnectionSpec) -> Option<&'static str> {
     if tested == current {
         return None;
     }
+    let (before, after) = (
+        Draft::from_spec(String::new(), None, tested),
+        Draft::from_spec(String::new(), None, current),
+    );
+    if before.kind != after.kind {
+        return Some("type");
+    }
+    // The password first: it is what a test most often fails on.
+    [
+        (before.password != after.password, "password"),
+        (before.brokers != after.brokers, "brokers"),
+        (before.sasl != after.sasl, "SASL"),
+        (before.username != after.username, "user"),
+        (before.tls != after.tls, "TLS"),
+        (before.registry != after.registry, "schema registry"),
+    ]
+    .into_iter()
+    .find_map(|(changed, noun)| changed.then_some(noun))
+    .or_else(|| url_change(&before.url, &after.url))
+}
+
+fn url_change(tested: &str, current: &str) -> Option<&'static str> {
     let (Some(before), Some(after)) = (url::parse(tested), url::parse(current)) else {
         return Some("connection string");
     };
@@ -394,7 +579,7 @@ pub fn source_phrase(source: &VariableSource, environment: Option<&str>) -> Stri
     }
 }
 
-/// The sidebar row's meta: only when the url does not resolve in the active environment.
+/// The sidebar row's meta: only when it does not resolve in the active environment.
 pub fn place_meta(place: &ConnectionPlace, environment: Option<&str>) -> Option<String> {
     if place.missing.is_empty() {
         return None;
@@ -410,6 +595,7 @@ pub fn place_reach(place: &ConnectionPlace, environment: Option<&str>) -> Result
     match (place.missing.first(), &place.place) {
         (Some(token), _) => Err(format!("{token} is not set {}", in_environment(environment))),
         (None, Some(reach)) => Ok(reach.clone()),
+        (None, None) if place.spec.as_kafka().is_some() => Err("No brokers".to_owned()),
         (None, None) => Err("No host in its url".to_owned()),
     }
 }
@@ -419,11 +605,6 @@ pub fn default_port_label(database: Database) -> String {
     database
         .default_port()
         .map_or_else(|| "file".to_owned(), |port| port.to_string())
-}
-
-/// The password field's variable, when the password is one.
-pub fn password_token(parts: &UrlParts) -> Option<&str> {
-    token_name(&parts.password)
 }
 
 #[cfg(test)]
@@ -451,6 +632,27 @@ mod tests {
             "mysql://app:s3cret@db2:3306/orders"
         );
         assert_eq!(shown_url(ORDERS), ORDERS);
+    }
+
+    #[test]
+    fn given_a_password_in_an_odd_shape_when_shown_then_no_piece_of_it_is_and_a_commit_keeps_it() {
+        for written in [
+            "mysql://app:s/3@db.example:3306/shop",
+            "postgres://app@db.example/shop?password=s/3&Password=s/3",
+            "https://key:s/3@reg.example",
+        ] {
+            let shown = shown_url(written);
+            assert!(!shown.contains("s/3"), "{shown}");
+            assert_eq!(
+                typed_url(&shown.replace("example", "test"), written),
+                written.replace("example", "test")
+            );
+        }
+        let draft = Draft {
+            url: "mysql://app:s/3@db.example:3306/shop".to_owned(),
+            ..Draft::default()
+        };
+        assert!(draft.parts().is_none());
     }
 
     #[test]
@@ -491,9 +693,10 @@ mod tests {
     #[test]
     fn given_a_url_edited_after_a_test_when_compared_then_the_changed_field_is_named() {
         let changed = ORDERS.replace("{{ordersPw}}", "hunter2");
-        assert_eq!(changed_since(ORDERS, &changed), Some("password"));
-        assert_eq!(changed_since(ORDERS, &ORDERS.replace("3306", "3307")), Some("port"));
-        assert_eq!(changed_since(ORDERS, ORDERS), None);
+        let since = |url: &str| changed_since(&ConnectionSpec::sql(ORDERS), &ConnectionSpec::sql(url));
+        assert_eq!(since(&changed), Some("password"));
+        assert_eq!(since(&ORDERS.replace("3306", "3307")), Some("port"));
+        assert_eq!(since(ORDERS), None);
         assert_eq!(not_tested_since("password"), "Not tested since the password changed.");
     }
 
@@ -527,7 +730,7 @@ mod tests {
         let place = ConnectionPlace {
             name: "perf_db".to_owned(),
             label: None,
-            url: "{{perfUrl}}".to_owned(),
+            spec: ConnectionSpec::sql("{{perfUrl}}"),
             database: None,
             place: None,
             missing: vec!["perfUrl".to_owned()],
@@ -543,11 +746,73 @@ mod tests {
     fn given_a_draft_when_shown_as_yaml_then_a_token_url_is_quoted() {
         let draft = Draft {
             name: "mysql".to_owned(),
-            label: String::new(),
             url: "{{mysqlUrl}}".to_owned(),
+            ..Draft::default()
         };
         assert_eq!(yaml_of(&draft), "mysql:\n  url: \"{{mysqlUrl}}\"\n");
         assert!(!is_new_tab(&tab_id("orders_db")));
         assert!(is_new_tab(&new_tab_id(1)));
+    }
+
+    fn events() -> Draft {
+        Draft {
+            name: "orders_events".to_owned(),
+            label: "Order events".to_owned(),
+            kind: ConnectionKind::Kafka,
+            brokers: typed_brokers("localhost:9092,localhost:9093 , "),
+            sasl: "scram-sha-512".to_owned(),
+            username: "app".to_owned(),
+            password: "{{ordersEventsPw}}".to_owned(),
+            tls: TLS_ENCRYPT.to_owned(),
+            registry: "http://localhost:8081".to_owned(),
+            ..Draft::default()
+        }
+    }
+
+    #[test]
+    fn given_a_kafka_draft_when_read_back_then_the_tab_and_the_connection_keep_every_field() {
+        let draft = events();
+        assert_eq!(draft.brokers, "localhost:9092, localhost:9093");
+        assert_eq!(Draft::of(&document("x", &draft).data), draft);
+        assert_eq!(
+            Draft::from_spec(draft.name.clone(), Some(draft.label.clone()), &draft.spec()),
+            draft
+        );
+        assert!(!draft.reaches_nothing());
+        assert!(Draft::default().reaches_nothing());
+    }
+
+    #[test]
+    fn given_tls_off_and_unchecked_when_saved_then_both_facts_stay() {
+        let mut kafka = KafkaConnection::with_brokers(["localhost:9092".to_owned()]);
+        kafka.strict_ssl = false;
+        let spec = ConnectionSpec::Kafka(kafka);
+        let draft = Draft::from_spec("x".to_owned(), None, &spec);
+        assert_eq!(draft.tls_shown(), TLS_OFF);
+        assert_eq!(draft.spec(), spec);
+    }
+
+    #[test]
+    fn given_a_kafka_draft_when_shown_as_yaml_then_it_reads_as_the_file_holds_it() {
+        assert_eq!(
+            yaml_of(&events()),
+            "orders_events:\n  kind: kafka\n  brokers:\n    - localhost:9092\n    - localhost:9093\n  \
+             secureConnection: true\n  strictSSL: false\n  sasl:\n    mechanism: scram-sha-512\n    \
+             username: app\n    password: \"{{ordersEventsPw}}\"\n  schemaRegistry:\n    \
+             url: http://localhost:8081\n  label: Order events\n"
+        );
+    }
+
+    #[test]
+    fn given_a_cluster_edited_after_a_test_when_compared_then_the_changed_field_is_named() {
+        let tested = events().spec();
+        let since = |draft: Draft| changed_since(&tested, &draft.spec());
+        let brokers = "localhost:9092".to_owned();
+        assert_eq!(since(events()), None);
+        assert_eq!(since(Draft { brokers, ..events() }), Some("brokers"));
+        let tls = TLS_VERIFY.to_owned();
+        assert_eq!(since(Draft { tls, ..events() }), Some("TLS"));
+        let registry = String::new();
+        assert_eq!(since(Draft { registry, ..events() }), Some("schema registry"));
     }
 }

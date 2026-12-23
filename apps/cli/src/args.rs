@@ -150,9 +150,39 @@ const MOCK_ONLY: &[OptionSpec] = &[
 /// The options of [`OPTIONS`] a mock command reads.
 const MOCK_SHARED: &[&str] = &["dir", "env", "json", "verbose", "help", "version"];
 
+/// `preman connections`' own options (record 137): the fields of a connection. `--tls` takes a mode
+/// here, where a run's is a flag.
+const CONNECTIONS_ONLY: &[OptionSpec] = &[
+    text("kind", None),
+    text("label", None),
+    many("brokers", None),
+    text("tls", None),
+    text("sasl", None),
+    text("username", None),
+    text("password", None),
+    text("registry", None),
+];
+
+/// The options of [`OPTIONS`] a connections command reads.
+const CONNECTIONS_SHARED: &[&str] = &[
+    "dir",
+    "env",
+    "url",
+    "ssl-extra-ca-certs",
+    "ssl-client-cert",
+    "ssl-client-key",
+    "ssl-client-passphrase",
+    "insecure",
+    "json",
+    "verbose",
+    "help",
+    "version",
+];
+
 /// The commands with options of their own.
 pub const FLOW_COMMAND: &str = "flow";
 pub const MOCK_COMMAND: &str = "mock";
+pub const CONNECTIONS_COMMAND: &str = "connections";
 
 /// The options one command line is read against.
 #[derive(Clone, Copy)]
@@ -165,9 +195,9 @@ struct Table {
 /// Every option of every command: only to find which command a line names.
 const ANY: Table = Table {
     shared: None,
-    extra: &[FLOW_ONLY, MOCK_ONLY],
+    extra: &[FLOW_ONLY, MOCK_ONLY, CONNECTIONS_ONLY],
 };
-/// Every command but `flow` and `mock`: `main.ts`'s table as it was.
+/// Every command but `flow`, `mock` and `connections`: `main.ts`'s table as it was.
 const COMMANDS: Table = Table {
     shared: None,
     extra: &[],
@@ -179,6 +209,10 @@ const FLOW: Table = Table {
 const MOCK: Table = Table {
     shared: Some(MOCK_SHARED),
     extra: &[MOCK_ONLY],
+};
+const CONNECTIONS: Table = Table {
+    shared: Some(CONNECTIONS_SHARED),
+    extra: &[CONNECTIONS_ONLY],
 };
 
 impl Table {
@@ -406,6 +440,8 @@ fn table_for(args: &[String]) -> Table {
         FLOW
     } else if names(MOCK_COMMAND) {
         MOCK
+    } else if names(CONNECTIONS_COMMAND) {
+        CONNECTIONS
     } else {
         COMMANDS
     }

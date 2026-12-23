@@ -3,8 +3,9 @@
 //! when the MCP tab allows them, and a tool not allowed is not listed at all.
 //!
 //! A tool that fails answers with the engine's message and details as the tool's result, marked
-//! an error, so the agent reads why. No tool deletes a workspace document: flow edits can remove a
-//! node, but only the user removes the flow file.
+//! an error, so the agent reads why. No tool deletes a request or a flow: flow edits can remove a
+//! node, but only the user removes the flow file. A saved connection can be deleted, behind the
+//! direct-write switch (record 137).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -548,7 +549,7 @@ impl Server {
         let settings = shared.settings();
         Self {
             tool_router: allowed(
-                Self::tool_router() + Self::window_router() + Self::mock_router(),
+                Self::tool_router() + Self::window_router() + Self::mock_router() + Self::connection_router(),
                 &settings,
             ),
             shared,
@@ -624,7 +625,10 @@ fn allowed(mut router: ToolRouter<Server>, settings: &McpSettings) -> ToolRouter
             .for_each(|name| router.remove_route(name));
     }
     if !settings.allow_edit {
-        EDIT_TOOLS.iter().for_each(|name| router.remove_route(name));
+        EDIT_TOOLS
+            .iter()
+            .chain(&super::connections::CONNECTION_EDIT_TOOLS)
+            .for_each(|name| router.remove_route(name));
     }
     router
 }
@@ -834,7 +838,7 @@ impl Server {
 
     #[tool(
         name = "describe_topic",
-        description = "The topics of a Kafka request's cluster, each with its partition count, listed from the brokers the request names.",
+        description = "The topics of a Kafka request's cluster, each with its partition count, listed from the brokers the request names or those of its saved connection.",
         annotations(read_only_hint = true)
     )]
     async fn describe_topic(
@@ -1479,7 +1483,7 @@ impl Server {
 
     #[tool(
         name = "write_request",
-        description = "Replaces a request's text with `text`: read it with `read_request`, edit, write it back. The file is not written: the text is kept as the agent's draft of the request, which `run` sends and the window shows as unsaved changes until the user saves or discards them. A text that is not YAML is refused.",
+        description = "Replaces a request's text with `text`: read it with `read_request`, edit, write it back. The file is not written: the text is kept as the agent's draft of the request, which `run` sends and the window shows as unsaved changes until the user saves or discards them. A text that is not YAML is refused. A Kafka request runs on a saved connection when it says `preman: {connection: <name>}`, with a name `list_connections` gives, in place of its own `url`, `auth`, TLS settings and schema registry url.",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true)
     )]
     async fn write_request(
@@ -1594,7 +1598,7 @@ impl Server {
 #[tool_handler(
     router = self.tool_router,
     name = "preman",
-    instructions = "preman runs the HTTP, gRPC, Kafka and SQL requests of Postman workspaces saved as files. Start with list_workspaces and list_requests; name a request by the id list_requests gives. For flows, start with list_flows, list_flow_kinds, read_flow and lint_flow; create_flow and edit_flow write workspace files and are offered only when editing is allowed. run sends a request as the window would and shows it there. A SQL request runs read-only here: a statement that changes data is refused."
+    instructions = "preman runs the HTTP, gRPC, Kafka and SQL requests of Postman workspaces saved as files. Start with list_workspaces and list_requests; name a request by the id list_requests gives. For flows, start with list_flows, list_flow_kinds, read_flow and lint_flow; create_flow and edit_flow write workspace files and are offered only when editing is allowed. SQL and Kafka requests can run on the saved connections list_connections gives. run sends a request as the window would and shows it there. A SQL request runs read-only here: a statement that changes data is refused."
 )]
 impl ServerHandler for Server {}
 

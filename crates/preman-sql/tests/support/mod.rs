@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use preman_errors::PremanError;
-use preman_sql::{Dialect, Query, Settings, SqlResult, WriteMode, bind::bind};
+use preman_sql::{Dialect, Query, ResolvedUrl, Settings, SqlResult, WriteMode, bind::bind};
 use preman_tls::certs::TlsCertOptions;
 
 /// The query `sql` against `url`, its tokens resolved from `vars`.
@@ -19,7 +19,7 @@ pub fn query(url: &str, sql: &str, vars: &[(&str, &str)], write: WriteMode) -> Q
             .ok_or_else(|| PremanError::new(format!("undefined {name}")))
     };
     Query {
-        url: url.to_owned(),
+        url: ResolvedUrl::literal(url),
         base_dir: PathBuf::from("/"),
         bound: bind(sql, dialect, &mut resolve).expect("the query binds"),
         settings: Settings::default(),

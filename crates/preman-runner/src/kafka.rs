@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use preman_auth::credentials::{KAFKA_AUTH_TYPES, render_sasl};
+use preman_auth::credentials::{KAFKA_AUTH_TYPES, SaslCredentials, render_sasl};
 use preman_errors::{Exit, PremanError};
 use preman_grpc::schema::{load_from_proto_file, schema_path_for};
 use preman_http::transport::{AbortSignal, CANCELLED_MESSAGE};
@@ -26,11 +26,15 @@ use preman_vars::interpolate::interpolate_strict;
 use preman_vars::store::VariableStore;
 use preman_workspace::collections::RequestEntry;
 use preman_workspace::files::{ScriptLevel, resolve_auth};
+use preman_workspace::kafka_cluster::{
+    SCHEMA_FIELD, SECURE_FIELD, SETTINGS_FIELD, STRICT_FIELD, own_auth,
+};
 use preman_yaml::Value as Yaml;
 use serde_json::{Value as Json, json};
 
 use crate::emit::{RequestEvents, timings};
 use crate::faker::SharedFaker;
+use crate::kafka_cluster::{self, Cluster};
 use crate::outcome::{KafkaRunOutcome, KafkaWritten, RunOutcome, RunReport};
 use crate::runner::{
     Machine, RequestRun, RunOptions, ancestor_scripts, field, persist, request_scripts,
@@ -41,14 +45,9 @@ use crate::wire::{FailureStage, KafkaTopic, SentRequest, Status};
 const MODE_FIELD: &str = "mode";
 const MESSAGES_FIELD: &str = "messages";
 pub(crate) const URL_FIELD: &str = "url";
-const SETTINGS_FIELD: &str = "settings";
-const SECURE_FIELD: &str = "secureConnection";
-const STRICT_FIELD: &str = "strictSSL";
 const COMPRESSION_FIELD: &str = "compression";
 const ACKS_FIELD: &str = "acknowledgements";
-const AUTH_FIELD: &str = "auth";
 pub(crate) const TYPE_FIELD: &str = "type";
-const SCHEMA_FIELD: &str = "schema";
 const SOURCE_FIELD: &str = "source";
 const TOPIC_FIELD: &str = "topic";
 const CONTENT_FIELD: &str = "content";
@@ -76,7 +75,6 @@ const PRODUCER_MODE: &str = "producer";
 pub(crate) const MAX_SAFE_MS: f64 = 9_007_199_254_740_991.0;
 const SUBJECT_CACHE_PREFIX: &str = "subject:";
 const ID_CACHE_PREFIX: &str = "id:";
-const INHERIT_AUTH: &str = "inherit";
 const CONSUMER_MODE: &str = "consumer";
 const BROKERS_LABEL: &str = "url";
 const TOPIC_LABEL: &str = "topic";
@@ -173,8 +171,8 @@ pub(crate) fn run_kafka_request(
 
     // 1. Scripts see the first message as authored, `{{variables}}` and all, and may edit its
     // topic, headers and value; the rest of the messages are written as the file has them.
-    let brokers_authored = string_list(field(request, URL_FIELD));
-    let mut live = live_request(brokers_authored.first(), &messages[0])?;
+    let first_broker = Cluster::first_broker(options, entry, request, store)?;
+    let mut live = live_request(first_broker.as_ref(), &messages[0])?;
     let url_before = live.url().to_string();
     sink.run(
         machine,
@@ -191,7 +189,8 @@ pub(crate) fn run_kafka_request(
     if live.url().to_string() != url_before {
         warnings.push(URL_EDIT_IGNORED.to_owned());
     }
-    let brokers = resolve_brokers(entry, &brokers_authored, store)?;
+    let cluster = Cluster::of(options, entry, request, store)?;
+    let brokers = cluster.brokers(entry, request, store)?;
     let brokers_label = brokers.join(",");
     let settings = field(request, SETTINGS_FIELD);
     let compression = compression_of(settings)?;
@@ -202,7 +201,7 @@ pub(crate) fn run_kafka_request(
             "acknowledgements \"{acks}\" is written as \"all\": preman waits for every in-sync replica"
         ));
     }
-    let connection = Connection::resolve(options, entry, request, store, &mut warnings)?;
+    let connection = Connection::resolve(options, entry, request, store, &cluster, &mut warnings)?;
     let secure = connection.secure;
     let sasl = connection.sasl.clone();
     let tls = connection.tls(options);
@@ -214,6 +213,7 @@ pub(crate) fn run_kafka_request(
     let mut unencoded = None;
     for (index, message) in messages.iter().enumerate() {
         let codecs = Codecs {
+            connection: &connection,
             registry: registry.as_ref(),
             schemas: &mut schemas,
         };
@@ -380,6 +380,7 @@ pub(crate) fn run_kafka_request(
             tls_sources: options.tls_certs.sources.clone(),
             exit_code,
         },
+        connection: connection.name,
         brokers,
         topics,
         consumer: false,
@@ -393,7 +394,8 @@ pub(crate) fn run_kafka_request(
 
 /// How a Kafka request reaches its cluster, resolved once its scripts ran.
 pub(crate) struct Connection {
-    /// `settings.secureConnection`.
+    /// The saved connection these come from, `None` for the request's own fields.
+    pub(crate) name: Option<String>,
     pub(crate) secure: bool,
     pub(crate) sasl: Option<Sasl>,
     /// The run's certificates without verification, for `strictSSL: false`.
@@ -404,70 +406,31 @@ pub(crate) struct Connection {
 
 impl Connection {
     /// Settings, auth, the exchange timeout and the schema registry; warnings go to `warnings`.
+    /// A named connection gives all of it: neither the request nor its folder adds to it.
     pub(crate) fn resolve(
         options: &RunOptions<'_>,
         entry: &RequestEntry,
         request: &Yaml,
         store: &VariableStore,
+        cluster: &Cluster,
         warnings: &mut Vec<String>,
     ) -> Result<Self, PremanError> {
-        let settings = field(request, SETTINGS_FIELD);
-        let secure = setting_bool(settings, SECURE_FIELD).unwrap_or(false);
-        let strict = setting_bool(settings, STRICT_FIELD).unwrap_or(true);
-        // Postman writes `type: inherit` where the folder's block applies; it is no block of its own.
-        let own_auth = field(request, AUTH_FIELD).filter(|auth| {
-            auth.get(TYPE_FIELD)
-                .and_then(Yaml::as_str)
-                .is_none_or(|kind| !kind.trim().eq_ignore_ascii_case(INHERIT_AUTH))
-        });
-        let auth = resolve_auth(entry, own_auth);
-        let inherited = auth
-            .as_ref()
-            .filter(|auth| auth.origin.level != ScriptLevel::Request);
-        let rendered = render_sasl(
-            auth.as_ref().map(|auth| &auth.auth),
-            store,
-            &mut SharedFaker,
-        )
-        .map_err(|mut error| {
-            // The block is not in the request's file, so the error says where to look.
-            if let Some(auth) = inherited {
-                error
-                    .details
-                    .push(format!("auth inherited from {}", auth.origin.label));
-                let kind = auth
-                    .auth
-                    .get(TYPE_FIELD)
-                    .and_then(|kind| kind.as_str())
-                    .unwrap_or_default()
-                    .trim()
-                    .to_lowercase();
-                if !KAFKA_AUTH_TYPES.contains(&kind.as_str()) {
-                    error.details.push(INHERITED_AUTH_REMEDY.to_owned());
-                }
+        let (secure, strict, credentials) = match cluster {
+            Cluster::Named { name, connection } => (
+                connection.secure_connection,
+                connection.strict_ssl,
+                kafka_cluster::login(name, connection, store)?,
+            ),
+            Cluster::Own => {
+                let settings = field(request, SETTINGS_FIELD);
+                (
+                    setting_bool(settings, SECURE_FIELD).unwrap_or(false),
+                    setting_bool(settings, STRICT_FIELD).unwrap_or(true),
+                    own_login(entry, request, store, warnings)?,
+                )
             }
-            error
-        })?;
-        let sasl = match rendered {
-            None => None,
-            Some(credentials) => Some(Sasl {
-                mechanism: SaslMechanism::parse(&credentials.mechanism).ok_or_else(|| {
-                    PremanError::new(format!(
-                        "SASL mechanism \"{}\" is not supported",
-                        credentials.mechanism
-                    ))
-                    .with_details([format!(
-                        "supported mechanisms: {}",
-                        SASL_MECHANISMS.join(", ")
-                    )])
-                })?,
-                username: credentials.username,
-                password: credentials.password,
-            }),
         };
-        if let Some(auth) = inherited {
-            warnings.insert(0, format!("auth inherited from {}", auth.origin.label));
-        }
+        let sasl = credentials.map(sasl_of).transpose()?;
         let insecure_certs = (!strict).then(|| {
             let mut certs = (*options.tls_certs).clone();
             certs.insecure = true;
@@ -484,13 +447,31 @@ impl Connection {
             0 => DEFAULT_TIMEOUT_MS,
             ms => ms,
         };
+        let registry_url = match cluster {
+            Cluster::Named { name, connection } => {
+                kafka_cluster::registry_url(name, connection, store)?
+            }
+            Cluster::Own => registry_url(request, store)?,
+        };
         Ok(Self {
+            name: cluster.name().map(str::to_owned),
             secure,
             sasl,
             insecure_certs,
             timeout_ms,
-            registry_url: registry_url(request, store)?,
+            registry_url,
         })
+    }
+
+    /// An avro codec with nowhere to read its schema from, said where the registry belongs.
+    pub(crate) fn no_registry(&self) -> PremanError {
+        let remedy = match &self.name {
+            Some(name) => format!(
+                "add schemaRegistry: {{url: <registry>}} to the connection \"{name}\" in .postman/connections.yaml"
+            ),
+            None => "set schema: {source: url, url: <registry>} on the request".to_owned(),
+        };
+        PremanError::new("an avro codec needs a schema registry").with_details([remedy])
     }
 
     pub(crate) fn certs<'a>(&'a self, options: &'a RunOptions<'_>) -> &'a TlsCertOptions {
@@ -507,6 +488,10 @@ impl Connection {
         self.secure.then(|| self.certs(options))
     }
 
+    pub(crate) fn has_registry(&self) -> bool {
+        self.registry_url.is_some()
+    }
+
     pub(crate) fn registry<'a>(&'a self, options: &'a RunOptions<'_>) -> Option<Registry<'a>> {
         self.registry_url.as_deref().map(|url| Registry {
             url,
@@ -514,6 +499,65 @@ impl Connection {
             timeout_ms: self.timeout_ms,
         })
     }
+}
+
+/// The login of the request's own `auth`, or of the folder it inherits from.
+fn own_login(
+    entry: &RequestEntry,
+    request: &Yaml,
+    store: &VariableStore,
+    warnings: &mut Vec<String>,
+) -> Result<Option<SaslCredentials>, PremanError> {
+    let auth = resolve_auth(entry, own_auth(request));
+    let inherited = auth
+        .as_ref()
+        .filter(|auth| auth.origin.level != ScriptLevel::Request);
+    let rendered = render_sasl(
+        auth.as_ref().map(|auth| &auth.auth),
+        store,
+        &mut SharedFaker,
+    )
+    .map_err(|mut error| {
+        // The block is not in the request's file, so the error says where to look.
+        if let Some(auth) = inherited {
+            error
+                .details
+                .push(format!("auth inherited from {}", auth.origin.label));
+            let kind = auth
+                .auth
+                .get(TYPE_FIELD)
+                .and_then(|kind| kind.as_str())
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase();
+            if !KAFKA_AUTH_TYPES.contains(&kind.as_str()) {
+                error.details.push(INHERITED_AUTH_REMEDY.to_owned());
+            }
+        }
+        error
+    })?;
+    if let Some(auth) = inherited {
+        warnings.insert(0, format!("auth inherited from {}", auth.origin.label));
+    }
+    Ok(rendered)
+}
+
+fn sasl_of(credentials: SaslCredentials) -> Result<Sasl, PremanError> {
+    let mechanism = SaslMechanism::parse(&credentials.mechanism).ok_or_else(|| {
+        PremanError::new(format!(
+            "SASL mechanism \"{}\" is not supported",
+            credentials.mechanism
+        ))
+        .with_details([format!(
+            "supported mechanisms: {}",
+            SASL_MECHANISMS.join(", ")
+        )])
+    })?;
+    Ok(Sasl {
+        mechanism,
+        username: credentials.username,
+        password: credentials.password,
+    })
 }
 
 /// The topics of the cluster a Kafka request names, for a topic picker. Its scripts do not run:
@@ -524,8 +568,10 @@ pub(crate) fn list_topics(
     request: &Yaml,
     store: &VariableStore,
 ) -> Result<Vec<KafkaTopic>, PremanError> {
-    let brokers = resolve_brokers(entry, &string_list(field(request, URL_FIELD)), store)?;
-    let connection = Connection::resolve(options, entry, request, store, &mut Vec::new())?;
+    let cluster = Cluster::of(options, entry, request, store)?;
+    let brokers = cluster.brokers(entry, request, store)?;
+    let connection =
+        Connection::resolve(options, entry, request, store, &cluster, &mut Vec::new())?;
     let timeout = Duration::from_millis(connection.timeout_ms);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -597,6 +643,7 @@ type SchemaCache = HashMap<String, RegistrySchema>;
 
 /// Where Avro schemas come from, for every message of one run.
 struct Codecs<'r, 'c> {
+    connection: &'r Connection,
     registry: Option<&'r Registry<'r>>,
     schemas: &'c mut SchemaCache,
 }
@@ -959,11 +1006,9 @@ fn encode_part(
             protobuf::encode_message(&schema, &message, &value).map_err(PremanError::new)?
         }
         AVRO_FORMAT => {
-            let registry = codecs.registry.ok_or_else(|| {
-                PremanError::new("an avro codec needs a schema registry").with_details([
-                    "set schema: {source: url, url: <registry>} on the request".to_owned(),
-                ])
-            })?;
+            let registry = codecs
+                .registry
+                .ok_or_else(|| codecs.connection.no_registry())?;
             let schema_id = match codec.get(SCHEMA_ID_FIELD) {
                 Some(Yaml::Num(n))
                     if n.fract() == 0.0 && *n >= 0.0 && *n <= f64::from(u32::MAX) =>
@@ -1033,6 +1078,7 @@ mod tests {
 
     fn connection(timeout_ms: u64) -> Connection {
         Connection {
+            name: None,
             secure: false,
             sasl: None,
             insecure_certs: None,

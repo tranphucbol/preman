@@ -35,7 +35,7 @@ fn path_of(url: &str, base_dir: &Path) -> PathBuf {
 
 /// A connection test (record 134): the file opens as a database, nothing runs in it.
 pub(crate) fn probe(query: &Query) -> Result<String, PremanError> {
-    let path = path_of(&query.url, &query.base_dir);
+    let path = path_of(query.url.as_str(), &query.base_dir);
     if path.as_os_str() != MEMORY && !path.is_file() {
         return Err(
             PremanError::new(format!("no SQLite file at {}", path.display()))
@@ -46,7 +46,7 @@ pub(crate) fn probe(query: &Query) -> Result<String, PremanError> {
         &path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .map_err(|error| crate::unreachable(Dialect::Sqlite, &query.url, error))?;
+    .map_err(|error| query.unreachable(Dialect::Sqlite, error))?;
     Ok(format!("{SERVER_PREFIX} {}", rusqlite::version()))
 }
 
@@ -55,7 +55,7 @@ pub(crate) async fn execute<F: Finish>(
     stop: &mut Stop<'_>,
     finish: &mut F,
 ) -> Result<SqlResult, PremanError> {
-    let path = path_of(&query.url, &query.base_dir);
+    let path = path_of(query.url.as_str(), &query.base_dir);
     if path.as_os_str() != MEMORY && !path.is_file() {
         return Err(
             PremanError::new(format!("no SQLite file at {}", path.display()))
@@ -66,7 +66,7 @@ pub(crate) async fn execute<F: Finish>(
         &path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .map_err(|error| crate::unreachable(Dialect::Sqlite, &query.url, error))?;
+    .map_err(|error| query.unreachable(Dialect::Sqlite, error))?;
     let interrupt = connection.get_interrupt_handle();
     let sql = query.bound.sql.clone();
     let params = query.bound.params.clone();

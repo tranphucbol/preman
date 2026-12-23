@@ -1,31 +1,31 @@
-//! A connection's tab (record 134): the bar with its database and its connection string, the
-//! fields that are the same string taken apart, the test, the requests that name it, and its
-//! YAML.
+//! A connection's tab (records 134 and 137): the bar with its type and where it connects, the
+//! fields of its kind, the test, the requests that name it, and its YAML.
 //!
-//! The url is the one value. A field commits by rewriting its span of the url, and the url
-//! commits by being read back into the fields, so neither can drift from the other.
+//! A database is one url. A field commits by rewriting its span of the url, and the url
+//! commits by being read back into the fields, so neither can drift from the other. A Kafka
+//! cluster is one value per field.
 
 use dioxus::prelude::*;
 use protocol::connection::url::{self, Database, Tls, UrlParts};
-use protocol::connection::{ConnectionTest, ConnectionUse, VariableSource};
+use protocol::connection::{ConnectionKind, ConnectionSpec, ConnectionTest, ConnectionUse, VariableSource};
 use protocol::{DialogAsk, EngineCall};
 
 use crate::bridge;
-use crate::connections::{self, database_mark};
+use crate::connections::{self, connection_mark, database_mark};
 use crate::controls::{
     Button, Choice, Field, IconButton, Labelled, Select, TabTrigger, Variant, hint, notice, tone_tag,
 };
 use crate::dom;
 use crate::editor::{CodeEditor, EditorEvent};
 use crate::icons::{self, CARET_SIZE, ICON_SIZE, glyph};
-use crate::method::{SQL_CLASS, SQL_LABEL};
 use crate::model::body::CodeLanguage;
 use crate::model::connection::{
-    self, Draft, LABEL, NAME, NEW_TITLE, Part, TLS_ENCRYPT, TLS_OFF, TLS_VERIFY, Tested, URL, changed_since,
-    default_port_label, in_environment, is_new_tab, literal_password, not_tested_since, password_token, shown_url,
-    source_note, source_phrase, tls_value, tls_written_label, typed_url, use_location, uses_through, with_database,
-    with_part, with_tls, yaml_of,
+    self, BROKERS, Draft, KIND, LABEL, NAME, NEW_TITLE, PASSWORD, Part, REGISTRY, SASL, SASL_NONE, TLS, TLS_ENCRYPT,
+    TLS_OFF, TLS_VERIFY, Tested, URL, USERNAME, changed_since, default_port_label, in_environment, is_literal,
+    is_new_tab, not_tested_since, shown_url, source_note, source_phrase, tls_value, tls_written_label, typed_brokers,
+    typed_url, use_location, uses_through, with_database, with_part, with_tls, yaml_of,
 };
+use crate::model::kafka::MECHANISMS;
 use crate::model::response::Tone;
 use crate::model::tabs::{SubTab, SubTabEntry};
 use crate::request_editor::{DocumentBanners, SAVE_LABEL, SAVED_LABEL, load_failure};
@@ -55,15 +55,19 @@ const URL_PLACEHOLDER: &str = "Paste a connection string, or fill in the fields"
 const DATABASE_LABEL: &str = "Database";
 const TEST_LABEL: &str = "Test";
 const NAME_LABEL: &str = "Name";
-const NAME_PLACEHOLDER: &str = "orders_db";
 const LABEL_LABEL: &str = "Label";
-const LABEL_PLACEHOLDER: &str = "Optional";
+const OPTIONAL: &str = "Optional";
 const TLS_LABEL: &str = "TLS";
 const BROWSE_LABEL: &str = "Browse";
 const LITERAL_WARNING: &str = "This password is written into .postman/connections.yaml, which goes into git.";
 const MOVE_LABEL: &str = "Move to personal environment";
 const MOVE_NEEDS_PERSONAL: &str = "Select a personal environment to move it";
-const BEFORE_TEST: &str = "Test reaches the database once and closes the connection.";
+const BROKERS_LABEL: &str = "Brokers";
+const BROKERS_PLACEHOLDER: &str = "localhost:9092, localhost:9093";
+const KAFKA_PORT: &str = "9092";
+const SASL_LABEL: &str = "SASL";
+const NO_SASL: &str = "None";
+const REGISTRY_LABEL: &str = "Schema registry";
 const TESTING: &str = "Testing";
 const ENVIRONMENT_CHANGED: &str = "Not tested since the environment changed.";
 const CONNECTED: &str = "CONNECTED";
@@ -78,6 +82,18 @@ const NOTE_WARN: &str = "text-2xs text-warn";
 const KEY: &str = "text-xs text-ink-faint";
 const VALUE: &str = "min-w-0 text-xs text-ink";
 const MONO_VALUE: &str = "min-w-0 truncate font-mono text-xs text-ink";
+const WARN_VALUE: &str = "min-w-0 text-xs text-warn";
+
+/// What each kind shows before it is filled in: an example name, and what a test will do.
+fn examples(kind: ConnectionKind) -> (&'static str, &'static str) {
+    match kind {
+        ConnectionKind::Sql => ("orders_db", "Test reaches the database once and closes the connection."),
+        ConnectionKind::Kafka => (
+            "orders_events",
+            "Test reaches the brokers once and closes the connection.",
+        ),
+    }
+}
 
 /// The tab of one connection.
 #[component]
@@ -112,7 +128,7 @@ pub fn ConnectionEditor(node_id: String) -> Element {
         if fresh || saved_name.is_empty() {
             return Ok(Vec::new());
         }
-        bridge::engine::<Vec<ConnectionUse>>(EngineCall::SqlConnectionUsedBy {
+        bridge::engine::<Vec<ConnectionUse>>(EngineCall::ConnectionUsedBy {
             name: saved_name,
             environment,
         })
@@ -130,7 +146,7 @@ pub fn ConnectionEditor(node_id: String) -> Element {
         _ => rsx! {
             div { class: "flex min-h-0 flex-1 flex-col overflow-y-auto",
                 ConnectionForm { node_id: node_id.clone(), draft: draft.clone(), environment: environment.clone() }
-                TestPane { node_id: node_id.clone(), url: draft.url.clone(), environment: environment.clone() }
+                TestPane { node_id: node_id.clone(), kind: draft.kind, spec: draft.spec(), environment: environment.clone() }
             }
         },
     };
@@ -192,7 +208,7 @@ fn set(workspace: WorkspaceStore, node_id: &str, key: &str, value: &str) {
     tabs.write().set_field(node_id, connection::edit(key, value));
 }
 
-/// The database, the connection string, Test and Save.
+/// The type, where it connects, Test and Save.
 #[component]
 fn ConnectionBar(node_id: String, draft: Draft, dirty: bool, fresh: bool) -> Element {
     let workspace = use_context::<WorkspaceStore>();
@@ -205,24 +221,42 @@ fn ConnectionBar(node_id: String, draft: Draft, dirty: bool, fresh: bool) -> Ele
         .read()
         .get(&node_id)
         .is_some_and(|tested| tested.outcome.is_none());
-    let mut choices: Vec<Choice> = Database::CHOICES
-        .into_iter()
-        .chain(database.filter(|database| !Database::CHOICES.contains(database)))
-        .map(|choice| Choice {
-            mark: Some(database_mark(Some(choice.slug()))),
-            end: Some(default_port_label(choice)),
-            ..Choice::new(choice.slug(), choice.label())
-        })
-        .collect();
-    choices.sort_by_key(|choice| Database::CHOICES.iter().position(|each| each.slug() == choice.value));
+    let kind = draft.kind;
+    let mut choices: Vec<Choice> = Vec::new();
+    // A saved connection keeps its kind; a database can still become another database.
+    if fresh || kind == ConnectionKind::Sql {
+        choices.extend(
+            Database::CHOICES
+                .into_iter()
+                .chain(database.filter(|database| !Database::CHOICES.contains(database)))
+                .map(|choice| Choice {
+                    mark: Some(database_mark(Some(choice.slug()))),
+                    end: Some(default_port_label(choice)),
+                    ..Choice::new(choice.slug(), choice.label())
+                }),
+        );
+    }
+    let databases = choices.len();
+    if fresh || kind == ConnectionKind::Kafka {
+        choices.push(Choice {
+            mark: Some(connection_mark(ConnectionKind::Kafka, None)),
+            end: Some(KAFKA_PORT.to_owned()),
+            ..Choice::new(ConnectionKind::Kafka.name(), ConnectionKind::Kafka.label())
+        });
+    }
+    let picked = match kind {
+        ConnectionKind::Sql => database.map(Database::slug).unwrap_or_default(),
+        other => other.name(),
+    };
     let current = draft.url.clone();
     rsx! {
         div { class: "flex shrink-0 items-center gap-1.5 border-b border-line px-gutter py-2", "data-alert-anchor": "",
             Select {
                 id: "connection-kind",
                 label: DATABASE_LABEL,
-                value: database.map(Database::slug).unwrap_or_default().to_owned(),
+                value: picked,
                 choices,
+                separator_before: databases,
                 placeholder: rsx! {
                     {database_mark(None)}
                     span { "{DATABASE_LABEL}" }
@@ -232,49 +266,67 @@ fn ConnectionBar(node_id: String, draft: Draft, dirty: bool, fresh: bool) -> Ele
                     let current = current.clone();
                     move |slug: String| {
                         if let Some(database) = Database::CHOICES.into_iter().find(|each| each.slug() == slug) {
+                            set(workspace, &node_id, KIND, ConnectionKind::Sql.name());
                             set(workspace, &node_id, URL, &with_database(&current, database));
+                        } else {
+                            set(workspace, &node_id, KIND, &slug);
                         }
                     }
                 },
             }
             div { class: "relative min-w-0 flex-1",
-                Field {
-                    id: "connection-url",
-                    value: shown_url(&current),
-                    placeholder: URL_PLACEHOLDER,
-                    label: URL_LABEL,
-                    mono: true,
-                    on_token: move |token: ClickedToken| clicked.set(Some(token)),
-                    on_edit: {
-                        let node_id = node_id.clone();
-                        let current = current.clone();
-                        move |typed: String| {
-                            // A url pasted into an empty field fills the fields at once; one typed
-                            // a key at a time waits for its commit.
-                            let pasted = typed.len() > *typed_length.peek() + 1;
-                            typed_length.set(typed.len());
-                            if pasted
-                                && current.is_empty()
-                                && url::parse(&typed).is_some_and(|parts| parts.database.is_some())
-                            {
-                                set(workspace, &node_id, URL, &typed);
-                                spawn(async {
-                                    dom::next_frame_within().await;
-                                    dom::focus("#connection-url");
-                                });
+                if kind == ConnectionKind::Kafka {
+                    Field {
+                        id: "connection-brokers",
+                        value: draft.brokers.clone(),
+                        placeholder: BROKERS_PLACEHOLDER,
+                        label: BROKERS_LABEL,
+                        mono: true,
+                        on_token: move |token: ClickedToken| clicked.set(Some(token)),
+                        on_commit: {
+                            let node_id = node_id.clone();
+                            move |typed: String| set(workspace, &node_id, BROKERS, &typed_brokers(&typed))
+                        },
+                    }
+                } else {
+                    Field {
+                        id: "connection-url",
+                        value: shown_url(&current),
+                        placeholder: URL_PLACEHOLDER,
+                        label: URL_LABEL,
+                        mono: true,
+                        on_token: move |token: ClickedToken| clicked.set(Some(token)),
+                        on_edit: {
+                            let node_id = node_id.clone();
+                            let current = current.clone();
+                            move |typed: String| {
+                                // A url pasted into an empty field fills the fields at once; one typed
+                                // a key at a time waits for its commit.
+                                let pasted = typed.len() > *typed_length.peek() + 1;
+                                typed_length.set(typed.len());
+                                if pasted
+                                    && current.is_empty()
+                                    && url::parse(&typed).is_some_and(|parts| parts.database.is_some())
+                                {
+                                    set(workspace, &node_id, URL, &typed);
+                                    spawn(async {
+                                        dom::next_frame_within().await;
+                                        dom::focus("#connection-url");
+                                    });
+                                }
                             }
-                        }
-                    },
-                    on_commit: {
-                        let node_id = node_id.clone();
-                        let current = current.clone();
-                        move |typed: String| {
-                            let next = typed_url(typed.trim(), &current);
-                            if next != current {
-                                set(workspace, &node_id, URL, &next);
+                        },
+                        on_commit: {
+                            let node_id = node_id.clone();
+                            let current = current.clone();
+                            move |typed: String| {
+                                let next = typed_url(typed.trim(), &current);
+                                if next != current {
+                                    set(workspace, &node_id, URL, &next);
+                                }
                             }
-                        }
-                    },
+                        },
+                    }
                 }
                 for token in clicked().into_iter() {
                     TokenBox { key: "{token.name}", clicked: token.clone(), on_dismiss: move |()| clicked.set(None) }
@@ -283,7 +335,7 @@ fn ConnectionBar(node_id: String, draft: Draft, dirty: bool, fresh: bool) -> Ele
             Button {
                 id: "connection-test",
                 variant: Variant::Primary,
-                disabled: current.trim().is_empty() || running,
+                disabled: draft.reaches_nothing() || running,
                 onclick: {
                     let node_id = node_id.clone();
                     move |_| connections::test(workspace, session, &node_id)
@@ -294,7 +346,7 @@ fn ConnectionBar(node_id: String, draft: Draft, dirty: bool, fresh: bool) -> Ele
             IconButton {
                 id: "connection-save",
                 label: if dirty || fresh { SAVE_LABEL } else { SAVED_LABEL },
-                disabled: !(dirty || fresh) || draft.name.trim().is_empty() || current.trim().is_empty(),
+                disabled: !(dirty || fresh) || draft.name.trim().is_empty() || draft.reaches_nothing(),
                 onclick: {
                     let node_id = node_id.clone();
                     move |_| session.save(workspace, &node_id)
@@ -305,28 +357,31 @@ fn ConnectionBar(node_id: String, draft: Draft, dirty: bool, fresh: bool) -> Ele
     }
 }
 
-/// Name and label, then the url's parts for its database.
+/// Name and label, then the fields of its kind.
 #[component]
 fn ConnectionForm(node_id: String, draft: Draft, environment: Option<String>) -> Element {
     let workspace = use_context::<WorkspaceStore>();
     let session = use_context::<SessionStore>();
     let variables = session.variable_writes;
-    let current = draft.url.clone();
+    let current = draft.spec();
     let sources = use_resource(use_reactive!(|current, environment| async move {
         let _ = variables();
-        if url::token_names(&current).is_empty() {
+        if current.token_names().is_empty() {
             return Vec::new();
         }
-        bridge::engine::<Vec<VariableSource>>(EngineCall::SqlConnectionSources {
-            url: current,
+        bridge::engine::<Vec<VariableSource>>(EngineCall::ConnectionSources {
+            spec: current,
             environment,
         })
         .await
         .unwrap_or_default()
     }));
     let sources = sources.read().clone().unwrap_or_default();
-    let parts = draft.parts();
-    let whole = url::token_name(draft.url.trim()).map(str::to_owned);
+    let database = draft.kind == ConnectionKind::Sql;
+    let parts = draft.parts().filter(|parts| database && parts.database.is_some());
+    let whole = url::token_name(draft.url.trim())
+        .filter(|_| database)
+        .map(str::to_owned);
     rsx! {
         div { id: "connection-form", class: FORM,
             div { class: "col-span-3",
@@ -334,7 +389,7 @@ fn ConnectionForm(node_id: String, draft: Draft, environment: Option<String>) ->
                     Field {
                         id: "connection-name",
                         value: draft.name.clone(),
-                        placeholder: NAME_PLACEHOLDER,
+                        placeholder: examples(draft.kind).0,
                         label: NAME_LABEL,
                         mono: true,
                         on_commit: {
@@ -349,7 +404,7 @@ fn ConnectionForm(node_id: String, draft: Draft, environment: Option<String>) ->
                     Field {
                         id: "connection-label",
                         value: draft.label.clone(),
-                        placeholder: LABEL_PLACEHOLDER,
+                        placeholder: OPTIONAL,
                         label: LABEL_LABEL,
                         on_commit: {
                             let node_id = node_id.clone();
@@ -361,8 +416,10 @@ fn ConnectionForm(node_id: String, draft: Draft, environment: Option<String>) ->
             if let Some(token) = whole {
                 WholeUrl { token, sources: sources.clone(), environment: environment.clone() }
             }
-            if let Some(parts) = parts.filter(|parts| parts.database.is_some()) {
-                UrlFields { node_id: node_id.clone(), url: draft.url.clone(), parts, sources, environment }
+            if draft.kind == ConnectionKind::Kafka {
+                KafkaFields { node_id, draft, sources, environment }
+            } else if let Some(parts) = parts {
+                UrlFields { node_id, url: draft.url.clone(), parts, sources, environment }
             }
         }
     }
@@ -453,48 +510,44 @@ fn UrlFields(
     }
     let tls = parts.tls();
     let tls_current = tls_value(&tls);
-    let mut tls_choices = vec![
-        Choice::new(TLS_OFF, "Off"),
-        Choice::new(TLS_ENCRYPT, "Encrypt"),
-        Choice::new(TLS_VERIFY, "Verify identity"),
-    ];
-    if let Tls::Written(written) = &tls {
-        tls_choices.push(Choice::new(tls_current.clone(), tls_written_label(written)));
-    }
+    let written = match &tls {
+        Tls::Written(written) => Some(tls_written_label(written)),
+        _ => None,
+    };
     rsx! {
         {field(Part::Host, "col-span-4", true)}
         {field(Part::Port, "col-span-2", true)}
         {field(Part::User, "col-span-2", true)}
         PasswordField {
-            node_id: node_id.clone(),
-            url: url.clone(),
-            parts: parts.clone(),
+            value: parts.password.clone(),
             sources,
             environment,
+            on_commit: {
+                let node_id = node_id.clone();
+                let url = url.clone();
+                move |typed: String| {
+                    if let Some(next) = with_part(&url, Part::Password, &typed) {
+                        set(workspace, &node_id, URL, &next);
+                    }
+                }
+            },
         }
         {field(Part::Database, "col-span-2", true)}
-        if literal_password(&url) {
+        if is_literal(&parts.password) {
             LiteralWarning { node_id: node_id.clone() }
         }
-        div { class: "col-span-2",
-            Labelled { label: TLS_LABEL, id: "connection-tls",
-                Select {
-                    id: "connection-tls",
-                    label: TLS_LABEL,
-                    value: tls_current,
-                    choices: tls_choices,
-                    full: true,
-                    on_change: {
-                        let node_id = node_id.clone();
-                        let url = url.clone();
-                        move |value: String| {
-                            if let Some(next) = with_tls(&url, &value) {
-                                set(workspace, &node_id, URL, &next);
-                            }
-                        }
-                    },
+        TlsField {
+            value: tls_current,
+            written,
+            on_change: {
+                let node_id = node_id.clone();
+                let url = url.clone();
+                move |value: String| {
+                    if let Some(next) = with_tls(&url, &value) {
+                        set(workspace, &node_id, URL, &next);
+                    }
                 }
-            }
+            },
         }
         if postgres {
             {field(Part::Schema, "col-span-2", true)}
@@ -521,42 +574,126 @@ fn browse(workspace: WorkspaceStore, node_id: String, url: String) {
     });
 }
 
+/// Off, Encrypt or Verify identity, and a mode only the file names.
+#[component]
+fn TlsField(value: String, #[props(default)] written: Option<String>, on_change: EventHandler<String>) -> Element {
+    let mut choices = vec![
+        Choice::new(TLS_OFF, "Off"),
+        Choice::new(TLS_ENCRYPT, "Encrypt"),
+        Choice::new(TLS_VERIFY, "Verify identity"),
+    ];
+    choices.extend(written.map(|label| Choice::new(value.clone(), label)));
+    rsx! {
+        div { class: "col-span-2",
+            Labelled { label: TLS_LABEL, id: "connection-tls",
+                Select {
+                    id: "connection-tls",
+                    label: TLS_LABEL,
+                    value,
+                    choices,
+                    full: true,
+                    on_change,
+                }
+            }
+        }
+    }
+}
+
+/// A cluster's fields under its brokers: the SASL login, TLS and the schema registry.
+#[component]
+fn KafkaFields(node_id: String, draft: Draft, sources: Vec<VariableSource>, environment: Option<String>) -> Element {
+    let workspace = use_context::<WorkspaceStore>();
+    let node_id = use_memo(use_reactive!(|node_id| node_id));
+    let write = move |key: &str, value: &str| set(workspace, &node_id.peek(), key, value);
+    let login = draft.sasl != SASL_NONE;
+    let mut mechanisms = vec![Choice::new(SASL_NONE, NO_SASL)];
+    mechanisms.extend(MECHANISMS.map(|(value, label)| Choice::new(value, label)));
+    // A mechanism written as a variable, or in other letters, stays on the list as the file has it.
+    if !mechanisms.iter().any(|choice| choice.value == draft.sasl) {
+        mechanisms.push(Choice::new(draft.sasl.clone(), draft.sasl.clone()));
+    }
+    let registry = draft.registry.clone();
+    rsx! {
+        div { class: "col-span-2",
+            Labelled { label: SASL_LABEL, id: "connection-sasl",
+                Select {
+                    id: "connection-sasl",
+                    label: SASL_LABEL,
+                    value: draft.sasl.clone(),
+                    choices: mechanisms,
+                    full: true,
+                    on_change: move |next: String| write(SASL, &next),
+                }
+            }
+        }
+        if login {
+            div { class: "col-span-2",
+                Labelled { label: Part::User.label(), id: Part::User.id(),
+                    Field {
+                        id: Part::User.id(),
+                        value: draft.username.clone(),
+                        label: Part::User.label(),
+                        mono: true,
+                        on_commit: move |typed: String| write(USERNAME, typed.trim()),
+                    }
+                }
+            }
+            PasswordField {
+                value: draft.password.clone(),
+                sources,
+                environment,
+                on_commit: move |typed: String| write(PASSWORD, &typed),
+            }
+        } else {
+            div { class: "col-span-4" }
+        }
+        if login && is_literal(&draft.password) {
+            LiteralWarning { node_id: node_id() }
+        }
+        TlsField { value: draft.tls_shown().to_owned(), on_change: move |next: String| write(TLS, &next) }
+        div { class: "col-span-4",
+            Labelled { label: REGISTRY_LABEL, id: "connection-registry",
+                Field {
+                    id: "connection-registry",
+                    value: shown_url(&registry),
+                    placeholder: OPTIONAL,
+                    label: REGISTRY_LABEL,
+                    mono: true,
+                    on_commit: move |typed: String| write(REGISTRY, &typed_url(typed.trim(), &registry)),
+                }
+            }
+        }
+    }
+}
+
 /// The password: a `{{variable}}` with the layer it comes from, or a literal, masked.
 #[component]
 fn PasswordField(
-    node_id: String,
-    url: String,
-    parts: UrlParts,
+    value: String,
     sources: Vec<VariableSource>,
     environment: Option<String>,
+    on_commit: EventHandler<String>,
 ) -> Element {
-    let workspace = use_context::<WorkspaceStore>();
     let mut clicked = use_signal(|| None::<ClickedToken>);
-    let password = parts.password.clone();
-    let token = password_token(&parts).map(str::to_owned);
-    let literal = !password.is_empty() && token.is_none() && url::token_names(&password).is_empty();
-    let note = token.as_ref().and_then(|token| {
+    let note = url::token_name(&value).and_then(|token| {
         sources
             .iter()
-            .find(|source| &source.token == token)
+            .find(|source| source.token == token)
             .map(|source| source_note(source, environment.as_deref()))
     });
+    let secret = is_literal(&value);
     let part = Part::Password;
     rsx! {
         div { class: "relative col-span-2",
             Labelled { label: part.label(), id: part.id(),
                 Field {
                     id: part.id(),
-                    value: password,
+                    value,
                     label: part.label(),
                     mono: true,
-                    secret: literal,
+                    secret,
                     on_token: move |token: ClickedToken| clicked.set(Some(token)),
-                    on_commit: move |typed: String| {
-                        if let Some(next) = with_part(&url, part, &typed) {
-                            set(workspace, &node_id, URL, &next);
-                        }
-                    },
+                    on_commit,
                 }
                 if let Some((note, warn)) = note {
                     p { id: "connection-password-note", class: if warn { NOTE_WARN } else { NOTE }, "{note}" }
@@ -602,16 +739,16 @@ fn LiteralWarning(node_id: String) -> Element {
     }
 }
 
-/// The lower pane, where a request's response sits: what the last test of this url found.
+/// The lower pane, where a request's response sits: what the last test of this connection found.
 #[component]
-fn TestPane(node_id: String, url: String, environment: Option<String>) -> Element {
+fn TestPane(node_id: String, kind: ConnectionKind, spec: ConnectionSpec, environment: Option<String>) -> Element {
     let workspace = use_context::<WorkspaceStore>();
     let tested: Option<Tested> = workspace.connection_tests.read().get(&node_id).cloned();
     let body = match &tested {
-        None => TestBody::Note(BEFORE_TEST.to_owned()),
+        None => TestBody::Note(examples(kind).1.to_owned()),
         Some(tested) if tested.outcome.is_none() => TestBody::Note(TESTING.to_owned()),
-        Some(tested) if tested.url != url => TestBody::Note(not_tested_since(
-            changed_since(&tested.url, &url).unwrap_or("connection string"),
+        Some(tested) if tested.spec != spec => TestBody::Note(not_tested_since(
+            changed_since(&tested.spec, &spec).unwrap_or("connection string"),
         )),
         Some(tested) if tested.environment != environment => TestBody::Note(ENVIRONMENT_CHANGED.to_owned()),
         Some(tested) => match tested.outcome.clone() {
@@ -659,23 +796,19 @@ enum TestBody {
     Refused(String),
 }
 
-/// A passed test: the server, where it was reached, and what TLS did.
+/// A passed test: what answered, where, and what TLS did. A part that failed on its own, a schema
+/// registry, warns in its row.
 #[component]
 fn Reached(test: ConnectionTest) -> Element {
-    // A SQLite file has no TLS to report, so its row is left off.
-    let rows = [
-        Some(("Server", test.server.clone().unwrap_or_default(), false)),
-        Some(("Reached", test.reached.clone().unwrap_or_default(), true)),
-        test.tls.clone().map(|tls| ("TLS", tls, false)),
-    ]
-    .into_iter()
-    .flatten();
     rsx! {
         dl { id: "connection-test-result", class: "grid grid-cols-[9rem_1fr] gap-x-3 gap-y-2 p-gutter",
-            for (key , value , mono) in rows {
-                Fragment { key: "{key}",
-                    dt { class: KEY, "{key}" }
-                    dd { class: if mono { MONO_VALUE } else { VALUE }, "{value}" }
+            for row in test.facts.rows() {
+                Fragment { key: "{row.label}",
+                    dt { class: KEY, "{row.label}" }
+                    dd {
+                        class: if row.warning { WARN_VALUE } else if row.label == "Reached" { MONO_VALUE } else { VALUE },
+                        "{row.value}"
+                    }
                 }
             }
         }
@@ -687,6 +820,11 @@ fn Reached(test: ConnectionTest) -> Element {
 fn Failed(test: ConnectionTest, environment: Option<String>) -> Element {
     let session = use_context::<SessionStore>();
     let variable = test.variable.clone();
+    let verb = if test.field.as_deref() == Some(BROKERS) {
+        "are"
+    } else {
+        "is"
+    };
     let sentence = variable.as_ref().zip(test.field.as_ref()).map(|(variable, field)| {
         (
             field.clone(),
@@ -702,7 +840,7 @@ fn Failed(test: ConnectionTest, environment: Option<String>) -> Element {
             }
             if let Some((field, token, phrase)) = sentence {
                 p { class: "mt-1.5 text-xs text-ink-dim",
-                    "The {field} is "
+                    "The {field} {verb} "
                     {token_pill(&token)}
                     " {phrase}."
                 }
@@ -741,17 +879,17 @@ fn UsedByPane(name: String, environment: Option<String>, uses: Option<Result<Vec
     rsx! {
         div { id: "connection-used-by", class: "flex min-h-0 flex-1 flex-col overflow-y-auto py-1",
             ul { class: "flex flex-col",
-                for used in uses.iter().cloned() {
+                for (used , (verb , class)) in uses.iter().map(|used| (used.clone(), connections::use_verb(workspace, used))) {
                     li { key: "{used.id}",
                         button {
                             r#type: "button",
-                            class: "flex h-row w-full min-w-0 items-center gap-2 pr-gutter text-left hover:bg-hover",
+                            class: "flex h-row w-full min-w-0 items-center gap-2 px-gutter text-left hover:bg-hover",
                             "data-request": "{used.id}",
                             onclick: {
                                 let id = used.id.clone();
                                 move |_| open_node(workspace, &id)
                             },
-                            span { class: "shrink-0 pr-1 text-right font-mono text-2xs {SQL_CLASS}", style: "width: 7ch", "{SQL_LABEL}" }
+                            span { class: "shrink-0 text-right font-mono text-2xs {class}", style: "width: 7ch", "{verb}" }
                             span { class: "min-w-0 flex-1 truncate text-xs text-ink", "{used.name}" }
                             span { class: "shrink-0 text-2xs text-ink-faint", "{use_location(&used)}" }
                         }
@@ -759,7 +897,7 @@ fn UsedByPane(name: String, environment: Option<String>, uses: Option<Result<Vec
                 }
             }
             if let Some(token) = through {
-                p { id: "connection-used-by-note", class: "mt-2 pr-gutter text-xs text-ink-faint", style: "padding-left: calc(7ch + 0.75rem)",
+                p { id: "connection-used-by-note", class: "mt-2 pr-gutter text-xs text-ink-faint", style: "padding-left: calc(var(--spacing-gutter) + 7ch + 0.5rem)",
                     "Requests that write "
                     {token_pill(&token)}
                     " count here when "
@@ -778,10 +916,7 @@ fn UsedByPane(name: String, environment: Option<String>, uses: Option<Result<Vec
 fn ConnectionYaml(draft: Draft) -> Element {
     let store = use_context::<AppearanceStore>();
     let variant = use_memo(move || (store.preferences)().theme().variant);
-    let shown = Draft {
-        url: shown_url(&draft.url),
-        ..draft
-    };
+    let shown = Draft::from_spec(draft.name.clone(), Some(draft.label.clone()), &draft.spec().masked());
     let read_only = use_signal(|| true);
     rsx! {
         CodeEditor {

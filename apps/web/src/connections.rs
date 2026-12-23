@@ -6,22 +6,46 @@ use std::rc::Rc;
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
-use protocol::connection::{ConnectionDetail, ConnectionPlace, ConnectionTest, ConnectionUse, MovedPassword};
-use protocol::{DocumentKind, EngineCall};
+use protocol::connection::{
+    ConnectionDetail, ConnectionKind, ConnectionPlace, ConnectionTest, ConnectionUse, MovedPassword,
+};
+use protocol::{DocumentKind, EngineCall, SqlHop};
 
+use crate::body_preview::NO_ENVIRONMENT_LABEL;
 use crate::brand::brand_glyph;
 use crate::bridge;
-use crate::icons::ICON_SIZE;
-use crate::model::connection::{
-    self, Draft, NEW_TITLE, Tested, URL, delete_body, document, edit, is_new_tab, tab_id, use_path,
-};
-use crate::model::tabs::SubTab;
+use crate::icons::{self, ICON_SIZE, glyph};
+use crate::method::connection_verb;
+use crate::model::connection::{self, Draft, NEW_TITLE, Tested, delete_body, document, is_new_tab, tab_id, use_path};
+use crate::model::tabs::{SubTab, Tab};
 use crate::session::{Ask, Overlay, SessionStore};
 use crate::workspace::WorkspaceStore;
+
+const KAFKA_MARK: &str = "shrink-0 text-method-kafka";
 
 /// A database's mark: the generic database glyph while the url names no database preman knows.
 pub fn database_mark(database: Option<&str>) -> Element {
     brand_glyph(database, ICON_SIZE, "")
+}
+
+/// A connection's mark: its database's logo, or the glyph its kind of request is drawn with.
+pub fn connection_mark(kind: ConnectionKind, database: Option<&str>) -> Element {
+    match kind {
+        ConnectionKind::Sql => database_mark(database),
+        ConnectionKind::Kafka => glyph(icons::KAFKA_REQUEST, ICON_SIZE, KAFKA_MARK),
+    }
+}
+
+/// The mark of a connection as its tab holds it, saved or not.
+pub fn tab_mark(tab: &Tab) -> Element {
+    let draft = Draft::of(&tab.data().unwrap_or_default());
+    connection_mark(draft.kind, draft.database().map(|database| database.slug()))
+}
+
+/// The mark of a saved connection where it stands now: no database's while its url does not resolve.
+pub fn place_mark(place: &ConnectionPlace) -> Element {
+    let database = place.database.as_deref().filter(|_| place.missing.is_empty());
+    connection_mark(place.spec.kind().unwrap_or(ConnectionKind::Sql), database)
 }
 
 /// The environment the window sends with, which is the one a connection is read and tested in.
@@ -47,7 +71,7 @@ pub fn use_connection_places(workspace: WorkspaceStore, session: SessionStore) {
         }
         spawn(async move {
             if let Ok(places) =
-                bridge::engine::<Vec<ConnectionPlace>>(EngineCall::SqlConnectionPlaces { environment }).await
+                bridge::engine::<Vec<ConnectionPlace>>(EngineCall::ConnectionPlaces { environment }).await
             {
                 let mut connections = workspace.connections;
                 if *connections.peek() != places {
@@ -79,31 +103,33 @@ pub fn open(workspace: WorkspaceStore, session: SessionStore, name: &str) {
 fn load(workspace: WorkspaceStore, session: SessionStore, id: String, name: String) {
     let environment = environment_now(session);
     spawn_forever(async move {
-        let answer = bridge::engine::<ConnectionDetail>(EngineCall::SqlConnectionRead { name, environment }).await;
+        let answer = bridge::engine::<ConnectionDetail>(EngineCall::ConnectionRead { name, environment }).await;
         let mut tabs = workspace.tabs;
         match answer {
             Ok(detail) => tabs.write().loaded(document(
                 &id,
-                &Draft {
-                    name: detail.name,
-                    label: detail.label.unwrap_or_default(),
-                    url: detail.url,
-                },
+                &Draft::from_spec(detail.name, detail.label, &detail.spec),
             )),
             Err(error) => tabs.write().failed(&id, error),
         }
     });
 }
 
-/// A tab for a connection not written yet, on its Connection sub-tab.
-pub fn create(workspace: WorkspaceStore) {
+/// A tab for a connection of `kind` not written yet, on its Connection sub-tab.
+pub fn create(workspace: WorkspaceStore, kind: ConnectionKind) {
     let mut counter = workspace.new_connections;
     counter += 1;
     let id = connection::new_tab_id(counter());
     let mut tabs = workspace.tabs;
     let mut tabs = tabs.write();
     tabs.open_document(&id, NEW_TITLE, DocumentKind::Connection);
-    tabs.loaded(document(&id, &Draft::default()));
+    tabs.loaded(document(
+        &id,
+        &Draft {
+            kind,
+            ..Draft::default()
+        },
+    ));
     tabs.set_sub_tab(&id, SubTab::Connection);
     drop(tabs);
     let mut selected = workspace.selected;
@@ -126,10 +152,10 @@ pub async fn save(session: SessionStore, workspace: WorkspaceStore, node_id: &st
         .map(|saved| Draft::of(&saved.data).name)
         .filter(|name| !name.is_empty() && !is_new_tab(node_id));
     let label = draft.label.trim().to_owned();
-    let written = bridge::engine::<serde_json::Value>(EngineCall::SqlConnectionSave {
+    let written = bridge::engine::<serde_json::Value>(EngineCall::ConnectionSave {
         previous,
         name: draft.name.clone(),
-        url: draft.url.clone(),
+        spec: draft.spec(),
         label: (!label.is_empty()).then(|| label.clone()),
     })
     .await;
@@ -156,14 +182,14 @@ pub async fn save(session: SessionStore, workspace: WorkspaceStore, node_id: &st
     true
 }
 
-/// Tests the url the tab holds now, saved or not, in the active environment.
+/// Tests the connection the tab holds now, saved or not, in the active environment.
 pub fn test(workspace: WorkspaceStore, session: SessionStore, node_id: &str) {
-    let Some(url) = workspace
+    let Some(spec) = workspace
         .tabs
         .peek()
         .get(node_id)
         .and_then(|tab| tab.data())
-        .map(|data| Draft::of(&data).url)
+        .map(|data| Draft::of(&data).spec())
     else {
         return;
     };
@@ -173,14 +199,14 @@ pub fn test(workspace: WorkspaceStore, session: SessionStore, node_id: &str) {
     tests.write().insert(
         node_id.clone(),
         Tested {
-            url: url.clone(),
+            spec: spec.clone(),
             environment: environment.clone(),
             outcome: None,
         },
     );
     spawn_forever(async move {
-        let answer = bridge::engine::<ConnectionTest>(EngineCall::SqlConnectionTest {
-            url: url.clone(),
+        let answer = bridge::engine::<ConnectionTest>(EngineCall::ConnectionTest {
+            spec: spec.clone(),
             environment: environment.clone(),
         })
         .await;
@@ -189,14 +215,14 @@ pub fn test(workspace: WorkspaceStore, session: SessionStore, node_id: &str) {
         if tests
             .peek()
             .get(&node_id)
-            .is_some_and(|tested| tested.url != url || tested.outcome.is_some())
+            .is_some_and(|tested| tested.spec != spec || tested.outcome.is_some())
         {
             return;
         }
         tests.write().insert(
             node_id,
             Tested {
-                url,
+                spec,
                 environment,
                 outcome: Some(answer.map_err(|error| error.message)),
             },
@@ -204,7 +230,7 @@ pub fn test(workspace: WorkspaceStore, session: SessionStore, node_id: &str) {
     });
 }
 
-/// Moves the literal password of the tab's url into the active personal environment. A tab that
+/// Moves the literal password of the tab into the active personal environment. A tab that
 /// was clean is written straight away, so the file stops holding the password; a draft stays a
 /// draft for its Save.
 pub fn move_password(workspace: WorkspaceStore, session: SessionStore, node_id: &str) {
@@ -220,16 +246,17 @@ pub fn move_password(workspace: WorkspaceStore, session: SessionStore, node_id: 
     let clean = !tab.dirty();
     let node_id = node_id.to_owned();
     spawn_forever(async move {
-        let moved = bridge::engine::<MovedPassword>(EngineCall::SqlConnectionMovePassword {
+        let moved = bridge::engine::<MovedPassword>(EngineCall::ConnectionMovePassword {
+            spec: draft.spec(),
             name: draft.name,
-            url: draft.url,
             environment,
         })
         .await;
         match moved {
             Ok(moved) => {
                 let mut tabs = workspace.tabs;
-                tabs.write().set_field(&node_id, edit(URL, &moved.url));
+                let moved = Draft::from_spec(String::new(), None, &moved.spec);
+                tabs.write().set_field(&node_id, moved.password_edit());
                 let mut variables = session.variable_writes;
                 variables += 1;
                 if clean {
@@ -252,7 +279,7 @@ pub fn ask_delete(workspace: WorkspaceStore, session: SessionStore, name: &str) 
     let name = name.to_owned();
     let environment = environment_now(session);
     spawn_forever(async move {
-        let uses = bridge::engine::<Vec<ConnectionUse>>(EngineCall::SqlConnectionUsedBy {
+        let uses = bridge::engine::<Vec<ConnectionUse>>(EngineCall::ConnectionUsedBy {
             name: name.clone(),
             environment,
         })
@@ -262,15 +289,23 @@ pub fn ask_delete(workspace: WorkspaceStore, session: SessionStore, name: &str) 
         session.ask(Ask::Delete {
             title: format!("Delete {name}?"),
             body: delete_body(uses.len()),
-            items: uses.iter().map(use_path).collect(),
+            items: uses
+                .iter()
+                .map(|used| (use_verb(workspace, used), use_path(used)))
+                .collect(),
             on_confirm: Rc::new(move || delete(workspace, session, deleting.clone())),
         });
     });
 }
 
+/// The verb a request naming a connection wears in the sidebar.
+pub fn use_verb(workspace: WorkspaceStore, used: &ConnectionUse) -> (&'static str, &'static str) {
+    connection_verb(workspace.tree.peek().get(&used.id))
+}
+
 fn delete(workspace: WorkspaceStore, session: SessionStore, name: String) {
     spawn_forever(async move {
-        match bridge::engine::<serde_json::Value>(EngineCall::SqlConnectionDelete { name: name.clone() }).await {
+        match bridge::engine::<serde_json::Value>(EngineCall::ConnectionDelete { name: name.clone() }).await {
             Ok(_) => {
                 let id = tab_id(&name);
                 workspace.close(&id);
@@ -287,7 +322,7 @@ fn delete(workspace: WorkspaceStore, session: SessionStore, name: String) {
 pub fn duplicate(workspace: WorkspaceStore, session: SessionStore, name: &str) {
     let name = name.to_owned();
     spawn_forever(async move {
-        match bridge::engine::<String>(EngineCall::SqlConnectionDuplicate { name }).await {
+        match bridge::engine::<String>(EngineCall::ConnectionDuplicate { name }).await {
             Ok(copy) => {
                 wrote(workspace);
                 open(workspace, session, &copy);
@@ -307,26 +342,15 @@ pub fn ask_rename(workspace: WorkspaceStore, session: SessionStore, name: &str) 
         Rc::new(move |to: String| {
             let from = from.clone();
             Box::pin(async move {
-                let environment = environment_now(session);
-                let detail = match bridge::engine::<ConnectionDetail>(EngineCall::SqlConnectionRead {
+                let renamed = bridge::engine::<ConnectionDetail>(EngineCall::ConnectionRename {
                     name: from.clone(),
-                    environment,
+                    renamed: to.clone(),
                 })
-                .await
-                {
+                .await;
+                let detail = match renamed {
                     Ok(detail) => detail,
                     Err(error) => return Some(error.message),
                 };
-                let saved = bridge::engine::<serde_json::Value>(EngineCall::SqlConnectionSave {
-                    previous: Some(from.clone()),
-                    name: to.clone(),
-                    url: detail.url.clone(),
-                    label: detail.label.clone(),
-                })
-                .await;
-                if let Err(error) = saved {
-                    return Some(error.message);
-                }
                 let (old, new) = (tab_id(&from), tab_id(&to));
                 let mut tabs = workspace.tabs;
                 let open = tabs.peek().find(&old).is_some();
@@ -334,11 +358,7 @@ pub fn ask_rename(workspace: WorkspaceStore, session: SessionStore, name: &str) 
                     let mut tabs = tabs.write();
                     tabs.rekey(&old, &new);
                     tabs.retitle(&new, to.clone());
-                    let draft = Draft {
-                        name: to.clone(),
-                        label: detail.label.unwrap_or_default(),
-                        url: detail.url,
-                    };
+                    let draft = Draft::from_spec(to.clone(), detail.label, &detail.spec);
                     let dirty = tabs.get(&new).is_some_and(crate::model::tabs::Tab::dirty);
                     if dirty {
                         // The baseline takes the new name; the draft's own name edit, if any, stays.
@@ -354,4 +374,28 @@ pub fn ask_rename(workspace: WorkspaceStore, session: SessionStore, name: &str) 
             })
         }),
     );
+}
+
+/// The `{{tokens}}` between what a request names and what it reaches, for the card over its bar.
+#[component]
+pub fn ResolvedRows(hops: Vec<SqlHop>, missing: Vec<String>, environment: Option<String>) -> Element {
+    let in_environment = environment
+        .as_deref()
+        .map_or_else(|| format!(" with {NO_ENVIRONMENT_LABEL}"), |name| format!(" in {name}"));
+    rsx! {
+        for hop in hops {
+            p { key: "{hop.token}", "data-hop": "{hop.token}", class: "flex items-baseline gap-1.5 text-2xs text-ink-dim",
+                span { class: "font-mono text-ink", "{{{{{hop.token}}}}}" }
+                span { "is" }
+                span { class: "min-w-0 truncate font-mono text-ink", "{hop.value}" }
+                span { class: "shrink-0", "from {hop.scope}" }
+            }
+        }
+        for name in missing {
+            p { key: "{name}", "data-missing": "{name}", class: "text-2xs text-warn",
+                span { class: "font-mono", "{{{{{name}}}}}" }
+                " is not set{in_environment}"
+            }
+        }
+    }
 }

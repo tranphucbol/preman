@@ -64,6 +64,8 @@ crates/                          the engine; no crate here depends on preman-pro
   preman-errors/                 PremanError and the exit codes
   preman-workspace/              discovery, resources, collections and groups, environments, links,
                                  atomic writes; vendor/ is the google protos every build ships
+  preman-connection/             what a saved connection of each kind is, its passwords, mask and
+                                 checks (record 137); pure, the page builds it too
   preman-yaml/                   reading YAML, splicing one value into it, writing it back, schemas
   preman-json/                   the comment mask every body preman parses runs through
   preman-vars/                   scoped store, {{token}} interpolation, dynamic variables

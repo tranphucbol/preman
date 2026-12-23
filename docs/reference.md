@@ -41,6 +41,10 @@ preman mock [<request or folder>] [options]
 preman mock routes [<request or folder>] [options]
 preman mock calls [--follow] [--limit <n>]
 preman mock calls <id> [--as-command]
+preman connections [list]
+preman connections show|test|duplicate|delete <name>
+preman connections add|edit <name> <fields>
+preman connections rename <name> <new name>
 ```
 
 | Option                           | Behavior                                                                                                                                                             |
@@ -102,6 +106,25 @@ Four belong to `import` alone:
 
 `--dry-run` and `--json` apply to `import` as well: the first prints the document and writes
 nothing, the second prints the plan, the chosen name, the destination, and the written path.
+
+### Connections
+
+`preman connections` works on [`.postman/connections.yaml`](guide/connections.md). `add` and `edit`
+take the fields of the connection's kind, and a field of another kind is an error:
+
+| Option                  | Kind  | Behavior                                                           |
+| ----------------------- | ----- | ------------------------------------------------------------------ |
+| `--kind <kind>`         | any   | `sql` or `kafka`. Defaults to the kind the other fields belong to. |
+| `--label <text>`        | any   | A name to read. An empty one drops it.                             |
+| `--url <url>`           | sql   | The database's url.                                                |
+| `--brokers <host:port>` | kafka | One broker, or several with commas between. Repeatable.            |
+| `--tls <mode>`          | kafka | `off`, `encrypt` (the certificate is not checked) or `verify`.     |
+| `--sasl <mechanism>`    | kafka | `none`, `plain`, `scram-sha-256` or `scram-sha-512`.               |
+| `--username <name>`     | kafka | The SASL username.                                                 |
+| `--password <password>` | kafka | The SASL password. Give a `{{variable}}`: the file is committed.   |
+| `--registry <url>`      | kafka | The schema registry. An empty one drops it.                        |
+
+`--dir`, `--env` and `--json` apply to every form, and the `--ssl-*` options and `-k` to `test`.
 
 ## Reporters
 
@@ -1003,6 +1026,9 @@ machine. `mock routes` and `mock calls` use only `0` and `1`; a conflict is prin
 and a call that is no longer kept is `1`. A code mock that needs Node, is given a `--scenario` it does
 not have, or whose default script does not load is `1`. `mock list`, `mock endpoints` and `mock state`
 use only `0` and `1`; deleting a key the session does not keep is `1`.
+
+`connections` uses `0`, `1` and `2`: `2` when `connections test` could not connect. A schema registry
+that does not answer keeps `0`, because the cluster did.
 
 `migrate` uses only `0`, `1`, and `2`. Postman Desktop not running, a missing or ambiguous
 `--workspace`, a missing `--out`, a destination that is not empty, and a name no filesystem accepts

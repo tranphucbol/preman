@@ -1,5 +1,5 @@
-//! A schema registry that answers the two reads preman makes: a subject's latest version and a
-//! schema by id.
+//! A schema registry that answers the three reads preman makes: the subjects, a subject's
+//! latest version and a schema by id.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -133,6 +133,7 @@ fn route(path: &str, schemas: &[(String, u32, String)]) -> (&'static str, String
         .map(|(subject, id, schema)| (subject.as_str(), (*id, schema.as_str())))
         .collect();
     let found = match segments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["subjects"] => Some(json!(by_subject.keys().collect::<Vec<_>>())),
         ["subjects", subject, "versions", "latest"] => by_subject.get(subject).map(
             |(id, schema)| json!({"subject": subject, "version": 1, "id": id, "schema": schema}),
         ),

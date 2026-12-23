@@ -18,6 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 preman-api.workspace = true
+preman-connection.workspace = true
 preman-errors.workspace = true
 preman-flow.workspace = true
 preman-grpc.workspace = true

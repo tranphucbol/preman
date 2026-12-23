@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use preman_errors::PremanError;
-use preman_sql::{Brand, Dialect, MASKED_PASSWORD, mask_password};
+use preman_sql::{Brand, Dialect, mask_password};
 use preman_vars::interpolate::{interpolate, next_token};
 use preman_vars::store::VariableStore;
 use preman_workspace::connections::load_connections;
@@ -15,9 +15,11 @@ use preman_yaml::parse::{Mode, parse};
 use serde::Serialize;
 
 use crate::catalog::{CatalogNode, Protocol};
+use crate::shown::shown_store;
 use crate::variables::{reader_stores, scope_holding};
 
 const CONNECTION_FIELD: &str = "connection";
+const URL_FIELD: &str = "url";
 const DYNAMIC_PREFIX: char = '$';
 
 /// A connection of `.postman/connections.yaml`, its password masked.
@@ -70,21 +72,21 @@ pub struct SqlTarget {
 }
 
 /// A text read in a store: what it became, the tokens that set it, and whether it is known.
-struct Reading {
-    text: String,
-    hops: Vec<SqlHop>,
-    missing: Vec<String>,
+pub(crate) struct Reading {
+    pub(crate) text: String,
+    pub(crate) hops: Vec<SqlHop>,
+    pub(crate) missing: Vec<String>,
     /// A `{{$name}}` draws a new value on every run, so nothing it names can be shown ahead.
     dynamic: bool,
 }
 
 impl Reading {
-    fn known(&self) -> bool {
+    pub(crate) fn known(&self) -> bool {
         self.missing.is_empty() && !self.dynamic
     }
 }
 
-fn read_in(store: &VariableStore, text: &str) -> Result<Reading, PremanError> {
+pub(crate) fn read_in(store: &VariableStore, text: &str) -> Result<Reading, PremanError> {
     let mut dynamic = false;
     let mut draw = |_: &str| -> Result<String, PremanError> {
         dynamic = true;
@@ -115,20 +117,7 @@ fn read_in(store: &VariableStore, text: &str) -> Result<Reading, PremanError> {
     })
 }
 
-/// A url's hops as they may be shown: a token in the url's password is masked whole, and a value
-/// that is itself a url has its own password masked.
-fn mask_hops(authored_url: &str, hops: &mut [SqlHop]) {
-    let masked = mask_password(authored_url);
-    for hop in hops {
-        hop.value = if masked.contains(&format!("{{{{{}}}}}", hop.token)) {
-            mask_password(&hop.value)
-        } else {
-            MASKED_PASSWORD.to_owned()
-        };
-    }
-}
-
-/// Every connection the workspace at `root` names, in the file's order, each url read in
+/// Every database the workspace at `root` names, in the file's order, each url read in
 /// `environment` so the picker can name the product a `{{variable}}` url reaches.
 pub fn list_connections(
     root: &str,
@@ -142,8 +131,9 @@ pub fn list_connections(
     connections
         .list
         .iter()
-        .map(|connection| {
-            let url = read_in(&store, &connection.url)?;
+        .filter_map(|connection| Some((connection, connection.spec.as_sql()?)))
+        .map(|(connection, sql)| {
+            let url = read_in(&store, &sql.url)?;
             Ok(SqlConnectionInfo {
                 name: connection.name.clone(),
                 label: connection.label.clone(),
@@ -153,7 +143,7 @@ pub fn list_connections(
                     .then(|| Brand::of_url(&url.text))
                     .flatten()
                     .map(Brand::slug),
-                url: mask_password(&connection.url),
+                url: mask_password(&sql.url),
             })
         })
         .collect()
@@ -179,16 +169,20 @@ fn target_in(
     authored: &str,
 ) -> Result<SqlTarget, PremanError> {
     let name = read_in(store, authored)?;
+    let mut texts = vec![(CONNECTION_FIELD, authored.to_owned())];
     let mut target = SqlTarget {
-        hops: name.hops.clone(),
+        hops: read_in(&shown_store(store, &texts), authored)?.hops,
         missing: name.missing.clone(),
         ..SqlTarget::default()
     };
     if !name.known() || name.text.trim().is_empty() {
         return Ok(target);
     }
-    let connection = match connections.named(&name.text) {
-        Ok(connection) => connection,
+    let named = connections
+        .sql(&name.text)
+        .and_then(|sql| Ok((connections.named(&name.text)?, sql)));
+    let (connection, sql) = match named {
+        Ok(named) => named,
         Err(error) => {
             target.connection = Some(name.text);
             target.problem = Some(error.message);
@@ -197,18 +191,22 @@ fn target_in(
     };
     target.connection = Some(connection.name.clone());
     target.label = connection.label.clone();
-    let url = read_in(store, &connection.url)?;
-    let mut url_hops = url.hops.clone();
-    mask_hops(&connection.url, &mut url_hops);
-    target.hops.extend(url_hops);
+    let url = read_in(store, &sql.url)?;
+    texts.push((URL_FIELD, sql.url.clone()));
+    let shown = shown_store(store, &texts);
+    let shown_url = read_in(&shown, &sql.url)?;
+    target.hops = read_in(&shown, authored)?.hops;
+    target.hops.extend(shown_url.hops);
     target.missing.extend(url.missing.iter().cloned());
     if !url.known() {
         return Ok(target);
     }
-    target.url = Some(mask_password(&url.text));
+    target.url = Some(mask_password(&shown_url.text));
     target.brand = Brand::of_url(&url.text).map(Brand::slug);
     if target.brand.is_none() {
-        target.problem = Dialect::of_url(&url.text).err().map(|error| error.message);
+        target.problem = Dialect::of_url(&shown_url.text)
+            .err()
+            .map(|error| error.message);
     }
     Ok(target)
 }
@@ -281,6 +279,8 @@ pub fn finish_transaction(hold_id: u64, commit: bool) -> Result<&'static str, Pr
 
 #[cfg(test)]
 mod tests {
+    use preman_sql::MASKED_PASSWORD;
+
     use super::*;
 
     const CONNECTIONS: &str = "orders_db:\n  url: mysql://app:secret@db:3306/orders\n  label: Orders on QC\nshop:\n  url: sqlite:./shop.db\nwarehouse:\n  url: \"{{warehouseUrl}}\"\nlocked:\n  url: \"postgres://app:{{dbPassword}}@pg:5432/locked\"\nodd:\n  url: redis://cache:6379\n";

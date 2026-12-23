@@ -15,8 +15,8 @@ use crate::scratch::Scratch;
 const TOKEN: &str = "test-token";
 const CLIENT: &str = "Claude Code";
 
-struct Fixture {
-    root: String,
+pub(super) struct Fixture {
+    pub(super) root: String,
     host: OnceLock<InProcess>,
     shared: Arc<OnceLock<Weak<Shared>>>,
     scratch: Arc<Scratch>,
@@ -99,11 +99,11 @@ impl Backend for Arc<Fixture> {
     }
 }
 
-struct Serving {
+pub(super) struct Serving {
     _dir: tempfile::TempDir,
     _profile: tempfile::TempDir,
-    fixture: Arc<Fixture>,
-    mcp: Mcp,
+    pub(super) fixture: Arc<Fixture>,
+    pub(super) mcp: Mcp,
     url: String,
     agent: ureq::Agent,
 }
@@ -121,7 +121,7 @@ fn http_fixture() -> (tempfile::TempDir, String) {
     (dir, root)
 }
 
-fn serving_in(allow_edit: bool, (dir, root): (tempfile::TempDir, String)) -> Serving {
+pub(super) fn serving_in(allow_edit: bool, (dir, root): (tempfile::TempDir, String)) -> Serving {
     let profile = tempfile::tempdir().unwrap();
     let fixture = Arc::new(Fixture {
         root,
@@ -195,7 +195,7 @@ impl Serving {
     }
 
     /// A tool's answer: its text parsed, and whether it was an error.
-    fn tool(&self, name: &str, arguments: Value) -> (Value, bool) {
+    pub(super) fn tool(&self, name: &str, arguments: Value) -> (Value, bool) {
         let answer = self.rpc("tools/call", json!({ "name": name, "arguments": arguments }));
         let result = &answer["result"];
         let text = result["content"][0]["text"].as_str().unwrap_or_default();
@@ -203,7 +203,7 @@ impl Serving {
         (value, result["isError"].as_bool().unwrap_or(false))
     }
 
-    fn tools(&self) -> Vec<String> {
+    pub(super) fn tools(&self) -> Vec<String> {
         self.rpc("tools/list", json!({}))["result"]["tools"]
             .as_array()
             .unwrap()

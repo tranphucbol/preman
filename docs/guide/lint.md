@@ -52,16 +52,18 @@ repair when the directory is behind one, and the file to correct otherwise; see
 [Include directories](protos.md#include-directories).
 
 For a Kafka request, lint says what preman cannot run yet, and warns about `preman`, the one key it
-adds that Postman refuses. It does not check the rest of Postman's own schema:
+adds that Postman refuses. A `preman` that only names a connection is not warned about. It does not check the rest of Postman's own schema:
 
-| Rule                     | Level | When                                                                                                                          |
-| ------------------------ | ----- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `kafka-auth-unsupported` | error | `auth.type`, or the auth it inherits from a folder or collection, is not `noauth` or `sasl`; the run fails before it connects |
-| `kafka-preman-fields`    | warn  | a message or a consumer carries `preman`, preman's own key, which Postman refuses                                             |
-| `kafka-read-no-topic`    | error | a consumer has no topic that is not `disabled`                                                                                |
-| `kafka-topic-pattern`    | error | a consumer topic name starts with `^`, a Postman pattern; preman reads named topics only                                      |
-| `kafka-read-unbounded`   | error | `preman.stopAfter: never` without `stopAfter.maxDurationMs`; the CLI would read until its `--timeout-request`                 |
-| `kafka-header-repeated`  | warn  | a message names the same header twice; the record keeps only the last value (record 124)                                      |
+| Rule                       | Level | When                                                                                                                          |
+| -------------------------- | ----- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `kafka-auth-unsupported`   | error | `auth.type`, or the auth it inherits from a folder or collection, is not `noauth` or `sasl`; the run fails before it connects |
+| `kafka-preman-fields`      | warn  | a message or a consumer carries `preman`, preman's own key, which Postman refuses                                             |
+| `kafka-connection-unknown` | error | `preman.connection` names no Kafka connection in `.postman/connections.yaml`; the finding lists the ones there are            |
+| `kafka-connection-mixed`   | error | a request names a connection and also sets `url`, `auth`, `settings.secureConnection`, `settings.strictSSL` or `schema.url`   |
+| `kafka-read-no-topic`      | error | a consumer has no topic that is not `disabled`                                                                                |
+| `kafka-topic-pattern`      | error | a consumer topic name starts with `^`, a Postman pattern; preman reads named topics only                                      |
+| `kafka-read-unbounded`     | error | `preman.stopAfter: never` without `stopAfter.maxDurationMs`; the CLI would read until its `--timeout-request`                 |
+| `kafka-header-repeated`    | warn  | a message names the same header twice; the record keeps only the last value (record 124)                                      |
 
 It also parses the text preman parses before a request goes out, and the text a request's own
 scripts hold:

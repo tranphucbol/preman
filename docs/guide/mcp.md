@@ -14,11 +14,11 @@ listens on `127.0.0.1`, and it stops when the app quits.
 
 **Access** says what an agent may do:
 
-| Switch                  | Tools                                                                                                                                                                                                                                                                                                                                                                                                                          | Default |
-| :---------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------ |
-| Serving at all          | `list_workspaces`, `list_requests`, `read_request`, `search`, `get_variables`, `describe_grpc`, `describe_topic`, `as_command`, `read_body`, `list_history`, `read_history`, `list_flows`, `list_flow_kinds`, `read_flow`, `lint_flow`, `list_flow_runs`, `read_flow_run`, `mock_status`, `list_mocks`, `list_mock_calls`, `read_mock_call`, `read_mock_state`, `open_request`, `reveal`, `list_tabs`, `read_tab`, `close_tab` | off     |
-| Run requests            | `run`, `wait_run`, `cancel_run`, `send_tab`, `run_flow`, `start_mock`, `stop_mock`, `clear_mock_state`                                                                                                                                                                                                                                                                                                                         | on      |
-| Edit requests and flows | `write_request`, `import_request`, `set_variable`, `create_request`, `edit_tab`, `select_environment`, `create_flow`, `edit_flow`                                                                                                                                                                                                                                                                                              | off     |
+| Switch                  | Tools                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Default |
+| :---------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------ |
+| Serving at all          | `list_workspaces`, `list_requests`, `read_request`, `search`, `get_variables`, `describe_grpc`, `describe_topic`, `as_command`, `read_body`, `list_history`, `read_history`, `list_flows`, `list_flow_kinds`, `read_flow`, `lint_flow`, `list_flow_runs`, `read_flow_run`, `mock_status`, `list_mocks`, `list_mock_calls`, `read_mock_call`, `read_mock_state`, `list_connections`, `read_connection`, `test_connection`, `open_request`, `reveal`, `list_tabs`, `read_tab`, `close_tab` | off     |
+| Run requests            | `run`, `wait_run`, `cancel_run`, `send_tab`, `run_flow`, `start_mock`, `stop_mock`, `clear_mock_state`                                                                                                                                                                                                                                                                                                                                                                                   | on      |
+| Edit requests and flows | `write_request`, `import_request`, `set_variable`, `create_request`, `edit_tab`, `select_environment`, `create_flow`, `edit_flow`, `create_connection`, `edit_connection`, `rename_connection`, `duplicate_connection`, `delete_connection`                                                                                                                                                                                                                                              | off     |
 
 A tool that is switched off is not offered to the agent. A change applies to the agent's next call;
 it need not reconnect.
@@ -122,6 +122,15 @@ its next call.
   `scenario` for calls without `x-mock-scenario`. `read_mock_state` reads a code mock's
   `pm.state`, running or not, and `clear_mock_state` deletes one `key`, one `session` or all of
   it. No tool writes a mock's script: an agent edits those files like any other.
+- `list_connections` lists the workspace's [saved connections](connections.md) of every kind and
+  where each points, `read_connection` reads one with its variables and the requests that name it,
+  and `test_connection` connects once. A password written in the file is masked in every answer.
+- `create_connection`, `edit_connection`, `rename_connection`, `duplicate_connection` and
+  `delete_connection` need **Edit requests and flows** and **Write the collection when asked**: they
+  write `.postman/connections.yaml` at once, not a draft. `edit_connection` changes the fields it is
+  given. Renaming and deleting answer the requests that still name the old connection and leave them
+  as they are. A Kafka request names its connection as `preman: {connection: <name>}` in the text
+  `write_request` takes.
 - The tab tools act on the workspace open in the window, and are refused while the window is closed
   or shows another workspace. They find a request by `collection` (a name or id), `folder` (a path
   of names inside it, `Orders/Refunds`) and `request` (a name in that folder, an id or a whole
@@ -181,8 +190,8 @@ then they write immediately.
 Drafts stay until you save or discard them, through restarts. An agent can still write a request
 file at once with `create_request`'s `mode: "collection"` or with `import_request`; Settings → MCP
 → **Write the collection when asked** turns those direct writes off, and request edits stay drafts.
-The same switch guards `create_flow` and `edit_flow`; because flows have no draft store, those
-tools refuse to write when it is off.
+The same switch guards `create_flow`, `edit_flow` and the tools that change a connection; neither has
+a draft store, so those tools refuse to write when it is off.
 
 ## Seeing what an agent did
 

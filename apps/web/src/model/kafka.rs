@@ -21,6 +21,9 @@ pub const CONTENT: &str = "content";
 pub const CONTENT_TYPE: &str = "contentType";
 pub const HEADERS: &str = "headers";
 pub const PREMAN: &str = "preman";
+pub const CONNECTION: &[&str] = &[PREMAN, "connection"];
+/// Besides its brokers and login, what a request says about a cluster of its own.
+const OWN_CLUSTER: [&[&str]; 3] = [SECURE, STRICT_SSL, &["schema"]];
 pub const FORMAT: &str = "format";
 pub const PROTO: &str = "proto";
 pub const MESSAGE_TYPE: &str = "message";
@@ -91,6 +94,46 @@ pub fn read_message(data: &Value, rest: &[&str]) -> String {
 
 pub fn edit_message(rest: &[&str], value: Option<Value>) -> FieldEdit {
     edit(message_steps(rest), value)
+}
+
+/// Whether the request runs on a saved connection (record 137): it names one, or says nothing of a
+/// cluster of its own.
+pub fn on_connection(data: &Value) -> bool {
+    declares(data, CONNECTION)
+        || !(declares(data, &[URL]) || declares(data, &[AUTH]) || OWN_CLUSTER.iter().any(|path| declares(data, path)))
+}
+
+pub fn read_connection(data: &Value) -> String {
+    read_text(data, CONNECTION)
+}
+
+pub fn edit_connection(name: &str) -> FieldEdit {
+    edit(steps(CONNECTION), Some(Value::String(name.trim().to_owned())))
+}
+
+/// Puts the request on the connection `name`: the name goes in, and the request's own brokers,
+/// login, TLS and registry go out, since a connection is used as a whole.
+pub fn edits_onto(data: &Value, name: &str) -> Vec<FieldEdit> {
+    let mut edits = vec![edit_connection(name)];
+    let mut drop = |path: &[&str]| {
+        if declares(data, path) {
+            edits.push(edit(steps(path), None));
+        }
+    };
+    drop(&[URL]);
+    drop(&[AUTH]);
+    drop(&["schema"]);
+    let keeps_settings = data
+        .get("settings")
+        .and_then(Value::as_object)
+        .is_some_and(|settings| settings.keys().any(|key| key != SECURE[1] && key != STRICT_SSL[1]));
+    if keeps_settings {
+        drop(SECURE);
+        drop(STRICT_SSL);
+    } else {
+        drop(&["settings"]);
+    }
+    edits
 }
 
 /// The brokers as one line, whichever shape the file gave them.
@@ -814,6 +857,47 @@ mod tests {
             scanned,
             matched: scanned,
         }
+    }
+
+    #[test]
+    fn given_a_request_with_its_own_brokers_when_put_on_a_connection_then_only_its_cluster_goes() {
+        let own = json!({
+            "url": ["localhost:9092"],
+            "auth": {"type": "sasl"},
+            "settings": {"secureConnection": true, "compression": "gzip"},
+            "schema": {"source": "url", "url": "http://localhost:8081"},
+            "preman": {"startPosition": "run-start"},
+        });
+        assert!(!on_connection(&own));
+
+        let moved = project(&own, &edits_onto(&own, "orders_events"));
+
+        assert_eq!(
+            moved,
+            json!({
+                "settings": {"compression": "gzip"},
+                "preman": {"startPosition": "run-start", "connection": "orders_events"},
+            })
+        );
+        assert!(on_connection(&moved));
+    }
+
+    #[test]
+    fn given_settings_of_the_cluster_alone_when_put_on_a_connection_then_no_empty_settings_stay() {
+        let own = json!({"url": [], "settings": {"strictSSL": false}});
+        assert!(!on_connection(&own));
+        assert_eq!(
+            project(&own, &edits_onto(&own, "audit")),
+            json!({"preman": {"connection": "audit"}})
+        );
+    }
+
+    #[test]
+    fn given_no_cluster_at_all_when_read_then_the_request_waits_for_a_connection() {
+        assert!(on_connection(&json!({"topics": []})));
+        assert!(on_connection(
+            &json!({"preman": {"connection": ""}, "url": ["localhost:9092"]})
+        ));
     }
 
     #[test]

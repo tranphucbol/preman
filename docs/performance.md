@@ -79,8 +79,8 @@ Measured on an M4, release builds.
 | longest task in any of those               | ≤ 50ms          | within                       | `tests/e2e/specs/editor-perf.e2e.ts`  |
 | a 5MiB response, click to its first window | < 1000ms        | within                       | `tests/e2e/specs/editor-perf.e2e.ts`  |
 | total idle RSS, every process of the app   | ≤ 350MB\*\*     | 188-267MB in five processes  | `tests/e2e/perf/launch.e2e.ts`        |
-| the embedded page's wasm                   | ≤ 5MiB†         | 5,113,260B (1.91MB gzip)     | `tests/e2e/perf/launch.e2e.ts`        |
-| the whole embedded page                    | ≤ 6.25MiB†      | 6,060,490B (2.22MB gzip)     | `tests/e2e/perf/launch.e2e.ts`        |
+| the embedded page's wasm                   | ≤ 5.5MiB†       | 5,502,656B                   | `tests/e2e/perf/launch.e2e.ts`        |
+| the whole embedded page                    | ≤ 6.25MiB†      | 6,473,989B                   | `tests/e2e/perf/launch.e2e.ts`        |
 | theme switch                               | ≤ 16ms          | not asserted\*\*\*           |                                       |
 | density switch                             | ≤ 50ms          | not asserted\*\*\*           |                                       |
 | resource sampling, Resources tab shut      | zero reads      | not asserted\*\*\*           |                                       |
@@ -139,7 +139,13 @@ streams in the window, 2026-12-19
 ([decision 130](decisions/130-the-page-budget-takes-grpc-streams.md)), from 5.75MiB: `main` at
 `445656aa` already weighed 5,101,200B of wasm and 6,048,429B in all, 19,117B over the line, and the
 streams add 12,060B of wasm (+0.24%) and 12,061B in all. The line moves half a MiB, because 6MiB
-would sit less than 4% over the page. The wasm line holds, with 129,620B left, and stays.
+would sit less than 4% over the page. The wasm line holds, with 129,620B left, and stays. The wasm
+line raised again, 2026-12-23
+([decision 139](decisions/139-the-wasm-budget-takes-kafka-connections.md)), from 5MiB: `main` at
+`f2274710` weighed 5,439,515B of wasm, 196,635B over the line, because the figures above date from
+decision 130, before SQL landed, and no CI workflow weighs the page. Kafka connections add 63,141B
+of wasm, 5,502,656B, and 6,473,989B in all, 79,611B under the whole-page line, which holds. The
+line moves half a MiB, because 5.25MiB would sit less than 4% over the page; 5.5MiB is 4.8% over.
 
 The mock's route table has no row for a workspace with no examples, which is the common case: a
 request without a `.resources` folder of examples costs one `stat`. The 1000-example row reads a

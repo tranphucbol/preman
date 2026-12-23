@@ -270,12 +270,14 @@ pub static KAFKA_REQUEST: Schema = Object(&[
     ),
     optional("scripts", Array(&SCRIPT)),
     optional("order", Num),
-    // preman's addition to a consumer, where Postman has no field: start at the run's start, a
+    // preman's additions, where Postman has no field: the saved connection the request reaches
+    // its cluster through (record 137), and for a consumer the start at the run's start, a
     // filter, read until the time is up, and how a key or value reads back. Postman rejects a
     // file that has it.
     optional(
         "preman",
         Object(&[
+            optional("connection", Str),
             optional("startPosition", Enum(&["run-start"])),
             optional(
                 "filter",
@@ -311,8 +313,37 @@ pub static SQL_REQUEST: Schema = Object(&[
     optional("order", Num),
 ]);
 
-/// `.postman/connections.yaml`: the databases a workspace's SQL requests name (record 131).
-pub static CONNECTIONS_FILE: Schema = Record(&Object(&[field("url", Str), optional("label", Str)]));
+/// `.postman/connections.yaml` one level deep. Each entry has the shape of its own kind, one of
+/// the schemas below (record 137).
+pub static CONNECTIONS_FILE: Schema = Record(&Unknown);
+
+/// A database, the entry of a file older than `kind` (record 131).
+pub static SQL_CONNECTION: Schema = Object(&[
+    optional("kind", Str),
+    field("url", Str),
+    optional("label", Str),
+]);
+
+/// A Kafka cluster (record 137), its switches under the names a `kafka-request` gives them.
+pub static KAFKA_CONNECTION: Schema = Object(&[
+    field("kind", Str),
+    field("brokers", Array(&Str)),
+    optional("secureConnection", Bool),
+    optional("strictSSL", Bool),
+    optional(
+        "sasl",
+        Object(&[
+            field("mechanism", Str),
+            field("username", Str),
+            field("password", Str),
+        ]),
+    ),
+    optional("schemaRegistry", Object(&[field("url", Str)])),
+    optional("label", Str),
+]);
+
+/// What can be read of an entry whose `kind` this preman does not know.
+pub static UNKNOWN_CONNECTION: Schema = Object(&[field("kind", Str)]);
 
 /// Postman's v3 `http-example` file (plan mock-server, decision 2). `request` is what the
 /// example was saved from; `response` is what a mock answers. `statusCode` is the one field a

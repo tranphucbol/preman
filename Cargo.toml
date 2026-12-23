@@ -17,6 +17,7 @@ license = "GPL-3.0-or-later"
 preman-api = { path = "crates/preman-api" }
 preman-appearance = { path = "crates/preman-appearance", default-features = false }
 preman-auth = { path = "crates/preman-auth" }
+preman-connection = { path = "crates/preman-connection" }
 preman-data = { path = "crates/preman-data" }
 preman-errors = { path = "crates/preman-errors" }
 preman-flow = { path = "crates/preman-flow" }

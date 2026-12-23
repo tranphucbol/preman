@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use protocol::connection::ConnectionDetail;
 use protocol::run::{EXIT_OK, EXIT_TRANSPORT};
 use protocol::sample::{EVENT_STREAM_ID, LARGE_BODY_BYTES, LARGE_BODY_ID, LONG_STREAM_ID};
 use protocol::{
@@ -75,6 +76,14 @@ fn answer<T: serde::Serialize>(id: u64, result: Result<T, EngineError>) -> Engin
         Ok(data) => EngineResponse::ok(id, &data),
         Err(error) => EngineResponse::err(id, error),
     }
+}
+
+fn sample_connection(name: &str) -> Result<ConnectionDetail, EngineError> {
+    sample::connection(name).ok_or_else(|| EngineError {
+        message: format!("no connection named \"{name}\""),
+        details: Vec::new(),
+        exit_code: 1,
+    })
 }
 
 fn now_ms() -> f64 {
@@ -175,33 +184,41 @@ impl Engine {
             EngineCall::SqlFinish { commit, .. } => {
                 EngineResponse::ok(id, &if commit { "committed" } else { "rolled-back" })
             }
-            EngineCall::SqlConnectionPlaces { .. } => EngineResponse::ok(id, &sample::sql_connection_places()),
-            EngineCall::SqlConnectionRead { name, .. } => match sample::sql_connection(&name) {
-                Some(detail) => EngineResponse::ok(id, &detail),
-                None => EngineResponse::err(
-                    id,
-                    EngineError {
-                        message: format!("no connection named \"{name}\""),
-                        details: Vec::new(),
-                        exit_code: 1,
-                    },
-                ),
-            },
+            EngineCall::ConnectionPlaces { .. } => EngineResponse::ok(id, &sample::connection_places()),
+            EngineCall::ConnectionRead { name, .. } => answer(id, sample_connection(&name)),
             // The sample writes no file: a save, a copy or a delete is answered as done.
-            EngineCall::SqlConnectionSave { .. } | EngineCall::SqlConnectionDelete { .. } => {
-                EngineResponse::ok(id, &())
-            }
-            EngineCall::SqlConnectionDuplicate { name } => EngineResponse::ok(id, &format!("{name}_copy")),
-            EngineCall::SqlConnectionTest { url, .. } => EngineResponse::ok(id, &sample::sql_connection_test(&url)),
-            EngineCall::SqlConnectionUsedBy { .. } => {
+            EngineCall::ConnectionSave { .. }
+            | EngineCall::ConnectionEdit { .. }
+            | EngineCall::ConnectionDelete { .. } => EngineResponse::ok(id, &()),
+            EngineCall::ConnectionRename { name, renamed } => answer(
+                id,
+                sample_connection(&name).map(|mut detail| {
+                    detail.name = renamed;
+                    detail
+                }),
+            ),
+            EngineCall::ConnectionDuplicate { name } => EngineResponse::ok(id, &format!("{name}_copy")),
+            EngineCall::ConnectionTest { spec, .. } => EngineResponse::ok(id, &sample::connection_test(&spec)),
+            EngineCall::ConnectionUsedBy { .. } => {
                 EngineResponse::ok(id, &Vec::<protocol::connection::ConnectionUse>::new())
             }
-            EngineCall::SqlConnectionMovePassword { name, url, .. } => {
-                EngineResponse::ok(id, &sample::sql_moved_password(&name, &url))
+            EngineCall::ConnectionMovePassword { name, spec, .. } => {
+                EngineResponse::ok(id, &sample::moved_password(&name, spec))
             }
-            EngineCall::SqlConnectionSources { url, environment } => {
-                EngineResponse::ok(id, &sample::sql_connection_sources(&url, environment.as_deref()))
+            EngineCall::ConnectionSources { spec, environment } => {
+                EngineResponse::ok(id, &sample::connection_sources(&spec, environment.as_deref()))
             }
+            EngineCall::ConnectionTarget { connection, .. } => {
+                EngineResponse::ok(id, &sample::connection_target(&connection))
+            }
+            EngineCall::KafkaOwnCluster { .. } => EngineResponse::ok(id, &sample::own_cluster()),
+            EngineCall::KafkaMove { name, .. } => EngineResponse::ok(
+                id,
+                &protocol::connection::MovedRequest {
+                    connection: name,
+                    created: true,
+                },
+            ),
             EngineCall::Variables { environment, .. } => {
                 EngineResponse::ok(id, &sample::variables(environment.as_deref()))
             }

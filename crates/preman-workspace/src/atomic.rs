@@ -1,7 +1,10 @@
 //! Port of `atomic.ts` and `bundled.ts`: the sibling-temp-file write, and the vendored
 //! `google/protobuf` root.
 
+use std::fs::File;
+use std::io::{ErrorKind, Write};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use preman_errors::{Exit, PremanError};
 
@@ -12,22 +15,49 @@ pub const TEMP_SUFFIX: &str = ".preman-tmp";
 
 /// `writeFileAtomic`: a crash leaves the old file or the new one, never half of either.
 pub fn write_file_atomic(file: &str, contents: &str) -> Result<(), PremanError> {
-    let temp = format!("{file}{TEMP_SUFFIX}");
+    // What an error calls the temp file: its real name tells nobody anything.
+    let named = format!("{file}{TEMP_SUFFIX}");
     let attempt = (|| {
-        std::fs::create_dir_all(path::dirname(file))
-            .map_err(|e| io_message(&e, "mkdir", &path::dirname(file)))?;
-        std::fs::write(&temp, contents).map_err(|e| io_message(&e, "open", &temp))?;
+        let dir = path::dirname(file);
+        std::fs::create_dir_all(&dir).map_err(|e| io_message(&e, "mkdir", &dir))?;
+        let (temp, mut open) = temp_in(&dir).map_err(|e| io_message(&e, "open", &named))?;
+        let written = open
+            .write_all(contents.as_bytes())
+            .map_err(|e| io_message(&e, "open", &named));
+        drop(open);
         // Node names both ends: `rename 'temp' -> 'file'`.
-        std::fs::rename(&temp, file)
-            .map_err(|e| io_message(&e, "rename", &format!("{temp}' -> '{file}")))
+        let moved = written.and_then(|()| {
+            std::fs::rename(&temp, file)
+                .map_err(|e| io_message(&e, "rename", &format!("{named}' -> '{file}")))
+        });
+        if moved.is_err() {
+            // Best effort: the write is already the failure, so this must not mask it.
+            let _ = std::fs::remove_file(&temp);
+        }
+        moved
     })();
     attempt.map_err(|message| {
-        // Best effort: the temp file is already the failure, so its removal must not mask it.
-        let _ = std::fs::remove_file(&temp);
         PremanError::new(format!("failed to write {file}: {message}"))
             .with_exit_code(Exit::Cli)
             .with_details(["the original file was left untouched"])
     })
+}
+
+/// A new temp file in `dir` that no other writer holds, in this process or another: two that shared
+/// one could move the other's half-written text into place.
+fn temp_in(dir: &str) -> std::io::Result<(String, File)> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temp = path::join(&[
+            dir,
+            &format!(".{}-{unique}{TEMP_SUFFIX}", std::process::id()),
+        ]);
+        match File::create_new(&temp) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            made => return made.map(|file| (temp, file)),
+        }
+    }
 }
 
 const VENDOR_DIR: &str = "vendor";

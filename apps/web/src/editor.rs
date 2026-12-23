@@ -386,7 +386,7 @@ pub fn CodeEditor(
             let mounted = generation.get().wrapping_add(1);
             generation.set(mounted);
             let emit = Closure::<dyn FnMut(JsValue)>::new(move |value: JsValue| {
-                if let Ok(event) = serde_wasm_bindgen::from_value::<EditorEvent>(value) {
+                if let Ok(event) = crate::bridge::read_js::<EditorEvent>(&value) {
                     drop(sender.unbounded_send((mounted, event)));
                 }
             });
