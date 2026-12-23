@@ -13,6 +13,11 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewWindow, WindowEv
 use crate::diagnostics::Level;
 use crate::{Shell, lock, window};
 
+/// The portal the tests answer from, shared with the end-to-end spec's.
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../examples/fake_portal/serve.rs"]
+mod fake;
+
 /// The mode the system changed to (`SystemMode`).
 const SYSTEM_MODE_EVENT: &str = "system-mode";
 
@@ -171,8 +176,9 @@ mod portal {
 
     fn mode_of(value: &Variant) -> SystemMode {
         let mut value = value.clone();
-        while let Some(inner) = value.as_variant() {
-            value = inner;
+        // Not `as_variant`, which makes GLib log a critical for the number inside.
+        while value.is_type(VariantTy::VARIANT) {
+            value = value.child_value(0);
         }
         match value.get::<u32>() {
             Some(PREFER_DARK) => SystemMode::Dark,
@@ -293,13 +299,14 @@ mod portal {
         use std::io::{self, BufRead, BufReader};
         use std::process::{Child, Command, Stdio};
         use std::rc::Rc;
-        use std::sync::mpsc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, mpsc};
         use std::thread;
         use std::time::{Duration, Instant};
 
-        use gtk::gio::{DBusAuthObserver, DBusConnectionFlags, DBusNodeInfo, IOErrorEnum};
-        use gtk::glib::MainContext;
+        use gtk::glib::{LogLevels, MainContext, log_remove_handler, log_set_handler};
 
+        use super::super::fake;
         use super::*;
 
         type Outcome = Result<(), Box<dyn StdError>>;
@@ -347,7 +354,7 @@ mod portal {
             }
 
             fn connect(&self) -> Result<DBusConnection, Error> {
-                connect(&self.address)
+                fake::connect(&self.address)
             }
 
             /// A portal that knows `method` alone and answers it with `answer`, or never.
@@ -361,7 +368,7 @@ mod portal {
                 thread::spawn(move || {
                     let context = MainContext::new();
                     context.with_thread_default(|| {
-                        let _ = ready.send(serve(&address, method, answer));
+                        let _ = ready.send(fake::serve(&address, method, move || answer.clone()));
                         loop {
                             context.iteration(true);
                         }
@@ -378,50 +385,21 @@ mod portal {
             }
         }
 
-        fn connect(address: &str) -> Result<DBusConnection, Error> {
-            DBusConnection::for_address_sync(
-                address,
-                DBusConnectionFlags::AUTHENTICATION_CLIENT | DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
-                None::<&DBusAuthObserver>,
-                Cancellable::NONE,
-            )
-        }
-
-        fn serve(address: &str, method: &str, answer: Option<Variant>) -> Result<DBusConnection, Error> {
-            let node = DBusNodeInfo::for_xml(&format!(
-                r#"<node><interface name="{SETTINGS}"><method name="{method}">
-                <arg type="s" direction="in"/><arg type="s" direction="in"/>
-                <arg type="v" direction="out"/></method></interface></node>"#
-            ))?;
-            let settings = node
-                .lookup_interface(SETTINGS)
-                .ok_or_else(|| Error::new(IOErrorEnum::Failed, "the interface was not in its own description"))?;
-            let bus = connect(address)?;
-            bus.register_object(
-                PATH,
-                &settings,
-                move |_, _, _, _, _, asked, invocation| match &answer {
-                    Some(answer) if asked == question() => {
-                        invocation.return_value(Some(&Variant::tuple_from_iter([answer.to_variant()])));
-                    }
-                    Some(_) => invocation.return_dbus_error("org.freedesktop.portal.Error.NotFound", "no such setting"),
-                    None => std::mem::forget(invocation),
-                },
-                |_, _, _, _, _| ().to_variant(),
-                |_, _, _, _, _, _| false,
-            )?;
-            bus.call_sync(
-                Some("org.freedesktop.DBus"),
-                "/org/freedesktop/DBus",
-                "org.freedesktop.DBus",
-                "RequestName",
-                Some(&(NAME, 0_u32).to_variant()),
-                None::<&VariantTy>,
-                DBusCallFlags::NONE,
-                PATIENCE_MS,
-                Cancellable::NONE,
-            )?;
-            Ok(bus)
+        #[test]
+        fn given_an_answer_however_wrapped_when_its_mode_is_read_then_glib_has_nothing_to_say() {
+            let complaints = Arc::new(AtomicUsize::new(0));
+            let counted = complaints.clone();
+            let handler = log_set_handler(Some("GLib"), LogLevels::all(), false, false, move |_, _, message| {
+                eprintln!("GLib: {message}");
+                counted.fetch_add(1, Ordering::SeqCst);
+            });
+            let bare = PREFER_DARK.to_variant();
+            for answer in [bare.clone(), bare.to_variant(), bare.to_variant().to_variant()] {
+                assert_eq!(mode_of(&answer), SystemMode::Dark, "{answer}");
+            }
+            assert_eq!(mode_of(&"dark".to_variant().to_variant()), SystemMode::Unreadable);
+            log_remove_handler(Some("GLib"), handler);
+            assert_eq!(complaints.load(Ordering::SeqCst), 0);
         }
 
         #[test]
@@ -469,12 +447,7 @@ mod portal {
                 let deadline = Instant::now() + PATIENCE;
                 while seen.borrow().is_empty() && Instant::now() < deadline {
                     for (key, value) in [("contrast", PREFER_LIGHT), (KEY, PREFER_DARK)] {
-                        let change = Variant::tuple_from_iter([
-                            NAMESPACE.to_variant(),
-                            key.to_variant(),
-                            value.to_variant().to_variant(),
-                        ]);
-                        portal.emit_signal(None, PATH, SETTINGS, CHANGED, Some(&change))?;
+                        fake::announce(&portal, key, value)?;
                     }
                     thread::sleep(Duration::from_millis(20));
                     while context.iteration(false) {}
