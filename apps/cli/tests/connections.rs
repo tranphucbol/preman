@@ -189,28 +189,30 @@ fn given_a_password_with_a_slash_when_shown_listed_or_tested_then_no_piece_of_it
 }
 
 /// A password in each place a Redis url can hold one, a mistaken one too.
-const REDIS_SHAPES: [(&str, &str); 6] = [
-    ("auth", "redis://127.0.0.1:1/0?auth=SEC"),
-    ("encoded", "rediss://127.0.0.1:1/0?p%61ssword=zq9"),
-    ("fragment", "redis://127.0.0.1:1/0#SEC"),
-    ("slash", "rediss://app:SEC/zq9@127.0.0.1:1"),
-    ("lone", "redis://SEC@127.0.0.1:1"),
-    ("forgotten", "redis://app:SEC/zq9"),
+const URL_SHAPES: [(&str, &str, &str); 8] = [
+    ("auth", "redis", "redis://127.0.0.1:1/0?auth=SEC"),
+    ("encoded", "redis", "rediss://127.0.0.1:1/0?p%61ssword=zq9"),
+    ("fragment", "redis", "redis://127.0.0.1:1/0#SEC"),
+    ("slash", "redis", "rediss://app:SEC/zq9@127.0.0.1:1"),
+    ("lone", "redis", "redis://SEC@127.0.0.1:1"),
+    ("forgotten", "redis", "redis://app:SEC/zq9"),
+    ("database", "sql", "mysql://app:SEC/zq9"),
+    ("server", "sql", "postgres://app:zq9"),
 ];
 
 #[test]
-fn given_a_redis_url_with_its_password_in_any_place_when_printed_then_no_piece_of_it_shows() {
+fn given_a_url_with_its_password_in_any_place_when_printed_then_no_piece_of_it_shows() {
     let ws = Workspace::new();
-    let entries: String = REDIS_SHAPES
+    let entries: String = URL_SHAPES
         .iter()
-        .map(|(name, url)| format!("{name}:\n  kind: redis\n  url: '{url}'\n"))
+        .map(|(name, kind, url)| format!("{name}:\n  kind: {kind}\n  url: '{url}'\n"))
         .collect();
     std::fs::create_dir_all(ws.path(".postman")).expect(".postman");
     std::fs::write(ws.path(".postman/connections.yaml"), entries).expect("connections.yaml");
 
     let mut printed = ws.preman(0, &["connections"]);
     printed += &ws.preman(0, &["connections", "--json"]);
-    for (name, _) in REDIS_SHAPES {
+    for (name, _, _) in URL_SHAPES {
         let shown = ws.preman(0, &["connections", "show", name]);
         assert!(shown.contains(MASK), "{name}: {shown}");
         printed += &shown;

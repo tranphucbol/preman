@@ -7,6 +7,9 @@
 const OPEN: &str = "{{";
 const CLOSE: &str = "}}";
 const AUTHORITY: &str = "//";
+const SERVER_START: &str = "://";
+/// The schemes of a schema registry, which is no database: its port is left as written.
+const REGISTRY_SCHEMES: [&str; 2] = ["http", "https"];
 const SCHEME_END: char = ':';
 const QUERY_START: char = '?';
 const PARAM_SEPARATOR: char = '&';
@@ -26,6 +29,8 @@ const PASSWORD_PARAM_SHORTS: [&str; 4] = ["pwd", "passwd", "pass", "auth"];
 /// SQL Server's urls part their properties so, with no `?` before the first.
 const PROPERTY_SEPARATOR: char = ';';
 const FRAGMENT_START: char = '#';
+/// Parts the servers of a url that names several, as Postgres reads one.
+const SERVER_SEPARATOR: char = ',';
 /// What to do about a password that breaks its url.
 pub const UNESCAPED_PASSWORD: &str =
     "write @ / ? # and & in a user name or password as %40 %2F %3F %23 and %26";
@@ -554,7 +559,23 @@ struct Span {
 /// url ambiguous, so the login is read as wide as it can be: from the first `:` past the `//` to
 /// the last `@`. That may take in more than the password and never less; so may a parameter after a
 /// `;`, whose value can hold any separator, and a fragment, which says nothing of what it holds.
+///
+/// `mysql://app:hunter2`, its host forgotten, has a password where the port stands. A port that is
+/// no number is taken for one, to the end of the url, since a password may hold a `/`.
 fn password_spans(url: &str) -> Vec<Span> {
+    let mut spans = spans_past_the_port(url);
+    if let Some(port) = port_span(url).filter(|port| !are_ports(&url[port.start..port.end])) {
+        spans.retain(|span| span.end <= port.start);
+        spans.push(Span {
+            end: url.len(),
+            ..port
+        });
+    }
+    spans
+}
+
+/// [`password_spans`] of a url whose port can only be a port.
+fn spans_past_the_port(url: &str) -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
     let is_file = Database::of_url(url).is_some_and(Database::is_file);
     if !is_file
@@ -612,6 +633,47 @@ fn password_spans(url: &str) -> Vec<Span> {
     apart
 }
 
+/// Where the port stands in a url without a login, to the end of its server.
+fn port_span(url: &str) -> Option<Span> {
+    if Database::of_url(url).is_some_and(Database::is_file)
+        || find_outside(url, &[USER_END], false).is_some()
+    {
+        return None;
+    }
+    let start = match url.find(SERVER_START) {
+        Some(at) if REGISTRY_SCHEMES.contains(&&url[..at]) => return None,
+        Some(at) => at + SERVER_START.len(),
+        None => 0,
+    };
+    let ends = [PATH_START, QUERY_START, FRAGMENT_START, PROPERTY_SEPARATOR];
+    let end = find_outside(&url[start..], &ends, false).map_or(url.len(), |at| start + at);
+    Some(Span {
+        start: start + port_start(&url[start..end])?,
+        end,
+        login: true,
+    })
+}
+
+/// Where the port starts in `host:port`. The colons inside an IPv6 address are its own.
+fn port_start(host_port: &str) -> Option<usize> {
+    if host_port.parse::<std::net::Ipv6Addr>().is_ok() {
+        return None;
+    }
+    let host = host_port
+        .starts_with(IPV6_OPEN)
+        .then(|| host_port.find(IPV6_CLOSE))
+        .flatten()
+        .unwrap_or(0);
+    find_outside(&host_port[host..], &[PORT_START], false).map(|at| host + at + 1)
+}
+
+/// Whether a [`port_span`] holds a port, and `host:port` for every further server.
+fn are_ports(text: &str) -> bool {
+    let mut servers = split_outside(text, SERVER_SEPARATOR).into_iter();
+    servers.next().is_none_or(is_port)
+        && servers.all(|server| port_start(server).is_some_and(|at| is_port(&server[at..])))
+}
+
 /// Where the login's password would start: `None` when the url has no `:` for one. Without a `//`
 /// nothing says what stands before the `@`, so all of it counts.
 fn login_password_start(url: &str) -> Option<usize> {
@@ -651,11 +713,15 @@ fn percent_decoded(text: &str) -> String {
 /// `login_tokens` counts a token in the login too.
 fn shown_passwords(url: &str, login_tokens: bool) -> Vec<Span> {
     let mut spans = password_spans(url);
+    retain_shown(url, &mut spans, login_tokens);
+    spans
+}
+
+fn retain_shown(url: &str, spans: &mut Vec<Span>, login_tokens: bool) {
     spans.retain(|span| {
         let text = &url[span.start..span.end];
         !text.is_empty() && (token_name(text).is_none() || (login_tokens && span.login))
     });
-    spans
 }
 
 fn replaced<'a>(url: &str, spans: &[Span], mut with: impl FnMut(usize) -> &'a str) -> String {
@@ -674,6 +740,13 @@ fn replaced<'a>(url: &str, spans: &[Span], mut with: impl FnMut(usize) -> &'a st
 /// [`MASKED_PASSWORD`]. A `{{token}}` that is the whole password stays, as it shows none.
 pub fn masked(url: &str) -> String {
     replaced(url, &shown_passwords(url, false), |_| MASKED_PASSWORD)
+}
+
+/// [`masked`] for a Kafka broker: it holds no login, so its port is never taken for a password.
+pub fn masked_broker(broker: &str) -> String {
+    let mut spans = spans_past_the_port(broker);
+    retain_shown(broker, &mut spans, false);
+    replaced(broker, &spans, |_| MASKED_PASSWORD)
 }
 
 /// [`masked`], with a `{{token}}` that is the login's password masked too: how a run and history
@@ -797,8 +870,27 @@ fn port_of(host_port: &str) -> &str {
     find_outside(host_port, &[PORT_START], true).map_or("", |at| &host_port[at + 1..])
 }
 
-fn is_port(port: &str) -> bool {
-    token_name(port).is_some() || port.chars().all(|c| c.is_ascii_digit())
+/// Whether `port` is a number, or may be one once its `{{tokens}}` are filled in.
+pub fn is_port(port: &str) -> bool {
+    let number = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+    let mut rest = port;
+    while let Some(open) = rest.find(OPEN)
+        && let Some(close) = rest[open..].find(CLOSE)
+    {
+        if !number(&rest[..open]) {
+            return false;
+        }
+        rest = &rest[open + close + CLOSE.len()..];
+    }
+    number(rest)
+}
+
+/// The names of the `{{tokens}}` standing for the port of a url without a login. One whose value is
+/// no number may be a password, its host forgotten.
+pub fn port_tokens(url: &str) -> Vec<String> {
+    port_span(url)
+        .map(|port| token_names(&url[port.start..port.end]))
+        .unwrap_or_default()
 }
 
 /// A connection's url with its variables filled in, once: what a driver connects to, and what may
@@ -830,6 +922,20 @@ impl ResolvedUrl {
         let mut safe = String::new();
         let mut suspects: Vec<(String, Reading)> = Vec::new();
         let mut from = 0;
+        if let Some(port) = port_span(written) {
+            let before = piece(&written[..port.start])?;
+            let text = piece(&written[port.start..port.end])?;
+            url.push_str(&before);
+            url.push_str(&text);
+            safe.push_str(&before);
+            // With an `@` the value holds the host too, and is read with the whole url below.
+            if are_ports(&text) || text.contains(USER_END) {
+                safe.push_str(&text);
+            } else {
+                safe.push_str(MASKED_PASSWORD);
+            }
+            from = port.end;
+        }
         for (span, reading) in held_passwords(written) {
             let before = piece(&written[from..span.start])?;
             let password = piece(&written[span.start..span.end])?;
@@ -956,6 +1062,16 @@ fn hide_word(text: &str, word: &str) -> String {
 /// when a mask can no longer be told to stand for one of them.
 pub fn unmasked(typed: &str, current: &str) -> String {
     let mut masks = shown_passwords(typed, false);
+    for span in &mut masks {
+        // The mask of a password whose host was forgotten, with the rest of the url typed after it.
+        if span.login
+            && span.end == typed.len()
+            && let Some(after) = typed[span.start..].strip_prefix(MASKED_PASSWORD)
+            && after.starts_with([PATH_START, QUERY_START, FRAGMENT_START])
+        {
+            span.end = span.start + MASKED_PASSWORD.len();
+        }
+    }
     masks.retain(|span| &typed[span.start..span.end] == MASKED_PASSWORD);
     let written = shown_passwords(current, false);
     let mut passwords = Vec::with_capacity(masks.len());
@@ -1314,6 +1430,100 @@ mod tests {
             assert_eq!(masked_login(url), shown, "{url}");
             assert_eq!(masked(shown), shown, "masked twice");
         }
+    }
+
+    #[test]
+    fn given_a_url_without_its_host_when_shown_then_a_port_that_is_no_number_is_masked() {
+        for (url, shown) in [
+            ("mysql://app:hunter2", "mysql://app:•••••"),
+            ("mysql://app:hun/ter2?a=b#c", "mysql://app:•••••"),
+            ("postgres://app:12hunter/db", "postgres://app:•••••"),
+            ("tidb://app:hun]ter2", "tidb://app:•••••"),
+            ("mysql://app:hun{{x}}", "mysql://app:•••••"),
+            ("mysql://app:{{x}}hun", "mysql://app:•••••"),
+            ("mysql://app:12:hun", "mysql://app:•••••"),
+            ("mysql://app:12,hun", "mysql://app:•••••"),
+            ("redis://app:hunter2", "redis://app:•••••"),
+            ("mysql://[::1]:hunter2/db", "mysql://[::1]:•••••"),
+            ("app:hunter2", "app:•••••"),
+        ] {
+            assert_eq!(masked(url), shown, "{url}");
+            assert_eq!(masked_login(url), shown, "{url}");
+            assert_eq!(masked(shown), shown, "masked twice");
+            assert_eq!(ResolvedUrl::literal(url).shown(), shown, "{url}");
+            assert_eq!(ResolvedUrl::literal(url).as_str(), url);
+            assert_eq!(shown_parts(url), None, "{url}");
+            assert_eq!(unmasked(shown, url), url, "committed as shown");
+        }
+    }
+
+    #[test]
+    fn given_a_port_that_may_be_a_number_when_shown_then_the_url_stays() {
+        for url in [
+            "mysql://h",
+            "mysql://h:3306/db",
+            "mysql://h:/db",
+            "mysql://h:{{port}}/db",
+            "mysql://h:33{{rest}}/db",
+            "mysql://{{host}}:{{port}}/{{db}}",
+            "mysql://[::1]/db",
+            "mysql://[::1]:3306/db",
+            "mysql://[::1]:{{port}}/db",
+            "mysql://::1/db",
+            "postgres://h1:5432,h2:5433/db",
+            "postgres://h1,h2:5433/db",
+            "jdbc:mysql://h:3306/db",
+            "sqlserver://h:1433;user=sa",
+            "localhost:3306",
+            "sqlite:a:b.db",
+            "https://registry:no/apis",
+            "{{url}}",
+        ] {
+            assert_eq!(masked(url), url);
+            assert_eq!(masked_login(url), url);
+        }
+    }
+
+    #[test]
+    fn given_a_port_held_in_a_variable_when_resolved_then_only_a_number_shows() {
+        for (value, shown) in [
+            ("3306", "mysql://app:3306/db"),
+            ("hunter2", "mysql://app:•••••"),
+            ("12/hunter2", "mysql://app:•••••"),
+            ("hunter2@h", "mysql://app:•••••@h/db"),
+            ("", "mysql://app:/db"),
+        ] {
+            let url = ResolvedUrl::read("mysql://app:{{port}}/db", |text| {
+                Ok::<_, String>(text.replace("{{port}}", value))
+            })
+            .unwrap();
+            assert_eq!(url.shown(), shown, "{value}");
+            assert_eq!(url.as_str(), format!("mysql://app:{value}/db"));
+        }
+        assert_eq!(port_tokens("mysql://app:{{port}}/{{db}}"), ["port"]);
+        assert!(port_tokens("mysql://app:{{pw}}@h/db").is_empty());
+    }
+
+    #[test]
+    fn given_a_masked_url_without_its_host_when_the_host_is_typed_then_the_password_comes_back() {
+        let current = "mysql://app:hun/ter2";
+        for (typed, kept) in [
+            ("mysql://app:•••••@h/db", "mysql://app:hun/ter2@h/db"),
+            ("mysql://app2:•••••", "mysql://app2:hun/ter2"),
+            ("mysql://app:•••••/db", "mysql://app:hun/ter2/db"),
+            ("mysql://app:•••••?a=b", "mysql://app:hun/ter2?a=b"),
+            ("mysql://h:3306/db", "mysql://h:3306/db"),
+        ] {
+            assert_eq!(unmasked(typed, current), kept, "{typed}");
+        }
+    }
+
+    #[test]
+    fn given_a_kafka_broker_when_masked_then_its_port_is_never_a_password() {
+        for broker in ["h:9092", "h:abc", "kafka://h:abc", "h:{{port}}"] {
+            assert_eq!(masked_broker(broker), broker);
+        }
+        assert_eq!(masked_broker("app:hunter2@h:9092"), "app:•••••@h:9092");
     }
 
     #[test]

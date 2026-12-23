@@ -185,3 +185,22 @@ fn given_an_empty_password_when_a_test_fails_then_the_answer_gives_the_real_caus
         assert_eq!(test.field, None, "{with_variable}");
     }
 }
+
+#[test]
+fn given_a_url_without_its_host_when_read_or_tested_then_only_the_drivers_words_are_shown() {
+    for url in ["mysql://app:SEC/ret", "postgres://app:{{slashed}}"] {
+        let clone = workspace(&format!("odd:\n  url: '{url}'\n"));
+
+        let places = connections::places(&clone.root, Some(ENVIRONMENT)).expect("the places");
+        assert_eq!(places[0].place, None, "{url}");
+        assert_no_secret(&serde_json::to_string(&places).expect("json"));
+
+        let spec = ConnectionSpec::sql(url);
+        let said = match connections::test(&clone.root, &spec, Some(ENVIRONMENT), None) {
+            Ok(test) => serde_json::to_string(&test).expect("json"),
+            Err(error) => format!("{} {}", error.message, error.details.join(" ")),
+        };
+        assert!(said.contains("invalid port number"), "{url}: {said}");
+        assert_no_secret(&said);
+    }
+}

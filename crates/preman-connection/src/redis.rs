@@ -42,16 +42,21 @@ impl RedisConnection {
     /// `host:port` as the url writes it, without its login. `None` when a password stands where the
     /// port does.
     pub fn place(&self) -> Option<&str> {
-        if self.misplaced_password().is_some() {
-            return None;
-        }
+        let place = self.server()?;
+        let shown = Self {
+            url: masked(&self.url),
+        };
+        (!place.is_empty() && shown.server() == Some(place)).then_some(place)
+    }
+
+    fn server(&self) -> Option<&str> {
         let start = self
             .login()
             .map(|login| login.end + USER_END.len_utf8())
             .or_else(|| self.after_scheme())?;
         let server = &self.url[start..];
         let end = server.find(SERVER_ENDS).unwrap_or(server.len());
-        Some(&server[..end]).filter(|place| !place.is_empty())
+        Some(&server[..end])
     }
 
     pub fn host(&self) -> Option<&str> {
@@ -79,12 +84,12 @@ impl RedisConnection {
         }
     }
 
-    /// The url as it may be shown. Two passwords the shared mask cannot know are masked here: a lone
-    /// word before the `@`, which redis-cli reads as the password, and one with its host forgotten.
+    /// The url as it may be shown. A lone word before the `@` is masked here: redis-cli reads it as
+    /// the password, where the shared mask takes it for a user.
     pub fn masked_url(&self) -> String {
         let mut url = self.url.clone();
         if self.password_span().is_none()
-            && let Some(span) = self.before_host().or_else(|| self.misplaced_password())
+            && let Some(span) = self.before_host()
             && !span.is_empty()
             && token_name(&url[span.clone()]).is_none()
         {
@@ -122,22 +127,6 @@ impl RedisConnection {
         let start = self.after_scheme().unwrap_or(0);
         let end = self.url[start..].rfind(USER_END)? + start;
         Some(start..end)
-    }
-
-    /// `redis://app:hunter2`, the host forgotten: what stands as the port is no number, so it may be
-    /// a password. It runs to the end of the url, since a password may hold a `/`.
-    fn misplaced_password(&self) -> Option<Range<usize>> {
-        if self.before_host().is_some() {
-            return None;
-        }
-        let start = self.after_scheme().unwrap_or(0);
-        let server = &self.url[start..];
-        let server = &server[..server.find(SERVER_ENDS).unwrap_or(server.len())];
-        // The colons inside an IPv6 address are its own.
-        let host_end = server.find(']').unwrap_or(0);
-        let port = server[host_end..].find(PORT_START)? + host_end + PORT_START.len_utf8();
-        let written = server[port..].split(TOKEN_OPEN).next().unwrap_or_default();
-        (!written.bytes().all(|byte| byte.is_ascii_digit())).then(|| start + port..self.url.len())
     }
 
     fn password_span(&self) -> Option<Range<usize>> {

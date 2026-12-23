@@ -155,21 +155,23 @@ fn given_a_url_with_its_password_in_an_odd_shape_when_an_agent_reads_it_then_no_
 }
 
 /// A password in each place a Redis url can hold one, a mistaken one too.
-const REDIS_SHAPES: [(&str, &str); 6] = [
-    ("auth", "redis://127.0.0.1:1/0?auth=SEC"),
-    ("encoded", "rediss://127.0.0.1:1/0?p%61ssword=zq9"),
-    ("fragment", "redis://127.0.0.1:1/0#SEC"),
-    ("slash", "rediss://app:SEC/zq9@127.0.0.1:1"),
-    ("lone", "redis://SEC@127.0.0.1:1"),
-    ("forgotten", "redis://app:SEC/zq9"),
+const URL_SHAPES: [(&str, &str, &str); 8] = [
+    ("auth", "redis", "redis://127.0.0.1:1/0?auth=SEC"),
+    ("encoded", "redis", "rediss://127.0.0.1:1/0?p%61ssword=zq9"),
+    ("fragment", "redis", "redis://127.0.0.1:1/0#SEC"),
+    ("slash", "redis", "rediss://app:SEC/zq9@127.0.0.1:1"),
+    ("lone", "redis", "redis://SEC@127.0.0.1:1"),
+    ("forgotten", "redis", "redis://app:SEC/zq9"),
+    ("database", "sql", "mysql://app:SEC/zq9"),
+    ("server", "sql", "postgres://app:zq9"),
 ];
 
 #[test]
-fn given_a_redis_url_with_its_password_in_any_place_when_an_agent_reads_it_then_no_piece_shows() {
+fn given_a_url_with_its_password_in_any_place_when_an_agent_reads_it_then_no_piece_shows() {
     let serving = kafka_serving(true, true);
-    let entries: String = REDIS_SHAPES
+    let entries: String = URL_SHAPES
         .iter()
-        .map(|(name, url)| format!("{name}:\n  kind: redis\n  url: '{url}'\n"))
+        .map(|(name, kind, url)| format!("{name}:\n  kind: {kind}\n  url: '{url}'\n"))
         .collect();
     let folder = format!("{}/.postman", serving.fixture.root);
     std::fs::create_dir_all(&folder).unwrap();
@@ -177,7 +179,7 @@ fn given_a_redis_url_with_its_password_in_any_place_when_an_agent_reads_it_then_
 
     let (listed, _) = serving.tool("list_connections", json!({}));
     let mut answers = listed.to_string();
-    for (name, _) in REDIS_SHAPES {
+    for (name, _, _) in URL_SHAPES {
         let one = json!({ "connection": name });
         let (read, error) = serving.tool("read_connection", one.clone());
         assert!(!error && read.to_string().contains("•••••"), "{name}: {read}");

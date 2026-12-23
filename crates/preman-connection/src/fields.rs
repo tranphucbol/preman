@@ -6,7 +6,7 @@
 use std::fmt;
 
 use preman_errors::PremanError;
-use preman_sql_url::masked;
+use preman_sql_url::{masked, masked_broker};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -51,7 +51,7 @@ impl fmt::Debug for ConnectionFields {
             .field("url", &url(&self.url))
             .field(
                 "brokers",
-                &brokers.map(|all| all.iter().map(|one| masked(one)).collect::<Vec<_>>()),
+                &brokers.map(|all| all.iter().map(|one| masked_broker(one)).collect::<Vec<_>>()),
             )
             .field("tls", &self.tls)
             .field("sasl", &self.sasl)

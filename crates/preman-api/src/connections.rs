@@ -8,7 +8,8 @@
 use preman_connection::{ConnectionSpec, KafkaConnection};
 use preman_errors::PremanError;
 use preman_sql_url::{
-    Database, ResolvedUrl, UrlParts, masked, parse, password_variable, shown_parts, token_names,
+    Database, ResolvedUrl, UrlParts, masked_broker, parse, password_variable, shown_parts,
+    token_names,
 };
 use preman_vars::interpolate::interpolate;
 use preman_vars::store::{Scope, VariableStore};
@@ -183,7 +184,7 @@ fn place_of(spec: &ConnectionSpec) -> (Option<&'static str>, Option<String>) {
 
 fn cluster_place(kafka: &KafkaConnection) -> Option<String> {
     let brokers = kafka.broker_list();
-    let first = masked(brokers.first()?);
+    let first = masked_broker(brokers.first()?);
     Some(match brokers.len() - 1 {
         0 => first,
         more => format!("{first} +{more}"),

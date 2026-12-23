@@ -1,7 +1,7 @@
 use std::fmt;
 
 use preman_errors::PremanError;
-use preman_sql_url::{masked, token_names};
+use preman_sql_url::{masked, masked_broker, token_names};
 use serde::{Deserialize, Serialize};
 
 use crate::shown;
@@ -107,7 +107,7 @@ impl KafkaConnection {
 
     pub(crate) fn mask(&mut self) {
         for broker in &mut self.brokers {
-            *broker = masked(broker);
+            *broker = masked_broker(broker);
         }
         if let Some(sasl) = &mut self.sasl {
             sasl.password = shown(&sasl.password);

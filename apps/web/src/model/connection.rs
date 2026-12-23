@@ -491,6 +491,11 @@ pub fn with_part(text: &str, part: Part, value: &str) -> Option<String> {
 /// unreadable url starts afresh, and so does a Redis server's.
 pub fn with_database(text: &str, database: Database) -> String {
     match url::parse(text).filter(|_| !redis_url::owns(text)) {
+        // A password stands where the host, the port or the name should: composing the parts would
+        // escape a piece of it.
+        Some(parts) if !database.is_file() && parts.file.is_empty() && url::shown_parts(text).is_none() => {
+            format!("{}{}", database.scheme(), &text[parts.scheme.len()..])
+        }
         Some(mut parts) => {
             parts.set_database(database);
             parts.compose()
@@ -741,6 +746,24 @@ mod tests {
         }
         let draft = Draft {
             url: "mysql://app:s/3@db.example:3306/shop".to_owned(),
+            ..Draft::default()
+        };
+        assert!(draft.parts().is_none());
+    }
+
+    #[test]
+    fn given_a_url_without_its_host_when_shown_and_edited_then_its_text_is_hidden_and_kept() {
+        let written = "mysql://app:s/3%c";
+        let shown = shown_url(written);
+        assert_eq!(shown, "mysql://app:•••••");
+        assert_eq!(typed_url(&shown, written), written);
+        assert_eq!(
+            typed_url("mysql://app:•••••@db:3306/shop", written),
+            "mysql://app:s/3%c@db:3306/shop"
+        );
+        assert_eq!(with_database(written, Database::Tidb), "tidb://app:s/3%c");
+        let draft = Draft {
+            url: written.to_owned(),
             ..Draft::default()
         };
         assert!(draft.parts().is_none());
