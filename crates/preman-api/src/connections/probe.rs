@@ -23,9 +23,14 @@ use super::{Layers, URL_SCOPES, VariableSource, layers, resolve, resolve_spec, s
 const TEST_TIMEOUT_MS: u64 = 10_000;
 /// The server codes that mean the credentials were refused, so the password is the one to blame.
 const AUTH_CODES: [&str; 3] = ["1045", "28P01", "28000"];
-/// How a Redis server's words start when the login is what it refused; the last is what servers
-/// without users say.
-const REDIS_LOGIN_ERRORS: [&str; 3] = ["WRONGPASS", "NOAUTH", "ERR invalid password"];
+/// How a Redis server's words start when the login is what it refused; the last two are what
+/// servers without users say.
+const REDIS_LOGIN_ERRORS: [&str; 4] = [
+    "WRONGPASS",
+    "NOAUTH",
+    "ERR invalid password",
+    "ERR Client sent AUTH",
+];
 const CONFIG_CERT_LABEL: &str = ".postman/preman.yaml";
 const PASSWORD_FIELD: &str = "password";
 const TLS_OFF: &str = "Off";

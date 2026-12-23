@@ -20,7 +20,7 @@ use crate::resp::{Decoded, Decoder, encode};
 
 /// The protocol asked for first. A server that does not know `HELLO` is spoken to in RESP2.
 const NEWEST_PROTOCOL: u8 = 3;
-const OLDEST_PROTOCOL: u8 = 2;
+pub(crate) const OLDEST_PROTOCOL: u8 = 2;
 /// The user a password alone logs in as.
 const DEFAULT_USER: &str = "default";
 /// The error codes of a server that will not switch protocol, and still answers RESP2: it does not
@@ -30,8 +30,10 @@ const NO_LOGIN: &str = "NOAUTH";
 /// The error codes that say the greeting's login, or its absence, is the trouble.
 const LOGIN_CODES: [&str; 2] = [NO_LOGIN, "WRONGPASS"];
 /// What to do about [`NO_LOGIN`].
-const LOGIN_HINT: &str =
-    "the server wants a login: write it in the connection url, redis://user:password@host";
+const LOGIN_HINT: &str = "the server wants a login: write it in the connection url, redis://user:password@host, or redis://:password@host for a password alone";
+/// How a server before Redis 6 refuses an `AUTH` that names a user.
+const ONE_WORD_LOGIN: &str = "ERR wrong number of arguments";
+const NO_USERS: &str = "the server has no users, which came with Redis 6: write the password alone in the connection url, redis://:password@host";
 /// The error codes that say the key or the slot is another node's.
 const CLUSTER_CODES: [&str; 5] = ["MOVED", "ASK", "TRYAGAIN", "CLUSTERDOWN", "CROSSSLOT"];
 const READ_CHUNK_BYTES: usize = 64 * 1024;
@@ -122,14 +124,23 @@ impl Connection {
         let Some(password) = &address.password else {
             return Ok(());
         };
-        let auth = match &address.user {
-            Some(user) => vec!["AUTH", user.as_str(), password],
+        // A password alone is the default user's on every version, and the only login before Redis 6.
+        let user = address.user.as_deref().filter(|user| *user != DEFAULT_USER);
+        let auth = match user {
+            Some(user) => vec!["AUTH", user, password],
             None => vec!["AUTH", password],
         };
-        match self.handshake(address, &auth).await? {
-            Ok(_) => Ok(()),
-            Err(error) => Err(refused(address, &shown(&error))),
-        }
+        let Err(error) = self.handshake(address, &auth).await? else {
+            return Ok(());
+        };
+        let error = shown(&error);
+        let refusal = refused(address, &error);
+        // The advice goes first: a connection test shows one detail.
+        Err(if user.is_some() && error.starts_with(ONE_WORD_LOGIN) {
+            refusal.with_details([NO_USERS.to_owned(), error])
+        } else {
+            refusal
+        })
     }
 
     /// Sends one command of the greeting; the error reply when it was refused.

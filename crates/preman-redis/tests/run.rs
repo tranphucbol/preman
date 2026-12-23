@@ -51,6 +51,15 @@ fn fake(options: FakeRedisOptions) -> (FakeRedis, String) {
     (server, url)
 }
 
+/// A server as Redis 5, with or without its one password.
+fn old_fake(password: Option<&str>) -> (FakeRedis, String) {
+    fake(FakeRedisOptions {
+        resp2_only: true,
+        login: password.map(|password| ("default".to_owned(), password.to_owned())),
+        ..FakeRedisOptions::default()
+    })
+}
+
 fn certificate(name: &str) -> Vec<u8> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ssl");
     std::fs::read(folder.join(name)).unwrap()
@@ -125,18 +134,73 @@ fn given_a_server_that_speaks_resp3_when_run_then_every_reply_keeps_its_kind() {
 
 #[test]
 fn given_a_server_without_hello_when_run_then_it_is_spoken_to_in_resp2() {
-    let (server, url) = fake(FakeRedisOptions {
-        resp2_only: true,
-        login: Some(("default".into(), "secret".into())),
-        ..FakeRedisOptions::default()
-    });
-    let url = url.replace("redis://", "redis://:secret@");
-    send(&url, "HSET h a 1", WRITES).unwrap();
-    let result = send(&url, "HGETALL h", WRITES).unwrap();
-    assert_eq!(result.protocol, 2);
-    assert_eq!(result.server, "Redis");
-    assert_eq!(result.value(), json!(["a", "1"]));
-    assert_eq!(server.received()[1], "AUTH secret");
+    for login in [":secret", "default:secret"] {
+        let (server, url) = old_fake(Some("secret"));
+        let url = url.replace("redis://", &format!("redis://{login}@"));
+        let result = send(&format!("{url}/3"), "GET a", WRITES).unwrap();
+        assert_eq!(result.protocol, 2);
+        assert_eq!(result.server, "Redis");
+        assert_eq!(result.value(), json!(null));
+        assert_eq!(
+            server.received(),
+            [
+                "HELLO 3 AUTH default secret",
+                "AUTH secret",
+                "SELECT 3",
+                "GET a"
+            ],
+            "{login}"
+        );
+    }
+}
+
+#[test]
+fn given_a_server_without_users_when_the_login_is_refused_then_the_error_says_what_to_write() {
+    let (_server, url) = old_fake(Some("secret"));
+    let refused = |login: &str| {
+        let error = send(
+            &url.replace("redis://", &format!("redis://{login}")),
+            "GET a",
+            WRITES,
+        )
+        .unwrap_err();
+        assert_eq!(error.exit_code, Exit::Business, "{login}");
+        assert!(
+            error.message.ends_with("refused the login"),
+            "{}",
+            error.message
+        );
+        error.details
+    };
+    assert_eq!(refused(":wrong@"), ["ERR invalid password"]);
+    assert_eq!(refused("default:wrong@"), ["ERR invalid password"]);
+    assert_eq!(
+        refused("app:secret@"),
+        [
+            "the server has no users, which came with Redis 6: write the password alone in the connection url, redis://:password@host",
+            "ERR wrong number of arguments for 'auth' command"
+        ]
+    );
+
+    let missing = send(&url, "GET a", WRITES).unwrap().failure().unwrap();
+    assert_eq!(missing.message, "NOAUTH Authentication required.");
+    assert!(
+        missing.details[0].contains("redis://:password@host for a password alone"),
+        "{:?}",
+        missing.details
+    );
+
+    let (_server, url) = old_fake(None);
+    let error = send(
+        &url.replace("redis://", "redis://:secret@"),
+        "GET a",
+        WRITES,
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.details,
+        ["ERR Client sent AUTH, but no password is set"]
+    );
 }
 
 #[test]
@@ -392,7 +456,7 @@ fn given_an_old_server_when_probed_then_its_version_comes_from_info() {
         ..FakeRedisOptions::default()
     });
     let found = check(&url, &TlsCertOptions::default()).result.unwrap();
-    assert_eq!(found.server, "Redis 7.4.1");
+    assert_eq!(found.server, "Redis 5.0.14");
     assert_eq!(found.protocol, 2);
     assert_eq!(found.tls, None);
     assert_eq!(server.received(), ["HELLO 3", "INFO server"]);
