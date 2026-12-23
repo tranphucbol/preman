@@ -12,6 +12,7 @@ const TLS_SCHEME: &str = "rediss";
 const SCHEME_END: &str = "://";
 /// What a server puts around each argument it repeats: Redis 5 and 6, then 7.
 const ARGUMENT_QUOTES: [char; 2] = ['`', '\''];
+const LINE_BREAKS: [char; 2] = ['\r', '\n'];
 const USER_END: char = '@';
 const PASSWORD_START: char = ':';
 const DEFAULT_PORT: u16 = 6379;
@@ -192,7 +193,13 @@ pub(crate) fn hide(text: &str, secret: &str) -> String {
     if secret.is_empty() {
         return text.to_owned();
     }
-    hide_cut(&text.replace(secret, MASKED_PASSWORD), secret)
+    let hidden = hide_cut(&text.replace(secret, MASKED_PASSWORD), secret);
+    // An error is one line, so a server writes the line breaks of what it repeats as spaces.
+    let one_line = secret.replace(LINE_BREAKS, " ");
+    if one_line == secret {
+        return hidden;
+    }
+    hide_cut(&hidden.replace(&one_line, MASKED_PASSWORD), &one_line)
 }
 
 /// A server that does not know a command repeats the start of its arguments, each in quotes, and

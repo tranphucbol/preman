@@ -329,6 +329,21 @@ fn given_an_old_server_that_cuts_a_password_short_when_it_refuses_then_no_part_o
     }
 }
 
+#[test]
+fn given_a_password_with_a_line_break_when_an_old_server_repeats_it_then_no_part_of_it_shows() {
+    let (_server, url) = old_fake(None);
+    for text in [
+        r#"HELLO 3 AUTH default "first\r\nsecond" SETNAME me"#,
+        r#"ACL SETUSER app ">first\nsecond" on"#,
+    ] {
+        let error = send(&url, text, WRITES).unwrap().failure().unwrap();
+        assert!(error.message.contains("•••••"), "{error:?}");
+        for part in ["first", "second"] {
+            assert!(!error.message.contains(part), "{}", error.message);
+        }
+    }
+}
+
 /// `COMMAND` of Redis 5.0.14: each name and its flags.
 const COMMANDS_5: &str = include_str!("commands-5.0.txt");
 /// Flagged as writes for the `STORE` they may take; without it preman calls them reads.

@@ -674,6 +674,21 @@ mod tests {
     }
 
     #[test]
+    fn given_a_password_with_line_breaks_when_repeated_on_one_line_then_it_is_masked() {
+        let rule = command(&["ACL", "SETUSER", "app", ">first\r\nsecond\nthird"]);
+        for words in [
+            "ERR `>first  second third`, `on`, ",
+            // Cut short, after one break and in the other.
+            "ERR `>first  sec`, ",
+            "ERR `>first `, ",
+        ] {
+            let shown = rule.without_secrets(words);
+            assert!(shown.contains("`•••••`"), "{shown}");
+            assert!(!shown.contains("first"), "{shown}");
+        }
+    }
+
+    #[test]
     fn given_a_password_a_server_cut_short_when_repeated_then_its_start_is_masked() {
         let rule = command(&["ACL", "SETUSER", "app", ">hunter2-hunter3"]);
         for (words, shown) in [

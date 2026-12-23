@@ -79,8 +79,9 @@ impl Out {
         Self::Text(text.as_ref().to_vec())
     }
 
+    /// An error is one line, so Redis writes the line breaks of what it repeats as spaces.
     fn error(text: impl Into<String>) -> Self {
-        Self::Error(text.into())
+        Self::Error(text.into().replace(['\r', '\n'], " "))
     }
 
     fn write(&self, protocol: u8, into: &mut Bytes) {
