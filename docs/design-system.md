@@ -1100,10 +1100,8 @@ underline, the banner, and reduced motion for each — and nothing scans the cla
 
 ## What this system does not have
 
-- **OS following.** There is no system-theme listener, no `prefers-color-scheme`, and no "System" entry in
-  the picker. Light themes exist and are chosen; a request tool that repaints itself at sunset is a
-  tool that changed under the user's hands mid-debug. This is the surviving half of the original
-  dark-only rule, and decision 20 is where the other half was reversed.
+- **`prefers-color-scheme`.** The page never asks the system for its mode. The shell reads it and
+  tells the page, and it changes the theme only for a person who turned following on. Decision 140.
 - **A free UI scale.** Density is three presets, not a slider. Decision 21.
 - **Themes read from disk.** The forty-four are bundled and static. Decision 20 says what a
   loadable theme would cost.

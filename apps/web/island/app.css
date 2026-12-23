@@ -15,9 +15,10 @@
  * stylesheet is readable on its own and so an unstyled document is still the shipped design.
  * Decisions 20 and 21.
  *
- * Light themes are in; following the OS is not. There is no `nativeTheme` and no
- * `prefers-color-scheme`, because a request tool that repaints itself at sunset is a tool that
- * changed under the user's hands mid-debug. Which theme is in use is a choice, made once.
+ * Light themes are in, and following the OS is a choice that is off by default: a request tool that
+ * repaints itself at sunset unasked is a tool that changed under the user's hands mid-debug. There is
+ * no `prefers-color-scheme` here, because the shell reads the mode and the page writes the theme.
+ * Decision 140.
  *
  * Every foreground token below states its worst-case contrast against the five surfaces. Those
  * numbers are computed, not chosen: the ratios are the reason the values look the way they do, and

@@ -267,6 +267,8 @@ the environment, with the value before and after, and whether it was saved. See 
   requests show **SQL** or the database's logo), **Protos**
   (where a declared proto path is found on this machine), **MCP** (the server agents call; see
   [Agents over MCP](mcp.md)) and **History** (see [History](history.md)).
+  Turn on **Follow the system's light or dark mode** there to choose a light and a dark theme;
+  preman then changes between them with the system. Turning it off brings back the theme you had.
 - **This workspace**: **Flows**, the workspace's flow defaults, saved in `.postman/preman.yaml`
   where the CLI reads them too.
 - **This app**: **Updates** (see [Install](install.md)), **Command line** (the `preman` command that
