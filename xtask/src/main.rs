@@ -92,8 +92,9 @@ const BOX_SCREENSHOTS: &str = "/screenshots";
 /// The live SQL servers a spec may test against (crates/preman-sql/tests/live.rs). The box's own
 /// loopback is not this machine's, so a url on it reaches the host through `HOST_FROM_BOX`, which
 /// compose.yml maps.
-const SQL_URL_ENVS: [&str; 3] = [
+const SQL_URL_ENVS: [&str; 4] = [
     "PREMAN_SQL_MYSQL_URL",
+    "PREMAN_SQL_MARIADB_URL",
     "PREMAN_SQL_TIDB_URL",
     "PREMAN_SQL_POSTGRES_URL",
 ];
