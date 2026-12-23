@@ -16,7 +16,7 @@ use preman_tls::certs::TlsCertOptions;
 use serde_json::json;
 
 const NOT_RUN: &str = "the command has not run";
-const MAY_HAVE_RUN: &str = "the script may have run, because a script can return such an error itself: look at its keys before you send it again";
+const MAY_HAVE_RUN: &str = "the script may have run, because a script can return such an error itself: look at its keys before you send it again; while a slot is being moved, name another node in the connection or wait until the move ends";
 const WRITES: Settings = Settings {
     timeout_ms: 5_000,
     mutations_enabled: true,

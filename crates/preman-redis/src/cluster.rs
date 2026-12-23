@@ -21,7 +21,7 @@ const ASK: &str = "ASK";
 /// What a node writes for a host it was told to announce by name and has no name for.
 const UNKNOWN_HOST: &str = "?";
 const NOT_RUN: &str = "the command has not run";
-const MAY_HAVE_RUN: &str = "the script may have run, because a script can return such an error itself: look at its keys before you send it again";
+const MAY_HAVE_RUN: &str = "the script may have run, because a script can return such an error itself: look at its keys before you send it again; while a slot is being moved, name another node in the connection or wait until the move ends";
 const UNREADABLE: &str = "the server is one node of a Redis Cluster, and it names the node that holds the key in a way preman cannot read: connect to that node";
 /// The advice for the error codes of a cluster. A redirect is only an error reply when preman
 /// cannot read it.
