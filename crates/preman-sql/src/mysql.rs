@@ -38,6 +38,9 @@ const KILL_TIMEOUT: Duration = Duration::from_secs(2);
 const NOT_PREPARABLE_CODE: u16 = 1295;
 /// The session variable and the prepared statement that check a read-only text.
 const CHECK_NAME: &str = "preman_check";
+/// Ends the transaction the check ran in. A server whose `completion_type` is not the default would
+/// close the connection or open another transaction after a bare `ROLLBACK`.
+const END_CHECK: &str = "ROLLBACK AND NO CHAIN NO RELEASE";
 /// The byte in front of a query's text that says the message is a query.
 const COMMAND_BYTES: u64 = 1;
 /// Makes a session read and print UTF-8, which is all preman sends, whatever `init_connect` or the
@@ -332,9 +335,14 @@ async fn send(
             .await
             .map_err(|error| fail(error, &server))?;
     }
-    // Before the transaction, whose start clears the warnings the prepare may leave.
+    // TiDB ignores (4.x) or refuses (5.x and later) READ ONLY; the classification above guards it.
+    let begin = if query.write == WriteMode::ReadOnly && !tidb {
+        "START TRANSACTION READ ONLY"
+    } else {
+        "START TRANSACTION"
+    };
     if query.write == WriteMode::ReadOnly && query.bound.params.is_empty() {
-        let check = prepare_only(sql);
+        let check = format!("{begin}; {}", prepare_only(sql));
         // Sending a longer message would fail as if the server had gone away.
         if check.len() as u64 + COMMAND_BYTES >= max_packet {
             return Err(refused_too_long(sql.len(), max_packet));
@@ -342,16 +350,12 @@ async fn send(
         holds_one_statement(conn, check)
             .await
             .map_err(|error| fail(error, &server))?;
-    }
-    // TiDB ignores (4.x) or refuses (5.x and later) READ ONLY; the classification above guards it.
-    let begin = if query.write == WriteMode::ReadOnly && !tidb {
-        "START TRANSACTION READ ONLY"
+        // A new transaction, whose start clears the warnings the prepare may have left.
+        conn.query_drop(format!("{END_CHECK}; {begin}")).await
     } else {
-        "START TRANSACTION"
-    };
-    conn.query_drop(begin)
-        .await
-        .map_err(|error| fail(error, &server))?;
+        conn.query_drop(begin).await
+    }
+    .map_err(|error| fail(error, &server))?;
     let collected = if query.bound.params.is_empty() {
         let result = conn
             .query_iter(sql.as_str())
@@ -436,11 +440,12 @@ async fn limit_time(
     Ok(None)
 }
 
-/// Sends `check`, the [`prepare_only`] message of a text, and fails unless the server itself reads
+/// Sends `check`, a transaction's start and the [`prepare_only`] of a text, and fails unless the server itself reads
 /// that text as one statement. mysql_async lets every text query hold several and cannot turn that
 /// off, so a second one the classification missed would run. A prepare takes one only, and the
-/// statement itself waits for its execute; TiDB does run the subqueries that name no outer column
-/// while it prepares, so those run twice. The text is sent as text all the same, for the values the
+/// statement itself waits for its execute. A server may work out a part of the text while it prepares
+/// it, as TiDB does with the subqueries that name no outer column, so the prepare stands in a
+/// transaction like the statement's own. The text is sent as text all the same, for the values the
 /// two protocols print differently.
 async fn holds_one_statement(conn: &mut Conn, check: String) -> Result<(), mysql_async::Error> {
     match conn.query_drop(check).await {
@@ -906,6 +911,40 @@ mod tests {
                  DEALLOCATE PREPARE preman_check"
             )
         );
+    }
+
+    /// The statements `send` puts on the wire for `write` over a server that takes them all.
+    async fn sent(version: &str, write: WriteMode) -> Vec<String> {
+        let (mut conn, server) = server_with(&[""]).await;
+        let mut query = read_only("mysql://root:pw@db/shop", "SELECT 1".to_owned());
+        query.write = write;
+        send(&mut conn, &query, version, u64::MAX, 1_500)
+            .await
+            .unwrap();
+        conn.disconnect().await.unwrap();
+        server.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn given_a_read_when_checked_then_no_text_of_the_request_stands_outside_a_transaction() {
+        let check = prepare_only("SELECT 1");
+        for (version, begin) in [
+            ("8.4.3", "START TRANSACTION READ ONLY"),
+            ("10.11.20-MariaDB", "START TRANSACTION READ ONLY"),
+            ("8.0.11-TiDB-v8.5.1", "START TRANSACTION"),
+        ] {
+            let statements = sent(version, WriteMode::ReadOnly).await;
+            let after_settings = &statements[statements.len() - 3..];
+            assert_eq!(
+                after_settings,
+                [
+                    format!("{begin}; {check}"),
+                    format!("{END_CHECK}; {begin}"),
+                    "SELECT 1".to_owned(),
+                ],
+                "{version}"
+            );
+        }
     }
 
     const LIVE_URLS: [&str; 3] = [

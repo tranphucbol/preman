@@ -221,6 +221,7 @@ fn given_mariadb_when_a_read_moves_a_sequence_then_the_server_refuses_and_it_sta
         format!("WITH a AS (SELECT NEXTVAL({sequence}) AS n) SELECT n FROM a"),
         format!("VALUES (NEXTVAL({sequence}))"),
         format!("SHOW TABLES WHERE NEXTVAL({sequence}) > 0"),
+        format!("SELECT ROUND(1.5, NEXTVAL({sequence}))"),
     ] {
         let error = runtime()
             .block_on(run(query(&url, &sql, &[], WriteMode::ReadOnly)))
@@ -233,6 +234,54 @@ fn given_mariadb_when_a_read_moves_a_sequence_then_the_server_refuses_and_it_sta
         );
     }
     assert_eq!(exec(&url, &next, WriteMode::ReadOnly).rows, before);
+}
+
+/// MariaDB works out some constants while it only prepares a statement. TiDB has no stored functions.
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_a_function_that_writes_when_a_read_calls_it_then_no_row_stays() {
+    let (table, writer) = ("preman_live_function", "preman_live_writer");
+    for (name, url) in mysql_family().filter(|(name, _)| *name != TIDB_URL) {
+        seed(&url, table);
+        exec(
+            &url,
+            &format!("DROP FUNCTION IF EXISTS {writer}"),
+            WriteMode::Commit,
+        );
+        // A request holds one statement, so the text with the body goes in past that check.
+        let mut create = query(&url, "SELECT 1", &[], WriteMode::Commit);
+        create.bound.sql = format!(
+            "CREATE FUNCTION {writer}() RETURNS INT DETERMINISTIC MODIFIES SQL DATA \
+             BEGIN INSERT INTO {table} (id) SELECT max(id) + 1 FROM {table} AS t; RETURN 1; END"
+        );
+        runtime().block_on(run(create)).expect("the function");
+        for sql in [
+            format!("SELECT {writer}()"),
+            format!("SELECT ROUND(1.5, {writer}())"),
+            format!("SELECT ROUND(1.5, {writer}()), {{{{v}}}}"),
+            format!("SELECT STR_TO_DATE('1', {writer}())"),
+            format!("SELECT id FROM {table} WHERE id = {writer}() LIMIT 1"),
+            format!("EXPLAIN FORMAT=JSON SELECT ROUND(1.5, {writer}())"),
+        ] {
+            let read = query(&url, &sql, &[("v", "1")], WriteMode::ReadOnly);
+            let ran = runtime().block_on(run(read));
+            let count = exec(
+                &url,
+                &format!("SELECT count(*) FROM {table}"),
+                WriteMode::ReadOnly,
+            );
+            assert_eq!(count.rows[0][0], json!(3), "{name}: {sql}");
+            // MySQL explains the call without making it.
+            if let Err(error) = ran {
+                assert!(
+                    error.details[0].contains("1792"),
+                    "{name}: {sql}: {error:?}"
+                );
+            } else {
+                assert!(sql.starts_with("EXPLAIN"), "{name}: {sql} ran");
+            }
+        }
+    }
 }
 
 #[test]
