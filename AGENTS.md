@@ -191,6 +191,8 @@ docs/migration/                  the port's archived paperwork
   - a click that moves the body viewer retries while a body window is still loading.
 - In Dioxus a key only remounts inside a list: to remount one element when a value changes, wrap it
   in a one-item `for`.
+- The page calls `use_effect` and `use_future` from `apps/web/src/hooks.rs`, never Dioxus's own,
+  which compile again for every closure; clippy holds this.
 - A wait on `requestAnimationFrame` in the page needs a timeout (250 ms): a hidden page never runs
   one.
 - Performance budgets live in `docs/performance.md` (record 079). The ones that are a function
