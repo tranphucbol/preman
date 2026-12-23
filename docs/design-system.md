@@ -240,7 +240,7 @@ concentric with the `rounded-sm` frame around it (the flow run drawer's Timeline
 
 A choice among more values than a grid can show at once is a `Select`, and a value worth a picture
 there carries it on its row: `swatches` on a `select::Choice` draws them at the row's end, and
-`detail` adds a faint word that tells two same-named rows apart. The theme picker is the case: 43
+`detail` adds a faint word that tells two same-named rows apart. The theme picker is the case: 44
 cards were a wall to scroll past on the way to the rows below, and the list gives the same preview
 with typeahead and one separator between the dark themes and the light ones.
 
@@ -309,14 +309,14 @@ does not shimmer, which costs it contrast — about 1.2:1 against the panel — 
 that because it is full-width and carries its own text. A band drawn behind four characters cannot:
 it is the only indicator there is, and 1.4.11 asks 3:1 of exactly that. So the editor's selection
 band is the accent mixed down instead (the island's `ui/editorTheme.ts`), which is the one colour every palette is
-already audited readable on canvas and panel, and therefore an answer for all forty-three rather
+already audited readable on canvas and panel, and therefore an answer for all forty-four rather
 than a forty-fourth token to generate. Reach for `bg-selected` for a row; never for a highlight.
 
 Three ink tiers, all of which clear 4.5:1 on all five surfaces. `text-ink` is content,
 `text-ink-dim` is a label, `text-ink-faint` is metadata you still have to read: durations, byte
 counts, paths.
 
-Those five surfaces and three tiers are now the same five and three in forty-three themes, which
+Those five surfaces and three tiers are now the same five and three in forty-four themes, which
 means the sentence above stopped being a description of one palette and became a constraint on all
 of them. `audit.rs` in `preman-appearance` states it as arithmetic — the ink tiers against the
 worst of the five surfaces, the surfaces monotonically stepping away from the ink, the seven verbs
@@ -386,7 +386,7 @@ That map is also the reason a new language costs no theme work. The island's `ui
 five-branch
 tokenizer over the one-line `curl` and `grpcurl` the command aside shows, and it names four tags —
 `variableName.function` for the tool, `attributeName` for a flag, `string` for a quoted word, `url`
-for the target. It names no colour at all, so all 43 themes and the contrast audit came with it.
+for the target. It names no colour at all, so all 44 themes and the contrast audit came with it.
 Reach for an existing tag when adding one; a construct that genuinely has no tag is what
 `--syntax-template` was, and that is a decision rather than an addition.
 
@@ -434,7 +434,7 @@ cards on a frame, and under Classic they are the edge-to-edge columns they alway
 setting, and switching it never remounts a pane: `island_class` in `shell.rs` gives the same `<div>`
 in both styles and only its classes change, so the editor keeps its cursor and the tree its scroll.
 
-**The frame is derived, never picked.** 42 of the 43 themes come from upstream palettes with no
+**The frame is derived, never picked.** 42 of the 44 themes come from upstream palettes with no
 colour for it, so `frame_colors()` in `preman-appearance`'s `islands.rs` makes one: `panel`, stepped away from
 `canvas` in the direction the ladder already runs, until it holds 1.2:1 against the island. It stops
 early where `ink` or `ink-dim` would stop meeting the audit's floors on it, because the title bar is
@@ -1105,7 +1105,7 @@ underline, the banner, and reduced motion for each — and nothing scans the cla
   tool that changed under the user's hands mid-debug. This is the surviving half of the original
   dark-only rule, and decision 20 is where the other half was reversed.
 - **A free UI scale.** Density is three presets, not a slider. Decision 21.
-- **Themes read from disk.** The forty-three are bundled and static. Decision 20 says what a
+- **Themes read from disk.** The forty-four are bundled and static. Decision 20 says what a
   loadable theme would cost.
 - **A spacing scale of its own.** Tailwind's default 4px scale is used as-is for padding and gaps.
   The named `--spacing-*` tokens above are ours and are heights rather than spacing, with one
@@ -1138,7 +1138,7 @@ underline, the banner, and reduced motion for each — and nothing scans the cla
   the row's CPU band — `text-ink-dim` below a quarter of a core, then `text-warn` or `text-danger`
   through `tone_class()` in `model/response.rs` rather than through a second map. Idle is not
   green: a table of idle processes in `ok` is a wall of colour that says nothing. That is the whole answer to how a data
-  visualisation follows forty-three themes: it never learns a value, exactly as the rest of the
+  visualisation follows forty-four themes: it never learns a value, exactly as the rest of the
   page never does. A component that takes a colour from its caller must not also carry one:
   a class string is a plain join and does not merge, so both classes survive onto the element and the
   stylesheet's declaration order silently picks the winner. Read that as the general rule and not

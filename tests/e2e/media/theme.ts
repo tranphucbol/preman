@@ -12,10 +12,12 @@ export const DEFAULT_THEME = "catppuccin-dark";
 export const CANVAS_ENV = "PREMAN_MEDIA_CANVAS";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-// Frozen against the generator by `crates/preman-appearance/tests/parity.rs`, so it lists every
-// theme the app has, with the colours it paints.
+// Frozen against the generator by `crates/preman-appearance/tests/parity.rs`: the themes as the
+// TypeScript last had them, with the colours each paints.
 const THEMES_FILE = resolve(HERE, "..", "..", "..", "crates", "preman-appearance", "tests", "golden", "themes.json");
 const CANVAS_FIELD = "colors.canvas";
+// Written since, by hand (`themes/preman_light.rs`). `scene()` checks the canvas against the page.
+const NEWER_THEMES = [{ id: "preman-light", fields: { [CANVAS_FIELD]: "#fbfcff" } }];
 const STATE_FILE = "state.json";
 // `apps/desktop/src/store.rs` drops a state file of any other version.
 const STATE_VERSION = 1;
@@ -28,7 +30,8 @@ export interface MediaTheme {
 /** The theme `THEME_ENV` names, or the default; an id the app does not have lists the ones it has. */
 export function mediaTheme(): MediaTheme {
   const id = process.env[THEME_ENV] || DEFAULT_THEME;
-  const themes = JSON.parse(readFileSync(THEMES_FILE, "utf8")) as { id: string; fields: Record<string, string> }[];
+  const recorded = JSON.parse(readFileSync(THEMES_FILE, "utf8")) as { id: string; fields: Record<string, string> }[];
+  const themes = [...recorded, ...NEWER_THEMES];
   const found = themes.find((theme) => theme.id === id);
   if (!found) throw new Error(`No theme "${id}". Themes: ${themes.map((theme) => theme.id).join(", ")}.`);
   const canvas = found.fields[CANVAS_FIELD];

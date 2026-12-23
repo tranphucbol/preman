@@ -4,7 +4,7 @@
 use appearance::preferences::Preferences;
 use appearance::system_mode::SystemMode;
 use appearance::theme::{Theme, Variant};
-use appearance::themes::{DEFAULT_THEME_ID, partner, themes};
+use appearance::themes::{partner, themes};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SettingsView {
@@ -151,6 +151,9 @@ pub fn side_label(side: Variant) -> &'static str {
     }
 }
 
+/// What a theme written by hand here names as its source.
+const OWN_SOURCE: &str = "preman";
+
 /// One side's list: the theme that belongs with the other side's, which is the likely pick, then
 /// preman's own and the rest by name. The word is what the first row says of itself.
 pub fn partner_first(preferences: &Preferences, side: Variant) -> (Vec<&'static Theme>, &'static str) {
@@ -160,13 +163,7 @@ pub fn partner_first(preferences: &Preferences, side: Variant) -> (Vec<&'static 
     };
     let first = partner(preferences.side_theme(other)).id.as_ref();
     let mut listed: Vec<&'static Theme> = themes().filter(|theme| theme.variant == side).collect();
-    listed.sort_by_key(|theme| {
-        (
-            theme.id != first,
-            theme.id != DEFAULT_THEME_ID,
-            theme.name.to_lowercase(),
-        )
-    });
+    listed.sort_by_key(|theme| (theme.id != first, theme.source != OWN_SOURCE, theme.name.to_lowercase()));
     (listed, note)
 }
 
@@ -204,14 +201,15 @@ mod tests {
             themes().filter(|theme| theme.variant == Variant::Light).count()
         );
         assert!(listed.iter().all(|theme| theme.variant == Variant::Light));
-        let rest: Vec<String> = listed[1..].iter().map(|theme| theme.name.to_lowercase()).collect();
+        assert_eq!(listed[1].id, "preman-light");
+        let rest: Vec<String> = listed[2..].iter().map(|theme| theme.name.to_lowercase()).collect();
         assert!(rest.is_sorted());
     }
 
     #[test]
-    fn given_the_dark_list_when_drawn_then_the_default_theme_follows_the_partner() {
+    fn given_the_dark_list_when_drawn_then_premans_own_follows_the_partner() {
         let (listed, note) = partner_first(&following("nord-dark"), Variant::Dark);
-        assert_eq!([&*listed[0].id, &*listed[1].id], ["nord-dark", DEFAULT_THEME_ID]);
+        assert_eq!([&*listed[0].id, &*listed[1].id], ["nord-dark", "preman-dark"]);
         assert_eq!(note, "Matches light");
     }
 

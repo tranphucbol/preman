@@ -1,7 +1,8 @@
 //! The Rust generator against the TypeScript one, frozen: `golden/themes.json` is the 43 themes
 //! the TypeScript generator wrote and the frame `islands.ts` derives for each, recorded once from
 //! `packages/desktop` under Node so these tests read nothing outside this crate (ADR-066).
-//! Re-record only from the TypeScript, never from this crate.
+//! Re-record only from the TypeScript, never from this crate. preman Light is newer than the
+//! TypeScript, so it is not in the file and the crate's own tests hold it.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -17,6 +18,7 @@ use appearance::themes::themes;
 const GOLDEN: &str = include_str!("golden/themes.json");
 const PALETTE_COUNT: usize = 42;
 const BUNDLE_COUNT: usize = 43;
+const NEWER_THEME: &str = "preman-light";
 
 struct Frame {
     frame: String,
@@ -63,6 +65,10 @@ fn golden() -> &'static [Recorded] {
             })
             .collect()
     })
+}
+
+fn recorded_themes() -> impl Iterator<Item = &'static Theme> {
+    themes().filter(|theme| theme.id != NEWER_THEME)
 }
 
 fn recorded(id: &str) -> &'static Recorded {
@@ -128,10 +134,10 @@ fn given_every_palette_when_converted_then_each_token_matches_the_typescript_out
 
 #[test]
 fn given_the_bundle_when_compared_then_it_is_the_typescript_bundle_in_its_order() {
-    let ours: Vec<&str> = themes().map(|t| t.id.as_ref()).collect();
+    let ours: Vec<&str> = recorded_themes().map(|t| t.id.as_ref()).collect();
     let reference: Vec<&str> = golden().iter().map(|t| t.id.as_str()).collect();
     assert_eq!(ours, reference);
-    for (theme, reference) in themes().zip(golden()) {
+    for (theme, reference) in recorded_themes().zip(golden()) {
         assert_eq!(reference.fields, flatten(theme), "{}", theme.id);
     }
 }
@@ -150,7 +156,7 @@ fn given_the_palettes_when_rendered_then_generated_rs_is_current() {
 #[test]
 fn given_every_theme_when_framed_then_the_frame_matches_islands_ts() {
     assert_eq!(golden().len(), BUNDLE_COUNT);
-    for (reference, theme) in golden().iter().zip(themes()) {
+    for (reference, theme) in golden().iter().zip(recorded_themes()) {
         assert_eq!(reference.id, theme.id.as_ref());
         let frame = frame_colors(theme);
         assert_eq!(reference.frame.frame, frame.frame, "{} frame", theme.id);
