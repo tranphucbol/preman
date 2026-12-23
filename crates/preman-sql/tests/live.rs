@@ -402,3 +402,115 @@ fn given_mysql_with_tls_required_when_tested_then_the_tls_version_comes_back_unc
     assert!(version.is_some_and(|v| v.starts_with("TLSv")));
     assert_eq!(check, preman_sql::CertCheck::NotChecked);
 }
+
+/// Sets `init_connect` for everyone who logs in until it is dropped. Users with `SUPER` do not run
+/// it, so the other tests, which log in as root, never see it.
+struct InitConnect<'u>(&'u str);
+
+impl<'u> InitConnect<'u> {
+    fn set(url: &'u str, statement: &str) -> Self {
+        exec(
+            url,
+            &format!("SET GLOBAL init_connect = \"{statement}\""),
+            WriteMode::Commit,
+        );
+        Self(url)
+    }
+}
+
+impl Drop for InitConnect<'_> {
+    fn drop(&mut self) {
+        exec(self.0, "SET GLOBAL init_connect = ''", WriteMode::Commit);
+    }
+}
+
+const SESSION_USER: &str = "preman_live_user";
+const SESSION_PASSWORD: &str = "preman-live";
+
+/// An ordinary user on the server and database of `url`, and the url that logs in as it.
+fn ordinary_user(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").expect("a url has a scheme");
+    let (_, place) = rest.rsplit_once('@').expect("the live urls name a user");
+    let database = place.split(['/', '?']).nth(1).expect("a database");
+    for sql in [
+        format!("DROP USER IF EXISTS {SESSION_USER}"),
+        format!("CREATE USER {SESSION_USER} IDENTIFIED BY '{SESSION_PASSWORD}'"),
+        format!("GRANT ALL ON {database}.* TO {SESSION_USER}"),
+    ] {
+        exec(url, &sql, WriteMode::Commit);
+    }
+    format!("{scheme}://{SESSION_USER}:{SESSION_PASSWORD}@{place}")
+}
+
+fn mysql_family() -> impl Iterator<Item = (&'static str, String)> {
+    urls().into_iter().filter(|(name, _)| *name != POSTGRES_URL)
+}
+
+#[test]
+#[ignore = "needs live servers; the url's user must be allowed to set globals"]
+fn given_init_connect_with_another_charset_when_run_then_text_is_utf8_and_no_table_goes() {
+    let table = "preman_live_charset";
+    for (name, url) in mysql_family() {
+        let user = ordinary_user(&url);
+        let mut wrong = Vec::new();
+        for charset in ["gbk", "sjis", "big5", "latin1"] {
+            let known = exec(
+                &url,
+                &format!("SHOW CHARACTER SET LIKE '{charset}'"),
+                WriteMode::ReadOnly,
+            );
+            if known.rows.is_empty() {
+                continue;
+            }
+            seed(&url, table);
+            {
+                let _init = InitConnect::set(&url, &format!("SET NAMES {charset}"));
+                for character in ["漢", "漁"] {
+                    let hidden =
+                        format!("SELECT 1 AS `{character}` , 2 AS `; DROP TABLE {table} -- `");
+                    let _ =
+                        runtime().block_on(run(query(&user, &hidden, &[], WriteMode::ReadOnly)));
+                }
+                let read = |sql: &str, vars: &[(&str, &str)]| {
+                    runtime()
+                        .block_on(run(query(&user, sql, vars, WriteMode::ReadOnly)))
+                        .map_or_else(|error| json!(error.message), |result| json!(result.rows))
+                };
+                let expected = json!([["漢", 1, "E6BCA2"]]);
+                for got in [
+                    read("SELECT '漢', CHAR_LENGTH('漢'), HEX('漢')", &[]),
+                    read(
+                        "SELECT {{v}}, CHAR_LENGTH({{v}}), HEX({{v}})",
+                        &[("v", "漢")],
+                    ),
+                ] {
+                    if got != expected {
+                        wrong.push(format!("{name}: {charset}: read {got}"));
+                    }
+                }
+                let _ = runtime().block_on(run(query(
+                    &user,
+                    &format!("UPDATE {table} SET note = '漢', state = {{{{v}}}} WHERE id = 1"),
+                    &[("v", "漁")],
+                    WriteMode::Commit,
+                )));
+            }
+            let left = runtime().block_on(run(query(
+                &url,
+                &format!("SELECT HEX(note), HEX(state) FROM {table} WHERE id = 1"),
+                &[],
+                WriteMode::ReadOnly,
+            )));
+            let left = left.map_or_else(|error| json!(error.message), |result| json!(result.rows));
+            if left != json!([["E6BCA2", "E6BC81"]]) {
+                wrong.push(format!("{name}: {charset}: table holds {left}"));
+            }
+        }
+        exec(
+            &url,
+            &format!("DROP USER {SESSION_USER}"),
+            WriteMode::Commit,
+        );
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+}

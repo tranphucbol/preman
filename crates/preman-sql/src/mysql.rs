@@ -34,6 +34,13 @@ const KILL_TIMEOUT: Duration = Duration::from_secs(2);
 const NOT_PREPARABLE_CODE: u16 = 1295;
 /// The session variable and the prepared statement that check a read-only text.
 const CHECK_NAME: &str = "preman_check";
+/// Makes a session read and print UTF-8, which is all preman sends, whatever `init_connect` or the
+/// login set. The client charset alone is not enough: rows would still come back in the results
+/// charset, and MySQL turns a character the connection charset lacks into `?`. A connection charset
+/// that is UTF-8 already keeps its collation, which `SET NAMES` would replace with the server's
+/// default; any other gets the one mysql_async logs in with.
+const SPEAK_UTF8: &str = "SET character_set_client = utf8mb4, character_set_results = utf8mb4, \
+     collation_connection = IF(@@character_set_connection = 'utf8mb4', @@collation_connection, 'utf8mb4_general_ci')";
 const ROW_LIMIT_PADDING: u64 = 1;
 const TYPE_PREFIX: &str = "MYSQL_TYPE_";
 /// The only statement a connection test runs.
@@ -95,6 +102,7 @@ fn options(query: &Query) -> Result<Opts, PremanError> {
     Ok(OptsBuilder::from_opts(opts)
         .prefer_socket(false)
         .stmt_cache_size(0)
+        .init(vec![SPEAK_UTF8])
         .ssl_opts(ssl)
         .into())
 }
@@ -357,14 +365,16 @@ async fn holds_one_statement(conn: &mut Conn, sql: &str) -> Result<(), mysql_asy
 
 /// Prepares `sql` and lets it go, in one message. Not mysql_async's own prepare: that one looks for
 /// `:name` parameters first, misreads some strings and refuses or rewrites the text. The text goes
-/// as hex, so nothing in it can end the literal.
+/// as hex, so nothing in it can end the literal. The server converts it to the client charset before
+/// it reads it and does not convert the text that runs, so the session is set to UTF-8 here again:
+/// in any other charset the two could be read differently.
 fn prepare_only(sql: &str) -> String {
     let mut hex = String::with_capacity(sql.len() * 2);
     for byte in sql.bytes() {
         let _ = write!(hex, "{byte:02x}");
     }
     format!(
-        "SET @{CHECK_NAME} = _utf8mb4 x'{hex}'; PREPARE {CHECK_NAME} FROM @{CHECK_NAME}; DEALLOCATE PREPARE {CHECK_NAME}"
+        "{SPEAK_UTF8}; SET @{CHECK_NAME} = _utf8mb4 x'{hex}'; PREPARE {CHECK_NAME} FROM @{CHECK_NAME}; DEALLOCATE PREPARE {CHECK_NAME}"
     )
 }
 
@@ -616,10 +626,27 @@ mod tests {
     fn given_a_text_with_quotes_when_prepared_then_only_its_hex_is_in_the_message() {
         assert_eq!(
             prepare_only("a'\\;é"),
-            "SET @preman_check = _utf8mb4 x'61275c3bc3a9'; \
-             PREPARE preman_check FROM @preman_check; \
-             DEALLOCATE PREPARE preman_check"
+            format!(
+                "{SPEAK_UTF8}; SET @preman_check = _utf8mb4 x'61275c3bc3a9'; \
+                 PREPARE preman_check FROM @preman_check; \
+                 DEALLOCATE PREPARE preman_check"
+            )
         );
+    }
+
+    fn read_only(url: &str, sql: String) -> Query {
+        Query {
+            url: preman_sql_url::ResolvedUrl::literal(url),
+            base_dir: std::path::PathBuf::from("/"),
+            bound: crate::Bound {
+                sql,
+                params: Vec::new(),
+                uses: Vec::new(),
+            },
+            settings: crate::Settings::default(),
+            write: WriteMode::ReadOnly,
+            tls: preman_tls::certs::TlsCertOptions::default(),
+        }
     }
 
     /// The classification is left out here: a second statement must not run without it either.
@@ -632,18 +659,7 @@ mod tests {
             let Ok(url) = std::env::var(name) else {
                 continue;
             };
-            let read_only = |sql: String| Query {
-                url: preman_sql_url::ResolvedUrl::literal(&url),
-                base_dir: std::path::PathBuf::from("/"),
-                bound: crate::Bound {
-                    sql,
-                    params: Vec::new(),
-                    uses: Vec::new(),
-                },
-                settings: crate::Settings::default(),
-                write: WriteMode::ReadOnly,
-                tls: preman_tls::certs::TlsCertOptions::default(),
-            };
+            let read_only = |sql: String| read_only(&url, sql);
             let mut conn = Conn::new(options(&read_only(String::new())).unwrap())
                 .await
                 .unwrap();
@@ -680,6 +696,74 @@ mod tests {
                 );
             }
             conn.disconnect().await.unwrap();
+        }
+    }
+
+    /// As above, on a session something set to another charset or `sql_mode` after it opened. The
+    /// server's own reading must decide in every one of them, so the table stays.
+    #[tokio::test]
+    #[ignore = "needs live servers; set PREMAN_SQL_MYSQL_URL and PREMAN_SQL_TIDB_URL"]
+    async fn given_no_classification_when_the_session_was_changed_then_the_checked_text_is_what_runs()
+     {
+        const TABLE: &str = "preman_live_session";
+        const UNKNOWN_CHARSET: u16 = 1115;
+        for name in ["PREMAN_SQL_MYSQL_URL", "PREMAN_SQL_TIDB_URL"] {
+            let Ok(url) = std::env::var(name) else {
+                continue;
+            };
+            let mut changed = Vec::new();
+            for session in [
+                "SET NAMES gbk",
+                "SET NAMES sjis",
+                "SET NAMES big5",
+                "SET NAMES latin1",
+                "SET NAMES binary",
+                "SET character_set_client = gbk",
+                "SET SESSION sql_mode = 'ANSI_QUOTES'",
+                "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'",
+                "SET SESSION sql_mode = 'ANSI_QUOTES,NO_BACKSLASH_ESCAPES'",
+                "SET SESSION sql_mode = 'IGNORE_SPACE'",
+            ] {
+                let mut conn = Conn::new(options(&read_only(&url, String::new())).unwrap())
+                    .await
+                    .unwrap();
+                let version: String = conn.query_first(VERSION_PROBE).await.unwrap().unwrap();
+                match conn.query_drop(session).await {
+                    Err(mysql_async::Error::Server(error)) if error.code == UNKNOWN_CHARSET => {
+                        continue;
+                    }
+                    set => set.unwrap(),
+                }
+                for sql in [
+                    // The last byte of the name and the quote after it are one character in GBK
+                    // and Big5, and for the second name in Shift JIS.
+                    format!("SELECT 1 AS `漢` , 2 AS `; DROP TABLE {TABLE} -- `"),
+                    format!("SELECT 1 AS `漁` , 2 AS `; DROP TABLE {TABLE} -- `"),
+                    format!("SELECT '漢' , '; DROP TABLE {TABLE} -- '"),
+                    format!("SELECT 'a\\'; DROP TABLE {TABLE} -- '"),
+                    format!("SELECT \"a\\\"; DROP TABLE {TABLE} -- \""),
+                    format!("SELECT 1 AS \"a`\" , 2 AS \"`; DROP TABLE {TABLE} -- \""),
+                ] {
+                    conn.query_drop(session).await.unwrap();
+                    conn.query_drop(format!("CREATE TABLE IF NOT EXISTS {TABLE} (id INT)"))
+                        .await
+                        .unwrap();
+                    let _ = send(&mut conn, &read_only(&url, sql.clone()), &version, 0).await;
+                    let stays: Option<String> = conn
+                        .query_first(format!("SHOW TABLES LIKE '{TABLE}'"))
+                        .await
+                        .unwrap();
+                    if stays.is_none() {
+                        changed.push(format!("{name}: {session}: {sql}"));
+                    }
+                }
+                conn.disconnect().await.unwrap();
+            }
+            assert!(
+                changed.is_empty(),
+                "the table was dropped:\n{}",
+                changed.join("\n")
+            );
         }
     }
 }
