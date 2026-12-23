@@ -178,6 +178,26 @@ fn given_live_servers_when_a_read_hides_a_write_then_it_is_refused_and_the_table
 
 #[test]
 #[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_live_servers_when_a_string_holds_parameter_marks_then_the_read_runs() {
+    for (name, url) in urls() {
+        if name == POSTGRES_URL {
+            continue;
+        }
+        let result = exec(
+            &url,
+            "SELECT 6/'2' AS n, 'http://h/p?x=:a' AS link",
+            WriteMode::ReadOnly,
+        );
+        assert_eq!(
+            result.rows,
+            [[json!(3.0), json!("http://h/p?x=:a")]],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
 fn given_live_servers_when_writes_roll_back_commit_or_hold_then_rows_follow() {
     for (name, url) in urls() {
         let table = "preman_live_writes";

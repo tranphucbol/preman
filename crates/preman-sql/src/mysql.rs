@@ -1,5 +1,6 @@
 //! MySQL, MariaDB and TiDB through mysql_async, on rustls.
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use mysql_async::consts::{ColumnFlags, ColumnType};
@@ -31,6 +32,8 @@ const TIMEOUT_CODES: [u16; 2] = [3024, 1317];
 const KILL_TIMEOUT: Duration = Duration::from_secs(2);
 /// The server knows the statement but does not prepare its kind.
 const NOT_PREPARABLE_CODE: u16 = 1295;
+/// The session variable and the prepared statement that check a read-only text.
+const CHECK_NAME: &str = "preman_check";
 const ROW_LIMIT_PADDING: u64 = 1;
 const TYPE_PREFIX: &str = "MYSQL_TYPE_";
 /// The only statement a connection test runs.
@@ -342,14 +345,27 @@ async fn send(
 
 /// Fails unless the server itself reads `sql` as one statement. mysql_async lets every text query
 /// hold several and cannot turn that off, so a second one the classification missed would run. A
-/// prepare never takes more than one and runs nothing; the text is sent as text all the same, for
-/// the values the two protocols print differently.
+/// prepare takes one only, and the statement itself waits for its execute; TiDB does run the
+/// subqueries that name no outer column while it prepares, so those run twice. The text is sent as
+/// text all the same, for the values the two protocols print differently.
 async fn holds_one_statement(conn: &mut Conn, sql: &str) -> Result<(), mysql_async::Error> {
-    match conn.prep(sql).await {
-        Ok(prepared) => conn.close(prepared).await,
+    match conn.query_drop(prepare_only(sql)).await {
         Err(mysql_async::Error::Server(error)) if error.code == NOT_PREPARABLE_CODE => Ok(()),
-        Err(error) => Err(error),
+        checked => checked,
     }
+}
+
+/// Prepares `sql` and lets it go, in one message. Not mysql_async's own prepare: that one looks for
+/// `:name` parameters first, misreads some strings and refuses or rewrites the text. The text goes
+/// as hex, so nothing in it can end the literal.
+fn prepare_only(sql: &str) -> String {
+    let mut hex = String::with_capacity(sql.len() * 2);
+    for byte in sql.bytes() {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    format!(
+        "SET @{CHECK_NAME} = _utf8mb4 x'{hex}'; PREPARE {CHECK_NAME} FROM @{CHECK_NAME}; DEALLOCATE PREPARE {CHECK_NAME}"
+    )
 }
 
 fn param(param: &Param) -> MyValue {
@@ -594,6 +610,16 @@ mod tests {
             Some((2, 14))
         );
         assert_eq!(error_position("Unknown column 'x' in 'field list'"), None);
+    }
+
+    #[test]
+    fn given_a_text_with_quotes_when_prepared_then_only_its_hex_is_in_the_message() {
+        assert_eq!(
+            prepare_only("a'\\;é"),
+            "SET @preman_check = _utf8mb4 x'61275c3bc3a9'; \
+             PREPARE preman_check FROM @preman_check; \
+             DEALLOCATE PREPARE preman_check"
+        );
     }
 
     /// The classification is left out here: a second statement must not run without it either.
