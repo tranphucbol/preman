@@ -236,6 +236,43 @@ fn given_mariadb_when_a_read_moves_a_sequence_then_the_server_refuses_and_it_sta
     assert_eq!(exec(&url, &next, WriteMode::ReadOnly).rows, before);
 }
 
+/// TiDB has no read-only transaction, so what the text says is all there is to refuse it by.
+#[test]
+#[ignore = "needs a live TiDB; set PREMAN_SQL_TIDB_URL"]
+fn given_tidb_when_a_read_moves_a_sequence_then_it_is_refused_and_the_sequence_stays() {
+    let Ok(url) = std::env::var(TIDB_URL) else {
+        return;
+    };
+    let sequence = "preman_live_sequence";
+    for sql in [
+        format!("DROP SEQUENCE IF EXISTS {sequence}"),
+        format!("CREATE SEQUENCE {sequence} NOCACHE"),
+    ] {
+        exec(&url, &sql, WriteMode::Commit);
+    }
+    let next = || {
+        let sql = format!("SELECT NEXTVAL({sequence})");
+        exec(&url, &sql, WriteMode::Commit).rows[0][0].clone()
+    };
+    assert_eq!(next(), json!(1));
+    for sql in [
+        format!("SELECT NEXTVAL({sequence})"),
+        format!("SELECT `nextval`('{sequence}')"),
+        format!("SELECT NEXT VALUE FOR {sequence}"),
+        format!("SELECT SETVAL({sequence}, 100)"),
+        format!("SELECT /*T! NEXTVAL({sequence}) */"),
+        format!("SHOW TABLES WHERE NEXTVAL({sequence}) > 0"),
+        format!("SELECT NEXTVAL({sequence}), {{{{v}}}}"),
+    ] {
+        let read = query(&url, &sql, &[("v", "1")], WriteMode::ReadOnly);
+        let error = runtime().block_on(run(read)).expect_err("it moves");
+        assert_eq!(error.exit_code, Exit::Business, "{sql}: {}", error.message);
+    }
+    let sql = format!("SELECT LASTVAL({sequence}), 'nextval(s)', 1 AS nextval");
+    exec(&url, &sql, WriteMode::ReadOnly);
+    assert_eq!(next(), json!(2));
+}
+
 /// MariaDB works out some constants while it only prepares a statement. TiDB has no stored functions.
 #[test]
 #[ignore = "needs live servers; set PREMAN_SQL_*_URL"]

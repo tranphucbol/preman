@@ -31,8 +31,13 @@ const WRITE_WORDS: [&str; 17] = [
 /// is a likely column name.
 const IMPORT_WORD: &str = "IMPORT";
 /// `SELECT ... FOR UPDATE` locks rows and writes nothing.
-const LOCKING_PREFIX: &str = "FOR";
+const FOR_WORD: &str = "FOR";
 const UPDATE_WORD: &str = "UPDATE";
+
+/// The functions that move a sequence, and the words of the other way to write the first.
+const SEQUENCE_FUNCTIONS: [&str; 2] = ["NEXTVAL", "SETVAL"];
+const NEXT_WORD: &str = "NEXT";
+const VALUE_WORD: &str = "VALUE";
 
 const COMMENT_OPEN: &[u8] = b"/*";
 const COMMENT_CLOSE: &[u8] = b"*/";
@@ -83,6 +88,16 @@ pub fn refusal(sql: &str) -> Option<Refusal<'_>> {
     comment.or((!readings.contains(&Reading::Reads)).then_some(Refusal::Write))
 }
 
+/// Whether `sql` moves a sequence, which TiDB lets a read do and does not undo. It has no read-only
+/// transaction that would refuse it, as MariaDB has. `sql` is one that [`refusal`] lets through. A
+/// name counts only where it is called, so a column may have it.
+pub fn moves_a_sequence(sql: &str) -> bool {
+    ESCAPING_QUOTES.into_iter().any(|escaping| {
+        let mut scan = Scan::new(sql.as_bytes(), escaping, false);
+        !matches!(scan.whole(), Err(Stop::Malformed)) && scan.moves_a_sequence
+    })
+}
+
 /// What a server under one `sql_mode` makes of a text.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reading {
@@ -98,16 +113,8 @@ enum Reading {
 }
 
 fn read(sql: &[u8], escaping: &'static [u8], brackets: bool) -> Reading {
-    let mut scan = Scan {
-        sql,
-        escaping,
-        brackets,
-        words: Vec::new(),
-        comments: 0,
-        after_word: false,
-        ended: false,
-    };
-    match scan.code(0, sql.len(), OUTSIDE) {
+    let mut scan = Scan::new(sql, escaping, brackets);
+    match scan.whole() {
         Ok(()) if !writes(&scan.words) => Reading::Reads,
         Ok(()) | Err(Stop::Unclear) => Reading::Writes,
         Err(Stop::Comment { start, end }) => Reading::Comment { start, end },
@@ -155,7 +162,7 @@ fn locks_rows(words: &[Word], index: usize) -> bool {
     let word = &words[index];
     word.text == UPDATE_WORD
         && word.after_word
-        && words[index - 1].text == LOCKING_PREFIX
+        && words[index - 1].text == FOR_WORD
         && !words[index - 1].in_name
         && words[index - 1].comment == word.comment
 }
@@ -170,6 +177,15 @@ struct Word {
     after_word: bool,
     /// It goes on a name, as in `@for`, `t.for` or `1for`, so it is no keyword.
     in_name: bool,
+}
+
+/// What the names just before a place come to, with only space and comments between. More than one
+/// can hold, as a server may run or skip an executable comment.
+#[derive(Clone, Copy, Default)]
+struct Before {
+    sequence_function: bool,
+    next: bool,
+    next_value: bool,
 }
 
 /// Why a text has no words to classify.
@@ -188,13 +204,51 @@ struct Scan<'s> {
     /// `[` opens a quoted name.
     brackets: bool,
     words: Vec<Word>,
+    before: Before,
+    moves_a_sequence: bool,
     comments: usize,
     after_word: bool,
     /// A `;` was read: more code is a second statement.
     ended: bool,
 }
 
-impl Scan<'_> {
+impl<'s> Scan<'s> {
+    fn new(sql: &'s [u8], escaping: &'static [u8], brackets: bool) -> Self {
+        Self {
+            sql,
+            escaping,
+            brackets,
+            words: Vec::new(),
+            before: Before::default(),
+            moves_a_sequence: false,
+            comments: 0,
+            after_word: false,
+            ended: false,
+        }
+    }
+
+    fn whole(&mut self) -> Result<(), Stop> {
+        self.code(0, self.sql.len(), OUTSIDE)
+    }
+
+    /// Reads a bare word or a quoted name.
+    fn name(&mut self, text: &[u8]) {
+        let is = |wanted: &str| text.eq_ignore_ascii_case(wanted.as_bytes());
+        self.moves_a_sequence |= self.before.next_value && is(FOR_WORD);
+        self.before = Before {
+            sequence_function: SEQUENCE_FUNCTIONS.into_iter().any(is),
+            next: is(NEXT_WORD),
+            next_value: self.before.next && is(VALUE_WORD),
+        };
+    }
+
+    /// Reads what is no name, space or comment.
+    fn mark(&mut self, byte: u8) {
+        self.after_word = false;
+        self.moves_a_sequence |= self.before.sequence_function && byte == b'(';
+        self.before = Before::default();
+    }
+
     /// Collects the words of `sql[at..end]`, which stands in the executable comment `comment`.
     fn code(&mut self, mut at: usize, end: usize, comment: usize) -> Result<(), Stop> {
         while at < end {
@@ -210,15 +264,21 @@ impl Scan<'_> {
                 at = self.comment(at)?;
             } else if byte == b';' {
                 self.ended = true;
-                self.after_word = false;
+                self.mark(byte);
                 at += 1;
             } else if self.ended {
                 return Err(Stop::Unclear);
             } else if matches!(byte, b'\'' | b'"' | b'`') {
-                self.after_word = false;
-                at += self.quoted(rest).ok_or(Stop::Malformed)?;
+                let len = self.quoted(rest).ok_or(Stop::Malformed)?;
+                if byte == b'\'' {
+                    self.mark(byte);
+                } else {
+                    self.after_word = false;
+                    self.name(&rest[1..len - 1]);
+                }
+                at += len;
             } else if byte == NAME_OPEN && self.brackets {
-                self.after_word = false;
+                self.mark(byte);
                 // One left open in an executable comment goes on past its `*/`.
                 let open = if comment == OUTSIDE {
                     Stop::Malformed
@@ -238,11 +298,12 @@ impl Scan<'_> {
                     in_name: at > 0 && goes_on_name(self.sql[at - 1]),
                 });
                 self.after_word = true;
+                self.name(&rest[..len]);
                 at += len;
             } else if byte == b'\\' && rest.get(1) != Some(&b'N') {
                 return Err(Stop::Malformed);
             } else {
-                self.after_word = false;
+                self.mark(byte);
                 at += 1;
             }
         }
@@ -282,7 +343,11 @@ impl Scan<'_> {
         if let Some(mark) = mark {
             let code = inner + mark.len() + gate_len(&body[mark.len()..]);
             self.comments += 1;
+            let skipped = self.before;
             self.code(code, inner + len, self.comments)?;
+            self.before.sequence_function |= skipped.sequence_function;
+            self.before.next |= skipped.next;
+            self.before.next_value |= skipped.next_value;
         }
         Ok(end)
     }
@@ -453,6 +518,55 @@ mod tests {
 
     fn assert_read(sql: &str) {
         assert_eq!(refusal(sql), None, "refused: {sql}");
+    }
+
+    #[test]
+    fn given_a_sequence_that_moves_when_read_then_it_is_found_however_it_is_written() {
+        for sql in [
+            "SELECT NEXTVAL(s)",
+            "select nextval (s)",
+            "SELECT nextval/**/(s)",
+            "SELECT nextval -- next\n (s)",
+            "SELECT `nextval`('s')",
+            "SELECT \"nextval\"('s')",
+            "SELECT shop.nextval(s)",
+            "SELECT SETVAL(s, 900)",
+            "SELECT NEXT VALUE FOR s",
+            "SELECT next/**/value\n#\nfor/**/shop.s",
+            "SHOW TABLES WHERE nextval(s) > 0",
+            "EXPLAIN SELECT (SELECT nextval(s))",
+            "WITH c AS (SELECT nextval(s) AS n) SELECT n FROM c",
+            // Whether a server runs the comment or skips it.
+            "SELECT /*! nextval(s) */",
+            "SELECT /*T! nextval */ (s)",
+            "SELECT nextval /*T![x] (s) */",
+            "SELECT nextval /*T![x] + */ (s)",
+            "SELECT next /*!50000 value */ for s",
+            "SELECT next /*T![x] a */ value /*T![x] b */ for s",
+            // The quote that ends the string depends on the server's sql_mode.
+            r"SELECT '\' , nextval(s), '\'",
+        ] {
+            assert!(moves_a_sequence(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn given_the_name_of_a_sequence_function_when_nothing_calls_it_then_it_is_a_name() {
+        for sql in [
+            "SELECT nextval, setval FROM t",
+            "SELECT nextval, (1) FROM t",
+            "SELECT 1 AS nextval",
+            "SELECT nextval IN (1, 2), `setval` + (1) FROM t",
+            "SELECT 'nextval(s)', \"next value for s\" -- nextval(s)",
+            "SELECT /* nextval(s) */ 1",
+            "SELECT next value FROM t FOR UPDATE",
+            "SELECT next, value FROM t",
+            "SELECT LASTVAL(s)",
+            "SELECT my_nextval(s), nextval2(s)",
+            "SHOW CREATE SEQUENCE s",
+        ] {
+            assert!(!moves_a_sequence(sql), "{sql}");
+        }
     }
 
     #[test]

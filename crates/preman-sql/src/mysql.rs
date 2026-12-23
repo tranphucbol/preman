@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::bind::Param;
 use crate::login::log_in;
 use crate::probe::{CertCheck, TlsFacts, engine_label, host_of};
-use crate::statement::{Refusal, refusal};
+use crate::statement::{Refusal, moves_a_sequence, refusal};
 use crate::tidb::{Kill, is_mariadb, kill_for, server_label, tidb_version};
 use crate::value::{self, Collector};
 use crate::{
@@ -306,6 +306,9 @@ async fn statement(
         match refusal(&query.bound.sql) {
             Some(Refusal::Write) => return Err(refused_write()),
             Some(Refusal::Comment(comment)) => return Err(refused_comment(comment)),
+            None if tidb_version(version).is_some() && moves_a_sequence(&query.bound.sql) => {
+                return Err(refused_write());
+            }
             None => {}
         }
     }
