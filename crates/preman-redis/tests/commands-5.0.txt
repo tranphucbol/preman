@@ -1,0 +1,200 @@
+append denyoom write
+asking fast
+auth fast loading noscript skip_monitor stale
+bgrewriteaof admin noscript
+bgsave admin noscript
+bitcount readonly
+bitfield denyoom write
+bitop denyoom write
+bitpos readonly
+blpop noscript write
+brpop noscript write
+brpoplpush denyoom noscript write
+bzpopmax fast noscript write
+bzpopmin fast noscript write
+client admin noscript
+cluster admin
+command loading random stale
+config admin loading noscript stale
+dbsize fast readonly
+debug admin noscript
+decr denyoom fast write
+decrby denyoom fast write
+del write
+discard fast noscript
+dump random readonly
+echo fast
+eval movablekeys noscript
+evalsha movablekeys noscript
+exec noscript skip_monitor
+exists fast readonly
+expire fast write
+expireat fast write
+flushall write
+flushdb write
+geoadd denyoom write
+geodist readonly
+geohash readonly
+geopos readonly
+georadius movablekeys write
+georadius_ro movablekeys readonly
+georadiusbymember movablekeys write
+georadiusbymember_ro movablekeys readonly
+get fast readonly
+getbit fast readonly
+getrange readonly
+getset denyoom write
+hdel fast write
+hexists fast readonly
+hget fast readonly
+hgetall random readonly
+hincrby denyoom fast write
+hincrbyfloat denyoom fast write
+hkeys readonly sort_for_script
+hlen fast readonly
+hmget fast readonly
+hmset denyoom fast write
+host: loading stale
+hscan random readonly
+hset denyoom fast write
+hsetnx denyoom fast write
+hstrlen fast readonly
+hvals readonly sort_for_script
+incr denyoom fast write
+incrby denyoom fast write
+incrbyfloat denyoom fast write
+info loading random stale
+keys readonly sort_for_script
+lastsave fast random
+latency admin loading noscript stale
+lindex readonly
+linsert denyoom write
+llen fast readonly
+lolwut readonly
+lpop fast write
+lpush denyoom fast write
+lpushx denyoom fast write
+lrange readonly
+lrem write
+lset denyoom write
+ltrim write
+memory random readonly
+mget fast readonly
+migrate movablekeys random write
+module admin noscript
+monitor admin noscript
+move fast write
+mset denyoom write
+msetnx denyoom write
+multi fast noscript
+object random readonly
+persist fast write
+pexpire fast write
+pexpireat fast write
+pfadd denyoom fast write
+pfcount readonly
+pfdebug write
+pfmerge denyoom write
+pfselftest admin
+ping fast stale
+post loading stale
+psetex denyoom write
+psubscribe loading noscript pubsub stale
+psync admin noscript readonly
+pttl fast random readonly
+publish fast loading pubsub stale
+pubsub loading pubsub random stale
+punsubscribe loading noscript pubsub stale
+randomkey random readonly
+readonly fast
+readwrite fast
+rename write
+renamenx fast write
+replconf admin loading noscript stale
+replicaof admin noscript stale
+restore denyoom write
+restore-asking asking denyoom write
+role loading noscript stale
+rpop fast write
+rpoplpush denyoom write
+rpush denyoom fast write
+rpushx denyoom fast write
+sadd denyoom fast write
+save admin noscript
+scan random readonly
+scard fast readonly
+script noscript
+sdiff readonly sort_for_script
+sdiffstore denyoom write
+select fast loading
+set denyoom write
+setbit denyoom write
+setex denyoom write
+setnx denyoom fast write
+setrange denyoom write
+shutdown admin loading noscript stale
+sinter readonly sort_for_script
+sinterstore denyoom write
+sismember fast readonly
+slaveof admin noscript stale
+slowlog admin random
+smembers readonly sort_for_script
+smove fast write
+sort denyoom movablekeys write
+spop fast random write
+srandmember random readonly
+srem fast write
+sscan random readonly
+strlen fast readonly
+subscribe loading noscript pubsub stale
+substr readonly
+sunion readonly sort_for_script
+sunionstore denyoom write
+swapdb fast write
+sync admin noscript readonly
+time fast random
+touch fast readonly
+ttl fast random readonly
+type fast readonly
+unlink fast write
+unsubscribe loading noscript pubsub stale
+unwatch fast noscript
+wait noscript
+watch fast noscript
+xack fast write
+xadd denyoom fast random write
+xclaim fast random write
+xdel fast write
+xgroup denyoom write
+xinfo random readonly
+xlen fast readonly
+xpending random readonly
+xrange readonly
+xread movablekeys noscript readonly
+xreadgroup movablekeys noscript write
+xrevrange readonly
+xsetid denyoom fast write
+xtrim fast random write
+zadd denyoom fast write
+zcard fast readonly
+zcount fast readonly
+zincrby denyoom fast write
+zinterstore denyoom movablekeys write
+zlexcount fast readonly
+zpopmax fast write
+zpopmin fast write
+zrange readonly
+zrangebylex readonly
+zrangebyscore readonly
+zrank fast readonly
+zrem fast write
+zremrangebylex write
+zremrangebyrank write
+zremrangebyscore write
+zrevrange readonly
+zrevrangebylex readonly
+zrevrangebyscore readonly
+zrevrank fast readonly
+zscan random readonly
+zscore fast readonly
+zunionstore denyoom movablekeys write

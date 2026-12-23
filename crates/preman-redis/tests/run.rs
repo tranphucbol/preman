@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use preman_errors::{Exit, PremanError};
 use preman_redis::{
-    Cancel, ProbeOutcome, RedisResult, Reply, Request, ResolvedUrl, Settings, Tls, parse, probe,
-    run,
+    Access, Cancel, ProbeOutcome, RedisResult, Reply, Request, ResolvedUrl, Settings, Tls,
+    classify, parse, probe, run,
 };
 use preman_redis_fake::{FakeRedis, FakeRedisOptions};
 use preman_tls::certs::TlsCertOptions;
@@ -259,6 +259,70 @@ fn given_an_old_server_that_cuts_a_password_short_when_it_refuses_then_no_part_o
             "{error:?}"
         );
         assert!(!error.message.contains("s3cret"), "{}", error.message);
+    }
+}
+
+/// `COMMAND` of Redis 5.0.14: each name and its flags.
+const COMMANDS_5: &str = include_str!("commands-5.0.txt");
+/// Flagged as writes for the `STORE` they may take; without it preman calls them reads.
+const WRITES_WITH_STORE: [&str; 3] = ["sort", "georadius", "georadiusbymember"];
+
+#[test]
+fn given_the_commands_of_redis_5_when_classified_then_none_that_writes_is_a_read() {
+    let access = |text: &str| classify(&parse(text).unwrap().as_written());
+    let mut reads = 0;
+    for line in COMMANDS_5.lines() {
+        let (name, flags) = line.split_once(' ').unwrap_or((line, ""));
+        let kept = flags
+            .split(' ')
+            .any(|flag| matches!(flag, "write" | "admin"));
+        let read = access(name) == Access::Read;
+        assert!(
+            !(kept && read) || WRITES_WITH_STORE.contains(&name),
+            "{name} is called a read"
+        );
+        reads += usize::from(read);
+    }
+    assert!(reads > 0);
+    // Redis 5 lists no subcommands: these are the ones that change something, by its own `HELP`.
+    for text in [
+        "SORT k STORE d",
+        "GEORADIUS k 1 1 1 km STORE d",
+        "GEORADIUSBYMEMBER k m 1 km STOREDIST d",
+        "CLIENT KILL a",
+        "CLIENT PAUSE 1",
+        "CLIENT REPLY OFF",
+        "CLIENT UNBLOCK 1",
+        "CLUSTER ADDSLOTS 1",
+        "CLUSTER BUMPEPOCH",
+        "CLUSTER DELSLOTS 1",
+        "CLUSTER FAILOVER",
+        "CLUSTER FLUSHSLOTS",
+        "CLUSTER FORGET a",
+        "CLUSTER MEET h 1",
+        "CLUSTER REPLICATE a",
+        "CLUSTER RESET",
+        "CLUSTER SAVECONFIG",
+        "CLUSTER SET-CONFIG-EPOCH 1",
+        "CLUSTER SETSLOT 1 STABLE",
+        "CONFIG RESETSTAT",
+        "CONFIG REWRITE",
+        "CONFIG SET a b",
+        "LATENCY RESET",
+        "MEMORY PURGE",
+        "MODULE LOAD a",
+        "MODULE UNLOAD a",
+        "SCRIPT DEBUG YES",
+        "SCRIPT FLUSH",
+        "SCRIPT KILL",
+        "SCRIPT LOAD a",
+        "SLOWLOG RESET",
+        "XGROUP CREATE s g 0",
+        "XGROUP DELCONSUMER s g c",
+        "XGROUP DESTROY s g",
+        "XGROUP SETID s g 0",
+    ] {
+        assert_ne!(access(text), Access::Read, "{text}");
     }
 }
 
