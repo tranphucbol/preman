@@ -30,6 +30,8 @@ pub struct Address {
     pub password: Option<String>,
     /// The database selected after connecting; 0 when the url names none.
     pub database: u32,
+    /// The password as the url writes it, `p%40ss` for `p@ss`.
+    written_password: Option<String>,
     /// How to show the host and the port when a server named them and not the url.
     announced: Option<Announced>,
 }
@@ -62,6 +64,14 @@ impl Address {
             Some(announced) => announced.authority.clone(),
             None => join_port(&self.host, self.port),
         }
+    }
+
+    /// The password in the forms a server may have it in: decoded, and as the url writes it.
+    pub(crate) fn passwords(&self) -> impl Iterator<Item = String> {
+        [&self.password, &self.written_password]
+            .into_iter()
+            .flatten()
+            .cloned()
     }
 
     fn shown_host(&self) -> &str {
@@ -136,11 +146,11 @@ impl Address {
                 .parse()
                 .map_err(|_| refuse("has a port that is not a port number".to_owned()))?,
         };
-        let (user, password) = match login {
-            None | Some("") | Some(":") => (None, None),
+        let (user, password, written_password) = match login {
+            None | Some("") | Some(":") => (None, None, None),
             Some(login) => {
                 // redis-cli reads a lone word as the password, other clients as the user.
-                let Some((user, password)) = login.split_once(PASSWORD_START) else {
+                let Some((user, written)) = login.split_once(PASSWORD_START) else {
                     return Err(PremanError::new(format!(
                         "connection url \"{}\" has one word before the @, which could be a user or a password",
                         shown_url(url)
@@ -151,9 +161,13 @@ impl Address {
                 };
                 let user = percent_decode(user)
                     .ok_or_else(|| refuse("has a user that is not UTF-8".to_owned()))?;
-                let password = percent_decode(password)
+                let password = percent_decode(written)
                     .ok_or_else(|| refuse("has a password that is not UTF-8".to_owned()))?;
-                (Some(user).filter(|user| !user.is_empty()), Some(password))
+                (
+                    Some(user).filter(|user| !user.is_empty()),
+                    Some(password),
+                    Some(written.to_owned()),
+                )
             }
         };
         Ok(Self {
@@ -163,6 +177,7 @@ impl Address {
             user,
             password,
             database,
+            written_password,
             announced: None,
         })
     }

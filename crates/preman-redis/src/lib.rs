@@ -137,10 +137,7 @@ pub async fn run(request: &Request, mut cancel: Cancel<'_>) -> Result<RedisResul
         Connection::open(&address, &request.tls, MAX_REPLY_BYTES),
     )
     .await??;
-    let passwords = command
-        .secrets()
-        .into_iter()
-        .chain(address.password.clone());
+    let passwords = command.secrets().into_iter().chain(address.passwords());
     let secrets = Secrets::new(passwords.collect());
     let mut tried = Vec::new();
     let answer = loop {

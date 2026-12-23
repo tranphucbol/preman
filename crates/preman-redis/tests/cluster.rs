@@ -596,6 +596,27 @@ fn given_a_password_that_a_server_announces_as_an_address_when_shown_then_it_is_
 }
 
 #[test]
+fn given_a_password_announced_as_the_url_writes_it_when_shown_then_it_is_masked() {
+    const WRITTEN: &str = "p%40ss";
+    for answer in [
+        format!("MOVED 1 {WRITTEN}:6390"),
+        format!("ASK 1 {WRITTEN}:6390"),
+        format!("MOVED 1 {WRITTEN}:0"),
+        format!("MOVED 1 {WRITTEN}:99999"),
+    ] {
+        let node = node(FakeRedisOptions {
+            login: Some(("default".into(), "p@ss".into())),
+            ..FakeRedisOptions::default()
+        });
+        node.reply("GET k", format!("-{answer}\r\n"));
+        let url = format!("redis://:{WRITTEN}@127.0.0.1:{}", node.port());
+        let told = told(&url, "GET k", TlsCertOptions::default());
+        assert!(!told.contains(WRITTEN), "{answer}: {told}");
+        assert!(told.contains("•••••"), "{answer}: {told}");
+    }
+}
+
+#[test]
 fn given_a_password_in_a_slot_or_a_refused_database_when_shown_then_it_is_masked() {
     // Digits alone, so that it can be a slot.
     const SECRET: &str = "7629";
