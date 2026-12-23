@@ -145,7 +145,7 @@ mod portal {
 
     use appearance::system_mode::SystemMode;
     use gtk::gio::prelude::*;
-    use gtk::gio::{BusType, Cancellable, DBusCallFlags, DBusConnection, DBusError, DBusSignalFlags};
+    use gtk::gio::{BusType, Cancellable, DBusCallFlags, DBusConnection, DBusSignalFlags};
     use gtk::glib::{Error, Variant, VariantTy};
     use tauri::{AppHandle, Runtime};
 
@@ -157,6 +157,8 @@ mod portal {
     const READ: &str = "ReadOne";
     /// The same question to a portal older than version 2, which wraps the answer once more.
     const OLD_READ: &str = "Read";
+    /// What that portal says to `READ`. gio's binding has no code for it, only this name in the text.
+    const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
     const CHANGED: &str = "SettingChanged";
     const PREFER_DARK: u32 = 1;
     const PREFER_LIGHT: u32 = 2;
@@ -191,7 +193,7 @@ mod portal {
     }
 
     fn is_old(reply: &Result<Variant, Error>) -> bool {
-        matches!(reply, Err(error) if error.matches(DBusError::UnknownMethod))
+        matches!(reply, Err(error) if error.message().contains(UNKNOWN_METHOD))
     }
 
     fn question() -> Variant {
@@ -298,7 +300,7 @@ mod portal {
         use std::thread;
         use std::time::{Duration, Instant};
 
-        use gtk::gio::{DBusAuthObserver, DBusConnectionFlags, DBusNodeInfo};
+        use gtk::gio::{DBusAuthObserver, DBusConnectionFlags, DBusNodeInfo, IOErrorEnum};
         use gtk::glib::MainContext;
 
         use super::*;
@@ -336,7 +338,10 @@ mod portal {
                     .stdout(Stdio::piped())
                     .spawn()?;
                 let mut address = String::new();
-                let output = daemon.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
+                let output = daemon
+                    .stdout
+                    .take()
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
                 BufReader::new(output).read_line(&mut address)?;
                 Ok(Self {
                     daemon,
@@ -393,7 +398,7 @@ mod portal {
             ))?;
             let settings = node
                 .lookup_interface(SETTINGS)
-                .ok_or_else(|| Error::new(DBusError::Failed, "the interface was not in its own description"))?;
+                .ok_or_else(|| Error::new(IOErrorEnum::Failed, "the interface was not in its own description"))?;
             let bus = connect(address)?;
             bus.register_object(
                 PATH,
