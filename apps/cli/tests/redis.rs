@@ -26,10 +26,14 @@ struct Shop {
 
 impl Shop {
     fn start() -> Self {
+        Self::on(FakeRedisOptions::default())
+    }
+
+    fn on(server: FakeRedisOptions) -> Self {
         let dir = tempfile::tempdir().expect("a temp dir");
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/redis-ws");
         copy(&fixture, &dir.path().join("ws"));
-        let server = FakeRedis::start(FakeRedisOptions::default()).expect("the fake server");
+        let server = FakeRedis::start(server).expect("the fake server");
         Self { dir, server }
     }
 
@@ -71,6 +75,21 @@ fn given_a_hash_when_run_then_its_fields_print_one_to_a_line_and_exit_0() {
         "note    gift wrap, \"fragile\"",
         "1 test · 1 passed",
     ] {
+        assert!(printed.contains(line), "no {line:?} in\n{printed}");
+    }
+}
+
+#[test]
+fn given_a_server_before_redis_6_when_a_hash_is_read_then_it_prints_and_tests_the_same() {
+    let shop = Shop::on(FakeRedisOptions {
+        resp2_only: true,
+        ..FakeRedisOptions::default()
+    });
+    shop.preman(&["run", "shop/Save Order"]);
+
+    let printed = stdout(&shop.preman(&["run", "shop/Order Fields"]));
+
+    for line in ["✓ OK Map, 2 fields", "status  paid", "1 test · 1 passed"] {
         assert!(printed.contains(line), "no {line:?} in\n{printed}");
     }
 }

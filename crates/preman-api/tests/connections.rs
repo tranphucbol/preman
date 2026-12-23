@@ -481,6 +481,61 @@ fn given_a_redis_connection_when_tested_then_the_server_names_itself_and_the_pas
 }
 
 #[test]
+fn given_a_redis_server_without_users_when_tested_then_a_refusal_says_which_part_is_wrong() {
+    let clone = support::clone_of(FIXTURE_SQL_WS);
+    personal_environment(&clone.root, "qc", "  - key: cachePw\n    value: s3cret\n");
+    let tested = |login: Option<&str>, user: &str| {
+        let server = FakeRedis::start(FakeRedisOptions {
+            resp2_only: true,
+            login: login.map(|password| ("default".to_owned(), password.to_owned())),
+            ..FakeRedisOptions::default()
+        })
+        .expect("fake");
+        let url = format!("redis://{user}:{{{{cachePw}}}}@{}/1", server.address());
+        write_connections(&clone.root, &redis_entry(&url));
+        test_cache(&clone.root)
+    };
+    for user in ["", "default"] {
+        let test = tested(Some("s3cret"), user);
+        assert!(test.ok, "{user}: {:?} {:?}", test.message, test.detail);
+        assert_eq!(test.facts.server.as_deref(), Some("Redis 5.0.14"));
+    }
+    for (login, detail) in [
+        (Some("other"), "ERR invalid password"),
+        (None, "ERR Client sent AUTH, but no password is set"),
+    ] {
+        let test = tested(login, "");
+        assert_eq!(test.detail.as_deref(), Some(detail));
+        assert_eq!(test.field, Some("password"), "{detail}");
+    }
+    let named = tested(Some("s3cret"), "app");
+    assert!(
+        named
+            .detail
+            .expect("detail")
+            .starts_with("the server has no users")
+    );
+    assert_eq!(named.field, None);
+}
+
+#[test]
+fn given_a_refused_password_that_is_a_word_of_the_refusal_when_tested_then_it_is_still_blamed() {
+    let clone = support::clone_of(FIXTURE_SQL_WS);
+    personal_environment(&clone.root, "qc", "  - key: cachePw\n    value: password\n");
+    let server = FakeRedis::start(FakeRedisOptions {
+        resp2_only: true,
+        login: Some(("default".to_owned(), "other".to_owned())),
+        ..FakeRedisOptions::default()
+    })
+    .expect("fake");
+    let url = format!("redis://:{{{{cachePw}}}}@{}/1", server.address());
+    write_connections(&clone.root, &redis_entry(&url));
+    let test = test_cache(&clone.root);
+    assert_eq!(test.detail.as_deref(), Some("ERR invalid •••••"));
+    assert_eq!(test.field, Some("password"));
+}
+
+#[test]
 fn given_a_redis_server_that_is_not_trusted_or_not_there_when_tested_then_the_reason_shows() {
     let pem = |name: &str| std::fs::read(format!("{FIXTURE_CERTS}/{name}")).expect("pem");
     let server = FakeRedis::start(FakeRedisOptions {

@@ -74,14 +74,8 @@ fn given_a_live_server_when_every_kind_is_read_then_it_reads_as_written() {
     ));
     println!("{:?}", found.result.unwrap());
 
-    let hash = |protocol| {
-        if protocol == 3 {
-            json!({"a": "1"})
-        } else {
-            json!(["a", "1"])
-        }
-    };
-    const CLEAN: &str = "DEL preman:live:s preman:live:h preman:live:l";
+    const CLEAN: &str =
+        "DEL preman:live:s preman:live:h preman:live:l preman:live:t preman:live:z preman:live:x";
     send(&url, CLEAN);
     for (text, expected) in [
         ("SET preman:live:s \"caf\\xc3\\xa9\"", json!("OK")),
@@ -90,15 +84,45 @@ fn given_a_live_server_when_every_kind_is_read_then_it_reads_as_written() {
         ("HSET preman:live:h a 1", json!(1)),
         ("RPUSH preman:live:l x y", json!(2)),
         ("LRANGE preman:live:l 0 -1", json!(["x", "y"])),
+        ("HGETALL preman:live:h", json!({"a": "1"})),
+        ("SADD preman:live:t m", json!(1)),
+        ("SMEMBERS preman:live:t", json!(["m"])),
+        ("ZADD preman:live:z 1 one 2.5 two", json!(2)),
+        (
+            "ZRANGE preman:live:z 0 -1 WITHSCORES",
+            json!([["one", 1.0], ["two", 2.5]]),
+        ),
+        ("ZSCORE preman:live:z two", json!(2.5)),
+        ("ZPOPMIN preman:live:z", json!(["one", 1.0])),
+        ("ZPOPMIN preman:live:z 1", json!([["two", 2.5]])),
+        ("ZADD preman:live:z INCR 3 one", json!(3.0)),
+        ("XADD preman:live:x 1-0 a 1", json!("1-0")),
+        (
+            "XREAD STREAMS preman:live:x 0",
+            json!({"preman:live:x": [["1-0", ["a", "1"]]]}),
+        ),
+        ("CONFIG GET databases", json!({"databases": "16"})),
         ("EVAL \"return\n1\" 0", json!(1)),
     ] {
         let result = send(&url, text);
         assert!(result.failure().is_none(), "{:?}", result.failure());
         assert_eq!(result.value(), expected, "{text}");
     }
-    let result = send(&url, "HGETALL preman:live:h");
-    assert_eq!(result.value(), hash(result.protocol));
-    assert_eq!(send(&url, CLEAN).value(), 3);
+    assert_eq!(send(&url, CLEAN).value(), 6);
+}
+
+/// The server must have been started with `rename-command HELLO ""` and without a password.
+const NO_HELLO_URL: &str = "PREMAN_REDIS_NO_HELLO_URL";
+
+#[test]
+#[ignore = "needs a server: see NO_HELLO_URL"]
+fn given_a_live_server_with_users_and_no_hello_when_the_default_user_logs_in_then_it_answers() {
+    let Ok(url) = std::env::var(NO_HELLO_URL) else {
+        return;
+    };
+    let url = url.replace("redis://", "redis://default:anything@");
+    let result = send(&url, "PING");
+    assert_eq!((result.protocol, result.value()), (2, json!("PONG")));
 }
 
 /// The server's own flags against preman's lists: nothing the server calls a write, or keeps for

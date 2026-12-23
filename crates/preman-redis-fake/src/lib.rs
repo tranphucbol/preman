@@ -24,7 +24,7 @@ pub struct FakeRedisOptions {
     pub login: Option<(String, String)>,
     /// When set, the listener speaks TLS with this certificate chain and key (PEM).
     pub tls: Option<(Vec<u8>, Vec<u8>)>,
-    /// Does not know `HELLO`, as a server before Redis 6.
+    /// Answers as Redis 5 does: no `HELLO` and no `ACL`, one password and no users.
     pub resp2_only: bool,
     /// Commands answered with these bytes as they are: the command's words joined by one space,
     /// then the raw reply. They come before the commands the fake knows.
