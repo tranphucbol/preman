@@ -1687,7 +1687,32 @@ fn StatusBar(sidebar_open: Signal<bool>) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{Shown, newest_catalog};
+    use super::{AppearanceStore, Shown, newest_catalog};
+    use appearance::preferences::Preferences;
+    use appearance::system_mode::SystemMode;
+    use appearance::theme::Variant;
+    use dioxus::prelude::*;
+
+    /// What the editors are told, which no token carries.
+    #[test]
+    fn given_a_mode_when_followed_or_not_then_the_variant_is_the_painted_themes() {
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        let variant = |follow: bool, mode: SystemMode| {
+            dom.in_scope(ScopeId::ROOT, || {
+                let mut preferences = Preferences::default();
+                preferences.follow(follow);
+                let store = AppearanceStore {
+                    preferences: Signal::new(preferences),
+                    system_mode: Signal::new(mode),
+                };
+                store.variant()
+            })
+        };
+        assert_eq!(variant(true, SystemMode::Light), Variant::Light);
+        assert_eq!(variant(true, SystemMode::Dark), Variant::Dark);
+        assert_eq!(variant(false, SystemMode::Light), Variant::Dark);
+    }
 
     fn catalog(text: &str) -> Shown {
         Shown::Catalog(text.to_owned())

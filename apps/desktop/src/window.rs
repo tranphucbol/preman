@@ -24,6 +24,10 @@ const E2E_SIZE: (f64, f64) = (1200.0, 800.0);
 /// `e2e` build has it, so the page itself never imports test code.
 #[cfg(feature = "e2e")]
 const E2E_PLUGIN_SCRIPT: &str = include_str!("../e2e/generated/wdio-plugin.js");
+/// Writes down every canvas the page is painted on, from before its first script, so a spec can say
+/// that a wrong theme was never on it.
+#[cfg(feature = "e2e")]
+const E2E_CANVASES_SCRIPT: &str = include_str!("../e2e/canvases.js");
 /// How far the traffic lights sit from the window's left edge, and how tall they are: the bar is
 /// what centres them vertically.
 #[cfg(any(target_os = "macos", test))]
@@ -132,6 +136,7 @@ pub fn create<R: Runtime>(
         None => builder.inner_size(E2E_SIZE.0, E2E_SIZE.1),
         Some(_) => builder,
     }
+    .initialization_script(E2E_CANVASES_SCRIPT)
     .initialization_script(E2E_PLUGIN_SCRIPT);
     // No `traffic_light_position`: tao would re-apply that first value on every redraw and undo a
     // live move, so `traffic_lights` places the buttons instead (ADR-029).

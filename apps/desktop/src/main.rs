@@ -1244,6 +1244,28 @@ fn e2e_traffic_light_frame(app: AppHandle) -> Option<(f64, f64, f64)> {
     }
 }
 
+/// The colour GTK holds for the window behind the page, as `rgb(r,g,b)`: WebKit covers it with a
+/// colour of its own, so a picture of the window does not show it.
+#[cfg(feature = "e2e")]
+#[tauri::command]
+fn e2e_window_background(app: AppHandle) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::{StyleContextExt, WidgetExt};
+
+        let window = app.get_webview_window(window::MAIN_LABEL)?.gtk_window().ok()?;
+        let held = window
+            .style_context()
+            .style_property_for_state("background-color", window.state_flags());
+        held.get::<gtk::gdk::RGBA>().ok().map(|colour| colour.to_string())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        drop(app);
+        None
+    }
+}
+
 /// The app data directory: `PREMAN_PROFILE_DIR` for a throwaway one, else Electron's `userData`
 /// (`<platform app data>/preman`), whose `state.json` this build reads in place (ADR-004). The
 /// command line finds the history file through the same function.
@@ -1699,6 +1721,7 @@ fn main() {
             e2e_intents,
             e2e_load_sample,
             e2e_traffic_light_frame,
+            e2e_window_background,
             e2e_record_gestures,
             e2e_gestures,
             e2e_launches,

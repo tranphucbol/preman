@@ -254,7 +254,7 @@ function startRecording(): Promise<Recording> {
  * The app's window on the display, in screen pixels and even-sized for x264. It is the active one:
  * `bringToFront` just activated it, and `search --pid` also finds GTK's screen-sized helper windows.
  */
-function appWindow(pid: number): { x: number; y: number; width: number; height: number } {
+export function appWindow(pid: number): { x: number; y: number; width: number; height: number } {
   const active = xdotool(["getactivewindow"]).trim();
   const owner = Number(xdotool(["getwindowpid", active]).trim());
   if (owner !== pid)
