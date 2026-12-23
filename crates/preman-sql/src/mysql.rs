@@ -444,13 +444,13 @@ async fn limit_time(
     Ok(None)
 }
 
-/// Sends `check`, a transaction's start and the [`prepare_only`] of a text, and fails unless the server itself reads
-/// that text as one statement. mysql_async lets every text query hold several and cannot turn that
-/// off, so a second one the classification missed would run. A prepare takes one only, and the
-/// statement itself waits for its execute. A server may work out a part of the text while it prepares
-/// it, as TiDB does with the subqueries that name no outer column, so the prepare stands in a
-/// transaction like the statement's own. The text is sent as text all the same, for the values the
-/// two protocols print differently.
+/// Sends `check`, a transaction's start and the [`prepare_only`] of a text, and fails unless the
+/// server itself reads that text as one statement. mysql_async lets every text query hold several
+/// and cannot turn that off, so a second one the classification missed would run. A prepare takes
+/// one only, and the statement itself waits for its execute. A server may work out a part of the
+/// text while it prepares it, as TiDB does with the subqueries that name no outer column, so the
+/// prepare stands in a transaction like the statement's own. The text is sent as text all the same,
+/// for the values the two protocols print differently.
 async fn holds_one_statement(conn: &mut Conn, check: String) -> Result<(), mysql_async::Error> {
     match conn.query_drop(check).await {
         Err(mysql_async::Error::Server(error)) if error.code == NOT_PREPARABLE_CODE => Ok(()),
