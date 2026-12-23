@@ -139,7 +139,8 @@ pub(crate) async fn execute<F: Finish>(
     stop: &mut Stop<'_>,
     finish: &mut F,
 ) -> Result<SqlResult, PremanError> {
-    let (url, tls, schema) = split_url(&query.url).map_err(|error| query.unparsed(error))?;
+    let (url, tls, schema) =
+        split_url(query.url.as_str()).map_err(|error| query.unparsed(error))?;
     let defaulted;
     let query = match schema {
         Some(schema) if query.settings.schema.as_deref().is_none_or(str::is_empty) => {
@@ -219,7 +220,7 @@ pub(crate) async fn probe(
     query: &Query,
     stop: &mut Stop<'_>,
 ) -> Result<(String, Option<TlsFacts>), PremanError> {
-    let (url, tls, _) = split_url(&query.url).map_err(|error| query.unparsed(error))?;
+    let (url, tls, _) = split_url(query.url.as_str()).map_err(|error| query.unparsed(error))?;
     let (client, driver, _) = connect(query, &url, tls, stop, connect_failure).await?;
     let row = stop
         .guard(async {
@@ -247,7 +248,7 @@ pub(crate) async fn probe(
         Some(version) => TlsFacts::On {
             version: Some(version),
             check: if tls == Tls::Verify && !query.tls.insecure {
-                CertCheck::Host(host_of(&query.url))
+                CertCheck::Host(host_of(query.url.as_str()))
             } else {
                 CertCheck::NotChecked
             },
@@ -567,7 +568,7 @@ fn failure(error: &tokio_postgres::Error, query: &Query, timeout_ms: u64) -> Pre
     let Some(db) = error.as_db_error() else {
         return PremanError::new("Postgres stopped answering")
             .with_exit_code(Exit::Transport)
-            .with_details([query.words(error), query.shown.clone()]);
+            .with_details([query.url.cause(error), query.url.shown().to_owned()]);
     };
     if db.code().code() == QUERY_CANCELED && timeout_ms > 0 {
         return timed_out(timeout_ms);

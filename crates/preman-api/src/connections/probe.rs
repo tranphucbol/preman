@@ -11,10 +11,7 @@ use preman_errors::{Exit, PremanError};
 use preman_kafka::probe::{ClusterProbe, ProbeFailure, probe};
 use preman_kafka::registry::Registry;
 use preman_kafka::{ConnectOptions, Sasl, SaslMechanism};
-use preman_sql_url::{
-    Database, UNESCAPED_PASSWORD, parse, password_tokens, resolved_for_showing, splits_as_shown,
-    token_name,
-};
+use preman_sql_url::{ResolvedUrl, parse, password_tokens, token_name};
 use preman_tls::certs::{TlsCertLayer, TlsCertOptions, resolve_tls_certs};
 use preman_workspace::connections::load_connections;
 use preman_workspace::discover::{Workspace, load_preman_config};
@@ -75,8 +72,8 @@ pub fn test(
     }
     let certs = certificates(&layers.ws, certs)?;
     match (spec, &resolved) {
-        (ConnectionSpec::Sql(written), ConnectionSpec::Sql(resolved)) => {
-            test_sql(root, &layers, written, &resolved.url, certs)
+        (ConnectionSpec::Sql(written), ConnectionSpec::Sql(_)) => {
+            test_sql(root, &layers, written, certs)
         }
         (ConnectionSpec::Kafka(written), ConnectionSpec::Kafka(resolved)) => {
             test_kafka(&layers, written, resolved, certs)
@@ -119,12 +116,6 @@ fn blame(layers: &Layers, blamed: Option<(&'static str, String)>) -> ConnectionT
     }
 }
 
-fn shown_url(layers: &Layers, written: &str) -> Result<String, PremanError> {
-    resolved_for_showing(written, |text| {
-        resolve(&layers.store, text).map(|(text, _)| text)
-    })
-}
-
 /// Where the test went: the TLS facts read on their own row, so the query that asked for them is
 /// left off.
 fn where_reached(shown: &str) -> String {
@@ -157,22 +148,21 @@ fn test_sql(
     root: &str,
     layers: &Layers,
     written: &SqlConnection,
-    resolved: &str,
     certs: TlsCertOptions,
 ) -> Result<ConnectionTest, PremanError> {
     let connections = load_connections(root)?;
-    let shown = shown_url(layers, &written.url)?;
+    let url = ResolvedUrl::read(&written.url, |text| {
+        resolve(&layers.store, text).map(|(text, _)| text)
+    })?;
+    let reached = Some(where_reached(url.shown()));
+    let advice = url.advice();
     let outcome = block_on(preman_sql::probe(
-        resolved.to_owned(),
-        shown.clone(),
+        url,
         PathBuf::from(&connections.base_dir),
         certs,
         TEST_TIMEOUT_MS,
         Box::pin(std::future::pending()),
     ))?;
-    let reached = Some(where_reached(&shown));
-    // The driver split the password too, and its words may quote a piece of it.
-    let split_wrong = !splits_as_shown(resolved, &shown);
     Ok(match outcome.result {
         Ok(probe) => ConnectionTest {
             ok: true,
@@ -185,23 +175,21 @@ fn test_sql(
             },
             ..ConnectionTest::default()
         },
-        Err(_) if split_wrong => ConnectionTest {
-            duration_ms: outcome.duration_ms,
-            facts: ConnectionFacts {
-                reached,
-                ..ConnectionFacts::default()
-            },
-            message: Some(format!(
-                "could not connect to {} at {shown}",
-                Database::of_url(resolved).map_or("the database", Database::label)
-            )),
-            detail: Some(UNESCAPED_PASSWORD.to_owned()),
-            ..blame(layers, password_token(&written.url))
-        },
         Err(error) => {
             let refused = error.exit_code == Exit::Business;
-            let detail = error.details.first().cloned();
+            let mut detail = error.details.first().cloned();
             let code = refused.then_some(detail.as_deref()).flatten();
+            let blamed = if advice.is_some() && !refused {
+                password_token(&written.url)
+            } else {
+                blamed_in_url(&written.url, code, refused)
+            };
+            // The test shows one line under the message.
+            if let (Some(cause), Some(advice)) = (&mut detail, advice)
+                && error.details.iter().any(|line| line == advice)
+            {
+                *cause = format!("{cause}; {advice}");
+            }
             ConnectionTest {
                 duration_ms: outcome.duration_ms,
                 facts: ConnectionFacts {
@@ -209,7 +197,7 @@ fn test_sql(
                     ..ConnectionFacts::default()
                 },
                 message: Some(error.message),
-                ..blame(layers, blamed_in_url(&written.url, code, refused))
+                ..blame(layers, blamed)
             }
             .with_detail(detail)
         }

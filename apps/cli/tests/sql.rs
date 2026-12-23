@@ -232,6 +232,253 @@ unsupported:
     }
 }
 
+/// A url, words the cause must hold, and whether the advice on escaping belongs beside it.
+type Failure = (&'static str, &'static str, bool);
+
+const ADVICE: &str = "as %40 %2F %3F %23 and %26";
+/// One password for each character a url gives a meaning to.
+const PASSWORDS: &str = "
+  - { key: blank, value: '' }
+  - { key: plain, value: SECTAIL }
+  - { key: at, value: SEC@TAIL }
+  - { key: slash, value: SEC/TAIL }
+  - { key: question, value: SEC?TAIL }
+  - { key: hash, value: 'SEC#TAIL' }
+  - { key: and, value: SEC&TAIL }
+  - { key: colon, value: 'SEC:TAIL' }
+  - { key: percent, value: SEC%TAIL }
+";
+/// What each driver says of a port nobody listens on, of a port that is no number, and of a
+/// parameter it does not know.
+const REFUSED: &str = "Connection refused";
+const UNREACHED: &str = "error connecting to server";
+const PORT: &str = "invalid port number";
+const NO_PASSWORD_PARAM: &str = "Unknown connection URL parameter `password'";
+const NO_NAME_PARAM: &str = "Unknown connection URL parameter `application_name'";
+const UNPARSED: &str = "invalid connection string";
+const FAILURES: &[Failure] = &[
+    ("mysql://app@127.0.0.1:1/shop", REFUSED, false),
+    ("mysql://app:{{blank}}@127.0.0.1:1/shop", REFUSED, false),
+    ("mysql://app:{{plain}}@127.0.0.1:1/shop", REFUSED, false),
+    ("mysql://app:{{at}}@127.0.0.1:1/shop", REFUSED, false),
+    ("mysql://app:{{slash}}@127.0.0.1:1/shop", PORT, true),
+    ("mysql://app:{{question}}@127.0.0.1:1/shop", PORT, true),
+    ("mysql://app:{{hash}}@127.0.0.1:1/shop", PORT, true),
+    ("mysql://app:{{and}}@127.0.0.1:1/shop", REFUSED, false),
+    ("mysql://app:{{colon}}@127.0.0.1:1/shop", REFUSED, false),
+    ("mysql://app:{{percent}}@127.0.0.1:1/shop", REFUSED, false),
+    (
+        "mysql://app@127.0.0.1:1/shop?password={{blank}}",
+        NO_PASSWORD_PARAM,
+        false,
+    ),
+    (
+        "mysql://app@127.0.0.1:1/shop?password={{plain}}",
+        NO_PASSWORD_PARAM,
+        false,
+    ),
+    (
+        "mysql://app@127.0.0.1:1/shop?password={{at}}",
+        NO_PASSWORD_PARAM,
+        false,
+    ),
+    (
+        "mysql://app@127.0.0.1:1/shop?password={{slash}}",
+        NO_PASSWORD_PARAM,
+        false,
+    ),
+    (
+        "mysql://app@127.0.0.1:1/shop?password={{question}}",
+        NO_PASSWORD_PARAM,
+        false,
+    ),
+    (
+        "mysql://app@127.0.0.1:1/shop?password={{hash}}",
+        NO_PASSWORD_PARAM,
+        false,
+    ),
+    (
+        "mysql://app@127.0.0.1:1/shop?password={{and}}",
+        NO_PASSWORD_PARAM,
+        true,
+    ),
+    (
+        "mysql://app@127.0.0.1:1/shop?password={{colon}}",
+        NO_PASSWORD_PARAM,
+        false,
+    ),
+    (
+        "mysql://app@127.0.0.1:1/shop?password={{percent}}",
+        NO_PASSWORD_PARAM,
+        false,
+    ),
+    ("mysql://app@127.0.0.1:33o6/shop", PORT, false),
+    ("mysql://app:{{plain}}@127.0.0.1:33o6/shop", PORT, false),
+    (
+        "mysql://app@127.0.0.1:1/shop?application_name={{$guid}}",
+        NO_NAME_PARAM,
+        false,
+    ),
+    (
+        "mysql://app@127.0.0.1:1/shop?application_name=a@b",
+        NO_NAME_PARAM,
+        false,
+    ),
+    (
+        "mysql://app@127.0.0.1:1?application_name=a@b",
+        NO_NAME_PARAM,
+        false,
+    ),
+    ("postgres://app@127.0.0.1:1/shop", UNREACHED, false),
+    (
+        "postgres://app:{{blank}}@127.0.0.1:1/shop",
+        UNREACHED,
+        false,
+    ),
+    (
+        "postgres://app:{{plain}}@127.0.0.1:1/shop",
+        UNREACHED,
+        false,
+    ),
+    ("postgres://app:{{at}}@127.0.0.1:1/shop", UNREACHED, false),
+    ("postgres://app:{{slash}}@127.0.0.1:1/shop", PORT, true),
+    ("postgres://app:{{question}}@127.0.0.1:1/shop", PORT, true),
+    ("postgres://app:{{hash}}@127.0.0.1:1/shop", PORT, true),
+    ("postgres://app:{{and}}@127.0.0.1:1/shop", UNREACHED, false),
+    (
+        "postgres://app:{{colon}}@127.0.0.1:1/shop",
+        UNREACHED,
+        false,
+    ),
+    (
+        "postgres://app:{{percent}}@127.0.0.1:1/shop",
+        UNREACHED,
+        false,
+    ),
+    (
+        "postgres://app@127.0.0.1:1/shop?password={{blank}}",
+        UNREACHED,
+        false,
+    ),
+    (
+        "postgres://app@127.0.0.1:1/shop?password={{plain}}",
+        UNREACHED,
+        false,
+    ),
+    (
+        "postgres://app@127.0.0.1:1/shop?password={{at}}",
+        UNREACHED,
+        false,
+    ),
+    (
+        "postgres://app@127.0.0.1:1/shop?password={{slash}}",
+        UNREACHED,
+        false,
+    ),
+    (
+        "postgres://app@127.0.0.1:1/shop?password={{question}}",
+        UNREACHED,
+        false,
+    ),
+    (
+        "postgres://app@127.0.0.1:1/shop?password={{hash}}",
+        UNREACHED,
+        false,
+    ),
+    (
+        "postgres://app@127.0.0.1:1/shop?password={{and}}",
+        UNPARSED,
+        true,
+    ),
+    (
+        "postgres://app@127.0.0.1:1/shop?password={{colon}}",
+        UNREACHED,
+        false,
+    ),
+    (
+        "postgres://app@127.0.0.1:1/shop?password={{percent}}",
+        UNREACHED,
+        false,
+    ),
+    ("postgres://app@127.0.0.1:33o6/shop", PORT, false),
+    ("postgres://app:{{plain}}@127.0.0.1:33o6/shop", PORT, false),
+    (
+        "postgres://app@127.0.0.1:1/shop?application_name={{$guid}}",
+        UNREACHED,
+        false,
+    ),
+    (
+        "postgres://app@127.0.0.1:1/shop?application_name=a@b",
+        UNREACHED,
+        false,
+    ),
+    (
+        "postgres://app@127.0.0.1:1?application_name=a@b",
+        UNREACHED,
+        false,
+    ),
+];
+
+/// The reason a run or a connection test gives, on one line.
+fn reason(printed: &str) -> String {
+    let json: serde_json::Value = serde_json::from_str(printed).unwrap_or_default();
+    if let Some(detail) = json["detail"].as_str() {
+        return detail.to_owned();
+    }
+    let details = json["failure"]["details"].as_array();
+    let lines = details.into_iter().flatten().filter_map(|it| it.as_str());
+    lines.collect::<Vec<_>>().join("; ")
+}
+
+#[test]
+fn given_a_url_that_fails_when_run_or_tested_then_the_real_cause_shows_and_advice_only_if_due() {
+    let connections: String = FAILURES
+        .iter()
+        .enumerate()
+        .map(|(at, (url, ..))| format!("c{at}:\n  url: '{url}'\n"))
+        .collect();
+    let ws = Workspace::new(Some((".postman/connections.yaml", &connections)));
+    let environment = ws
+        .dir
+        .path()
+        .join("ws/postman/environments/local.environment.yaml");
+    let written = std::fs::read_to_string(&environment).expect("the environment");
+    std::fs::write(&environment, format!("{}{PASSWORDS}", written.trim_end()))
+        .expect("the passwords");
+
+    for (at, (url, cause, advice)) in FAILURES.iter().enumerate() {
+        let name = format!("c{at}");
+        let db = format!("db={name}");
+        for args in [
+            &["run", "shop/Orders By Merchant", "--json", "--var", &db][..],
+            &["connections", "test", &name, "--json"],
+        ] {
+            let output = ws.preman(args);
+            let printed = format!(
+                "{}{}",
+                stdout(&output),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let reason = reason(&stdout(&output));
+            let (words, advised) = match reason.split_once("; ") {
+                Some((words, advised)) => (words, advised.contains(ADVICE)),
+                None => (reason.as_str(), false),
+            };
+            assert!(words.contains(cause), "{url} {args:?}\n{printed}");
+            assert_eq!(advised, *advice, "{url} {args:?}\n{printed}");
+            assert_eq!(
+                printed.contains(ADVICE),
+                *advice,
+                "{url} {args:?}\n{printed}"
+            );
+            assert!(
+                !printed.contains("SEC") && !printed.contains("TAIL"),
+                "{printed}"
+            );
+        }
+    }
+}
+
 #[test]
 fn given_two_statements_when_run_then_error_lists_both_starts() {
     let ws = Workspace::new(Some((

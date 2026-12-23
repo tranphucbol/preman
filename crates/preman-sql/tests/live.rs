@@ -263,8 +263,7 @@ fn sleep_sql(name: &str) -> &'static str {
 
 fn probe(url: &str) -> preman_sql::ProbeOutcome {
     runtime().block_on(preman_sql::probe(
-        url.to_owned(),
-        preman_sql::mask_password(url),
+        preman_sql::ResolvedUrl::literal(url),
         std::path::PathBuf::from("/"),
         preman_tls::certs::TlsCertOptions::default(),
         5000,

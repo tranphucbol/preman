@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use preman_errors::PremanError;
-use preman_sql_url::Database;
+use preman_sql_url::{Database, ResolvedUrl};
 use preman_tls::certs::TlsCertOptions;
 
 use crate::bind::Bound;
@@ -88,18 +88,17 @@ pub(crate) fn host_of(url: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Connects to `url` (resolved) once, a message naming it as `shown`, reads the version and closes.
+/// Connects to `url` once, reads the version and closes.
 /// `timeout_ms` bounds the whole test; `cancel` resolving stops it.
 pub async fn probe(
-    url: String,
-    shown: String,
+    url: ResolvedUrl,
     base_dir: PathBuf,
     tls: TlsCertOptions,
     timeout_ms: u64,
     cancel: Cancel<'_>,
 ) -> ProbeOutcome {
     let mut stop = Stop::new(cancel, timeout_ms);
-    let result = run(url, shown, base_dir, tls, timeout_ms, &mut stop).await;
+    let result = run(url, base_dir, tls, timeout_ms, &mut stop).await;
     ProbeOutcome {
         duration_ms: stop.elapsed_ms(),
         result,
@@ -108,15 +107,13 @@ pub async fn probe(
 
 /// What the drivers' connecting code takes, with nothing to run after it.
 pub(crate) fn no_statement(
-    url: String,
-    shown: String,
+    url: ResolvedUrl,
     base_dir: PathBuf,
     tls: TlsCertOptions,
     timeout_ms: u64,
 ) -> Query {
     Query {
         url,
-        shown,
         base_dir,
         bound: Bound {
             sql: String::new(),
@@ -133,15 +130,14 @@ pub(crate) fn no_statement(
 }
 
 async fn run(
-    url: String,
-    shown: String,
+    url: ResolvedUrl,
     base_dir: PathBuf,
     tls: TlsCertOptions,
     timeout_ms: u64,
     stop: &mut Stop<'_>,
 ) -> Result<Probe, PremanError> {
-    let dialect = Dialect::of_url(&shown)?;
-    let query = no_statement(url, shown, base_dir, tls, timeout_ms);
+    let dialect = Dialect::of_url(url.shown())?;
+    let query = no_statement(url, base_dir, tls, timeout_ms);
     let (server, tls) = match dialect {
         Dialect::Mysql => mysql::probe(&query, stop).await?,
         Dialect::Postgres => postgres::probe(&query, stop).await?,

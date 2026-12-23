@@ -29,7 +29,7 @@ use serde_json::{Map, Value, json};
 pub use bind::{Bound, Param, TokenKind, TokenUse};
 pub use dialect::{Brand, Dialect, MASKED_PASSWORD, mask_password};
 pub use hold::{HOLD_SECONDS, finish_hold, hold_is_open};
-pub use preman_sql_url::resolved_for_showing;
+pub use preman_sql_url::ResolvedUrl;
 pub use probe::{CertCheck, Probe, ProbeOutcome, TlsFacts, probe};
 pub use value::MAX_RESULT_BYTES;
 
@@ -81,10 +81,7 @@ pub enum WriteMode {
 #[derive(Clone, Debug)]
 pub struct Query {
     /// The connection url with its variables resolved.
-    pub url: String,
-    /// The url as a message may name it, its passwords masked before its variables were read
-    /// ([`resolved_for_showing`]).
-    pub shown: String,
+    pub url: ResolvedUrl,
     /// Where a relative SQLite path starts: the workspace root.
     pub base_dir: PathBuf,
     pub bound: Bound,
@@ -95,19 +92,12 @@ pub struct Query {
 }
 
 impl Query {
-    /// A driver's words on this query's url. They may quote a piece of a password that broke the
-    /// url apart, and then what to do about it takes their place.
-    fn words(&self, words: impl std::fmt::Display) -> String {
-        if preman_sql_url::splits_as_shown(&self.url, &self.shown) {
-            words.to_string()
-        } else {
-            preman_sql_url::UNESCAPED_PASSWORD.to_owned()
-        }
-    }
-
     pub(crate) fn unparsed(&self, cause: impl std::fmt::Display) -> PremanError {
-        PremanError::new(format!("connection url \"{}\" does not parse", self.shown))
-            .with_details([self.words(cause)])
+        PremanError::new(format!(
+            "connection url \"{}\" does not parse",
+            self.url.shown()
+        ))
+        .with_details(self.causes(cause))
     }
 
     /// The server could not be reached or refused the connection.
@@ -119,10 +109,18 @@ impl Query {
         PremanError::new(format!(
             "could not connect to {} at {}",
             dialect.label(),
-            self.shown
+            self.url.shown()
         ))
         .with_exit_code(Exit::Transport)
-        .with_details([self.words(cause)])
+        .with_details(self.causes(cause))
+    }
+
+    /// The driver's cause, and what to do when a password in the url is behind it.
+    fn causes(&self, cause: impl std::fmt::Display) -> Vec<String> {
+        let advice = self.url.advice().map(str::to_owned);
+        std::iter::once(self.url.cause(cause))
+            .chain(advice)
+            .collect()
     }
 }
 
@@ -232,7 +230,7 @@ pub type Cancel<'a> = Pin<Box<dyn Future<Output = PremanError> + 'a>>;
 
 /// Runs `query`. `cancel` resolving stops it, as a server-side kill where the dialect has one.
 pub async fn run(query: Query, cancel: Cancel<'_>) -> Result<SqlResult, PremanError> {
-    let dialect = Dialect::of_url(&query.shown)?;
+    let dialect = Dialect::of_url(query.url.shown())?;
     if query.write == WriteMode::Hold {
         return hold::run_held(query, dialect, cancel).await;
     }

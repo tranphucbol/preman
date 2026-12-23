@@ -12,8 +12,8 @@ use preman_scripts::chain::{
 use preman_scripts::live::{LiveBody, LiveRequest, Url};
 use preman_scripts::sandbox::ScriptResponse;
 use preman_sql::{
-    Cancel, DEFAULT_ROW_LIMIT, DEFAULT_TIMEOUT_MS, Dialect, Ending, Param, Query, Settings,
-    SqlResult, WriteMode, resolved_for_showing,
+    Cancel, DEFAULT_ROW_LIMIT, DEFAULT_TIMEOUT_MS, Dialect, Ending, Param, Query, ResolvedUrl,
+    Settings, SqlResult, WriteMode,
 };
 use preman_workspace::connections::load_connections;
 use preman_yaml::Value as Yaml;
@@ -118,10 +118,10 @@ pub(crate) fn run_sql_request(
     let connections = load_connections(&options.workspace.root)?;
     let name = resolve(&connection_authored, store, CONNECTION_LABEL)?;
     let connection = connections.sql(&name)?;
-    let url = resolve(&connection.url, store, CONNECTION_LABEL)?;
-    let shown_url = resolved_for_showing(&connection.url, |text| {
+    let url = ResolvedUrl::read(&connection.url, |text| {
         resolve(text, store, CONNECTION_LABEL)
     })?;
+    let shown_url = url.shown().to_owned();
     let dialect = Dialect::of_url(&shown_url)?;
     let bound = preman_sql::bind::bind(&query_text, dialect, &mut |token| {
         resolve(token, store, QUERY_LABEL)
@@ -151,7 +151,6 @@ pub(crate) fn run_sql_request(
     }
     let query = Query {
         url,
-        shown: shown_url.clone(),
         base_dir: PathBuf::from(&connections.base_dir),
         bound,
         settings,

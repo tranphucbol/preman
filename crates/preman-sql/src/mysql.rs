@@ -81,7 +81,7 @@ fn split_url(url: &str) -> Result<(String, SslMode), url::ParseError> {
 }
 
 fn options(query: &Query) -> Result<Opts, PremanError> {
-    let (url, mode) = split_url(&query.url).map_err(|error| query.unparsed(error))?;
+    let (url, mode) = split_url(query.url.as_str()).map_err(|error| query.unparsed(error))?;
     let opts = Opts::from_url(&url).map_err(|error| query.unparsed(error))?;
     let ssl = match mode {
         SslMode::Disabled => None,
@@ -172,7 +172,7 @@ pub(crate) async fn probe(
     query: &Query,
     stop: &mut Stop<'_>,
 ) -> Result<(String, Option<TlsFacts>), PremanError> {
-    let (_, mode) = split_url(&query.url).map_err(|error| query.unparsed(error))?;
+    let (_, mode) = split_url(query.url.as_str()).map_err(|error| query.unparsed(error))?;
     let opts = options(query)?;
     let mut conn = stop
         .guard(async {
@@ -210,7 +210,7 @@ pub(crate) async fn probe(
             version: tls_version.filter(|v| !v.is_empty()),
             check: match mode {
                 _ if query.tls.insecure => CertCheck::NotChecked,
-                SslMode::VerifyIdentity => CertCheck::Host(host_of(&query.url)),
+                SslMode::VerifyIdentity => CertCheck::Host(host_of(query.url.as_str())),
                 SslMode::VerifyCa => CertCheck::Chain,
                 _ => CertCheck::NotChecked,
             },
@@ -228,7 +228,7 @@ fn connect_failure(error: &mysql_async::Error, query: &Query) -> PremanError {
             &server_error.message,
             vec![format!(
                 "{} {}, SQLSTATE {}",
-                engine_label(&query.url),
+                engine_label(query.url.as_str()),
                 server_error.code,
                 server_error.state
             )],
@@ -487,7 +487,7 @@ fn failure(
         }
         other => PremanError::new(format!("{} stopped answering", server_or(server)))
             .with_exit_code(Exit::Transport)
-            .with_details([query.words(other), query.shown.clone()]),
+            .with_details([query.url.cause(other), query.url.shown().to_owned()]),
     }
 }
 
@@ -523,8 +523,7 @@ mod tests {
             name: "sha256_password".to_owned(),
         });
         let query = crate::probe::no_statement(
-            "mysql://nobody:pw@db/shop".to_owned(),
-            "mysql://nobody:•••••@db/shop".to_owned(),
+            preman_sql_url::ResolvedUrl::literal("mysql://nobody:pw@db/shop"),
             std::path::PathBuf::new(),
             preman_tls::certs::TlsCertOptions::default(),
             1_000,
