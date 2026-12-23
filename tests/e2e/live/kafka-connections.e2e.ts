@@ -256,7 +256,7 @@ describe("a Kafka cluster as a saved connection", () => {
     await both("kafka-move", async () => {
       await $("#kafka-move").click();
       await expect($("#ask-name-note")).toHaveText(
-        "Moves the brokers, login, TLS and schema registry into .postman/connections.yaml. Postman cannot send this request afterwards.",
+        "Moves the brokers, login, TLS and schema registry into .postman/connections.yaml. Postman cannot send this request afterwards. A variable set on the collection is read by a run, but not by a connection test.",
       );
     });
     await $("#ask-name").setValue("payments_events");
