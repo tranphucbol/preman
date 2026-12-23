@@ -26,7 +26,12 @@ pub(crate) fn shaped(reply: Reply, command: &Command, truncated: bool) -> Reply 
             Reply::Map(pairs) => Reply::Map(
                 pairs
                     .into_iter()
-                    .map(|(name, value)| (name, map(value, truncated)))
+                    .map(|(name, value)| match value {
+                        Reply::Array(_) => (name, map(value, truncated)),
+                        // Its ratios and percentages.
+                        value if truncated => (name, value),
+                        value => (name, score(value)),
+                    })
                     .collect(),
             ),
             reply => reply,
@@ -76,7 +81,7 @@ fn set(reply: Reply) -> Reply {
     }
 }
 
-/// A score, which RESP2 writes as text.
+/// A score, or any double, which RESP2 writes as text.
 fn score(reply: Reply) -> Reply {
     match reply.text().and_then(|text| text.parse().ok()) {
         Some(number) => Reply::Double(number),
@@ -202,12 +207,15 @@ mod tests {
             Reply::Integer(1),
             bulk("db.0"),
             list("name g"),
+            bulk("fragmentation"),
+            bulk("1.25"),
         ]);
         assert_eq!(
             shaped(stats, &command("MEMORY STATS"), false),
             Reply::Map(vec![
                 pair("keys.count", Reply::Integer(1)),
                 pair("db.0", one),
+                pair("fragmentation", Reply::Double(1.25)),
             ])
         );
     }
@@ -350,6 +358,10 @@ mod tests {
                 "{text}"
             );
         }
+        assert_eq!(
+            shaped(list("fragmentation 1.2"), &command("MEMORY STATS"), true),
+            Reply::Map(vec![pair("fragmentation", bulk("1.2"))])
+        );
     }
 
     #[test]

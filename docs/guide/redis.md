@@ -123,17 +123,24 @@ A reply is read up to 10 MiB. Past that preman stops reading and shows the start
 
 ## On Redis 5
 
-Requests, scripts and tests work the same on Redis 5 as on later versions. A hash, a set, a stream
-and the scores of a sorted set read the same too, although Redis 5 sends them as plain lists.
+Redis 5 sends a hash, a set, a stream and the scores of a sorted set as plain lists of text. preman
+reads them back, so a script or a test that uses them works the same on Redis 5 as on later versions.
 
-These things differ:
+These things differ in the connection:
 
 - Redis 5 has one password and no users. Write `redis://:password@host`, or `default` as the user. Any
   other user is refused with an error that says so.
 - A url with a password is refused by a Redis 5 server that has none set.
 - Redis 5 has no TLS of its own. `rediss://` works when a TLS proxy stands in front of it.
 - A run names the server `Redis`, without its version. The connection test names the version.
+
+These replies differ:
+
 - The coordinates in a reply to `GEOPOS`, or to `GEORADIUS` with `WITHCOORD`, are strings, not numbers.
+- Each module in a reply to `MODULE LIST` is a flat list of names and values, not an object.
+- In `--json` only, the flags in a reply to `COMMAND` are a list and not a set. A report written for
+  people, such as `INFO`, `CLIENT LIST`, `LOLWUT`, `MEMORY DOCTOR`, `MEMORY MALLOC-STATS`,
+  `LATENCY DOCTOR` or `LATENCY GRAPH`, is a string there and not a `verbatim`.
 
 ## Exit codes
 

@@ -48,9 +48,10 @@ kind it runs. Everything Redis lives in one engine crate, `preman-redis`. Plan 0
   word only. A server with users that has `HELLO` turned off refuses the short form when its
   default user needs no password. Any other user is never sent as less than it says: a server without
   users refuses it, with an error that says why.
-- **A reply has one shape on every version.** RESP2 sends a hash, a set and scores as flat lists of
-  text. The engine gives them the kinds RESP3 has, by the command that was sent, before anything reads
-  the reply: the window, the CLI, `--json`, scripts, MCP and history see the same value.
+- **The replies a script reads by shape have one shape on every version.** RESP2 sends a hash, a set, a
+  stream and scores as flat lists of text. The engine gives them the kinds RESP3 has, by the command
+  that was sent, before anything reads the reply: the window, the CLI, `--json`, scripts, MCP and history
+  see the same value.
 - **A reply is read up to 10 MiB**, the size history keeps. Past that preman stops reading, returns
   the start and marks it cut.
 - **The window shapes the reply by its type.** A string is shown as text, a number as a figure, and a
@@ -103,8 +104,10 @@ reads, because it returns the server's password.
 - A write that times out may have run. The error says so and names the command.
 - Shaping RESP2 needs a second list, of the commands whose replies change. It covers what Redis 5 has
   and is closed: later servers speak RESP3. A server from Redis 6 on that refuses `HELLO`, or a proxy
-  in front of one, shows the replies of newer commands as RESP2 sends them. `GEOPOS` coordinates stay
-  text.
+  in front of one, shows the replies of newer commands as RESP2 sends them. Some replies of Redis 5
+  are left as it sends them, and the guide names them: the coordinates of `GEOPOS` and `GEORADIUS`, the
+  entries of `MODULE LIST`, and, in `--json` only, the flags of `COMMAND` and the reports that RESP3
+  calls verbatim.
 - A reply cut at the limit loses the last score with its member. Its text may be the start of a longer
   number, which would read as another score.
 - The first release left the flat list to scripts and `--json`, and only the window shaped it. A script
