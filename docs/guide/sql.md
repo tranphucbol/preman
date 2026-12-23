@@ -110,6 +110,9 @@ nothing changes. Two more things are refused with it off:
 - on Postgres, `COPY` and `DO`, because they can write a file on the server even in a read-only
   transaction.
 
+On MySQL and TiDB the server also checks that a query without `{{vars}}` is a single statement
+before it runs.
+
 With it on, the statement runs in a transaction, and what happens next depends on who ran it:
 
 - in the app, **Run** shows the rows changed with **Commit** and **Roll back**; nothing is kept

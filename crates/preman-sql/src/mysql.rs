@@ -29,6 +29,8 @@ const BINARY_CHARSET: u16 = 63;
 const TIMEOUT_CODES: [u16; 2] = [3024, 1317];
 /// How long a kill on a second connection may take before preman stops waiting for it.
 const KILL_TIMEOUT: Duration = Duration::from_secs(2);
+/// The server knows the statement but does not prepare its kind.
+const NOT_PREPARABLE_CODE: u16 = 1295;
 const ROW_LIMIT_PADDING: u64 = 1;
 const TYPE_PREFIX: &str = "MYSQL_TYPE_";
 /// The only statement a connection test runs.
@@ -271,6 +273,15 @@ async fn statement(
             None => {}
         }
     }
+    send(conn, query, version, timeout_ms).await
+}
+
+async fn send(
+    conn: &mut Conn,
+    query: &Query,
+    version: &str,
+    timeout_ms: u64,
+) -> Result<SqlResult, PremanError> {
     let fail = |error: mysql_async::Error, server: &str| failure(&error, query, server, timeout_ms);
     let server = server_label(version);
     let tidb = tidb_version(version).is_some();
@@ -283,6 +294,12 @@ async fn statement(
     if query.settings.row_limit > 0 {
         let cap = query.settings.row_limit + ROW_LIMIT_PADDING;
         conn.query_drop(format!("SET SESSION sql_select_limit = {cap}"))
+            .await
+            .map_err(|error| fail(error, &server))?;
+    }
+    // Before the transaction, whose start clears the warnings the prepare may leave.
+    if query.write == WriteMode::ReadOnly && query.bound.params.is_empty() {
+        holds_one_statement(conn, sql)
             .await
             .map_err(|error| fail(error, &server))?;
     }
@@ -321,6 +338,18 @@ async fn statement(
         ending: Ending::ReadOnly,
         duration_ms: 0,
     })
+}
+
+/// Fails unless the server itself reads `sql` as one statement. mysql_async lets every text query
+/// hold several and cannot turn that off, so a second one the classification missed would run. A
+/// prepare never takes more than one and runs nothing; the text is sent as text all the same, for
+/// the values the two protocols print differently.
+async fn holds_one_statement(conn: &mut Conn, sql: &str) -> Result<(), mysql_async::Error> {
+    match conn.prep(sql).await {
+        Ok(prepared) => conn.close(prepared).await,
+        Err(mysql_async::Error::Server(error)) if error.code == NOT_PREPARABLE_CODE => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 fn param(param: &Param) -> MyValue {
@@ -565,5 +594,66 @@ mod tests {
             Some((2, 14))
         );
         assert_eq!(error_position("Unknown column 'x' in 'field list'"), None);
+    }
+
+    /// The classification is left out here: a second statement must not run without it either.
+    #[tokio::test]
+    #[ignore = "needs live servers; set PREMAN_SQL_MYSQL_URL and PREMAN_SQL_TIDB_URL"]
+    async fn given_no_classification_when_a_read_only_text_holds_two_statements_then_neither_runs()
+    {
+        const TABLE: &str = "preman_live_second";
+        for name in ["PREMAN_SQL_MYSQL_URL", "PREMAN_SQL_TIDB_URL"] {
+            let Ok(url) = std::env::var(name) else {
+                continue;
+            };
+            let read_only = |sql: String| Query {
+                url: preman_sql_url::ResolvedUrl::literal(&url),
+                base_dir: std::path::PathBuf::from("/"),
+                bound: crate::Bound {
+                    sql,
+                    params: Vec::new(),
+                    uses: Vec::new(),
+                },
+                settings: crate::Settings::default(),
+                write: WriteMode::ReadOnly,
+                tls: preman_tls::certs::TlsCertOptions::default(),
+            };
+            let mut conn = Conn::new(options(&read_only(String::new())).unwrap())
+                .await
+                .unwrap();
+            for sql in [
+                format!("DROP TABLE IF EXISTS {TABLE}"),
+                format!("CREATE TABLE {TABLE} (id INT)"),
+            ] {
+                conn.query_drop(sql).await.unwrap();
+            }
+            let version: String = conn.query_first(VERSION_PROBE).await.unwrap().unwrap();
+            for sql in [
+                format!("SELECT 1; DROP TABLE {TABLE}"),
+                format!("SELECT /*!1/*/ -- */ AS a; DROP TABLE {TABLE}"),
+                format!("SHOW TABLES; DROP TABLE {TABLE}"),
+                // Statements the prepared protocol does not take: the count is checked first.
+                format!("SHOW WARNINGS; DROP TABLE {TABLE}"),
+                format!("UNLOCK TABLES; DROP TABLE {TABLE}"),
+                format!("START TRANSACTION; DROP TABLE {TABLE}"),
+                format!("DROP TABLE {TABLE}; SELECT 1"),
+                format!("BEGIN; INSERT INTO {TABLE} VALUES (1); COMMIT"),
+            ] {
+                let result = send(&mut conn, &read_only(sql.clone()), &version, 0).await;
+                let count: Option<u64> = conn
+                    .query_first(format!("SELECT count(*) FROM {TABLE}"))
+                    .await
+                    .unwrap_or_else(|error| panic!("{name}: {sql}: {error}"));
+                assert_eq!(count, Some(0), "{name}: {sql}");
+                eprintln!(
+                    "{name}: {sql}: {}",
+                    result.map_or_else(
+                        |error| format!("{} {:?}", error.message, error.details),
+                        |result| format!("{} row(s)", result.rows.len())
+                    )
+                );
+            }
+            conn.disconnect().await.unwrap();
+        }
     }
 }

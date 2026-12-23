@@ -22,7 +22,9 @@ Everything SQL lives in one engine crate, `preman-sql`. Plan 038 has the phases.
   TiDB preman also refuses writes itself, because DDL commits a read-only transaction there and
   TiDB ignores `READ ONLY`. That check reads the text of executable comments as code, accepts
   only plain code in them (an allowed set, not a list of bad shapes), and refuses what servers may
-  read in more than one way. On Postgres it refuses `COPY` and `DO`, which can write a file from a
+  read in more than one way. The driver cannot turn off several statements in one message, so a
+  read-only text is prepared first: a prepare takes one statement and runs nothing. It costs a round
+  trip. On Postgres it refuses `COPY` and `DO`, which can write a file from a
   read-only transaction. With `mutationsEnabled` the statement
   runs in a transaction the user commits or rolls back; the desktop rolls back after 60 s, the CLI
   unless `--commit`.
