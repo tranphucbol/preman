@@ -959,6 +959,32 @@ mod tests {
         }
     }
 
+    /// The other servers refuse it in the read-only transaction by themselves.
+    #[tokio::test]
+    async fn given_a_read_that_moves_a_sequence_when_the_server_is_tidb_then_it_is_never_sent() {
+        const TIDB: &str = "8.0.11-TiDB-v8.5.1";
+        for (version, sql, runs) in [
+            (TIDB, "SELECT NEXTVAL(s)", false),
+            (TIDB, "SELECT NEXT VALUE FOR s", false),
+            (TIDB, "SELECT SETVAL(s, 500)", false),
+            (TIDB, "SELECT nextval FROM t", true),
+            ("10.11.20-MariaDB", "SELECT NEXTVAL(s)", true),
+        ] {
+            let (mut conn, server) = server_with(&[""]).await;
+            let query = read_only("mysql://root:pw@db/shop", sql.to_owned());
+            let answer = statement(&mut conn, &query, version, u64::MAX, 1_500).await;
+            conn.disconnect().await.unwrap();
+            let statements = server.await.unwrap();
+            if runs {
+                assert!(answer.is_ok(), "{version}: {sql}");
+                assert_eq!(statements.last().unwrap(), sql, "{version}");
+            } else {
+                assert_eq!(answer.unwrap_err().message, crate::WRITE_REFUSED, "{sql}");
+                assert!(statements.is_empty(), "{sql}: {statements:?}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn given_a_write_on_mariadb_when_its_rows_are_read_then_the_limit_ends_before_a_commit() {
         const WITHOUT_LIMIT: &str = "SET SESSION max_statement_time = DEFAULT";
