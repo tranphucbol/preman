@@ -150,6 +150,7 @@ code, each naming the ADRs it came from.
 | [134](134-connections-are-edited-in-the-app.md)                            | Connections are edited in the app, one value at a time                                     |
 | [135](135-the-appimage-tells-appimage-managers-where-updates-are.md)       | The AppImage tells AppImage managers where its updates are                                 |
 | [136](136-mcp-flow-authoring-uses-the-existing-write-switch.md)            | MCP flow authoring uses the existing write switch                                          |
+| [137](137-connections-have-a-kind-and-kafka-is-one.md)                     | Connections have a kind, and Kafka is one                                                  |
 | [139](139-the-wasm-budget-takes-kafka-connections.md)                      | The wasm budget takes Kafka connections                                                    |
 
 001-015 were taken before implementation began. 016-019 were taken during it, and 017 in particular
