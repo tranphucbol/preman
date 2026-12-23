@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { expect } from "@wdio/globals";
@@ -17,6 +17,7 @@ type Painted = typeof DARK;
 // The kept single theme is the light one: whatever fails to read the portal paints light.
 const PREFERENCES = { themeId: LIGHT.id, followSystem: true, lightThemeId: LIGHT.id, darkThemeId: DARK.id };
 const STATE_VERSION = 1;
+const STATE_FILE = "state.json";
 const PING = '[role=treeitem][data-node-id$="/Ping.request.yaml"]';
 const EDITOR = "[data-editor='json-template'] .cm-editor";
 /** In the menu bar, right of its last menu. */
@@ -26,6 +27,7 @@ const RGB_BYTES = 3;
 const QUIET_MS = 1_000;
 
 let portal: Portal;
+let profile: string;
 let app: Launched;
 let browser: WebdriverIO.Browser;
 /** The editor's classes while the page is dark: CodeMirror names its light and dark ones itself. */
@@ -88,6 +90,11 @@ async function windowBackground(): Promise<string> {
   return String(held);
 }
 
+function savedDensity(): string | undefined {
+  const state = JSON.parse(readFileSync(join(profile, STATE_FILE), "utf8")) as { preferences: { density?: string } };
+  return state.preferences.density;
+}
+
 function editor(): Promise<string> {
   return browser.execute((selector: string) => {
     const classes = [...(document.querySelector(selector)?.classList ?? [])];
@@ -112,8 +119,8 @@ const onLinux = process.platform === "linux" ? describe : describe.skip;
 onLinux("following the desktop portal", () => {
   before(async () => {
     portal = await startPortal(PREFER_DARK);
-    const profile = throwawayProfile();
-    writeFileSync(join(profile, "state.json"), JSON.stringify({ version: STATE_VERSION, preferences: PREFERENCES }));
+    profile = throwawayProfile();
+    writeFileSync(join(profile, STATE_FILE), JSON.stringify({ version: STATE_VERSION, preferences: PREFERENCES }));
     app = await launch({ env: { [PROFILE_ENV]: profile, DBUS_SESSION_BUS_ADDRESS: portal.address } });
     browser = await remote({
       hostname: "127.0.0.1",
@@ -150,6 +157,16 @@ onLinux("following the desktop portal", () => {
     await portal.change(PREFER_LIGHT);
     await expectPainted(LIGHT);
     await portal.change(PREFER_DARK);
+    await expectPainted(DARK);
+  });
+
+  it("givenADarkSystem_whenAPreferenceIsSaved_thenTheWindowStaysDark", async () => {
+    await browser.$("#open-settings").click();
+    await browser.$("#density-compact").click();
+    // The shell paints the window before it writes the file.
+    await browser.waitUntil(() => savedDensity() === "compact", { timeoutMsg: "the density was never saved" });
+    await browser.$("#close-settings").click();
+    await browser.$(EDITOR).waitForDisplayed();
     await expectPainted(DARK);
   });
 

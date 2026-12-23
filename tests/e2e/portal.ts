@@ -1,8 +1,9 @@
 // A desktop portal for one spec, on a session bus of its own: `apps/desktop/examples/fake_portal`,
 // which `cargo xtask e2e build` builds on Linux. On the box's shared bus every app would see it.
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess, type ChildProcessByStdio } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -49,21 +50,29 @@ export async function startPortal(scheme: number): Promise<Portal> {
   const bus = spawn("dbus-daemon", ["--session", "--nofork", "--print-address"], {
     stdio: ["ignore", "pipe", "inherit"],
   });
-  const address = await reader(bus, "dbus-daemon")();
-  const portal = spawn(FAKE_BINARY, [address, String(scheme)], { stdio: ["pipe", "pipe", "inherit"] });
-  const answer = reader(portal, "the fake portal");
-  await answer();
-  const tell = async (line: string): Promise<void> => {
-    portal.stdin.write(`${line}\n`);
+  let portal: ChildProcessByStdio<Writable, Readable, null> | undefined;
+  const stop = (): void => {
+    portal?.kill();
+    bus.kill();
+  };
+  try {
+    const address = await reader(bus, "dbus-daemon")();
+    portal = spawn(FAKE_BINARY, [address, String(scheme)], { stdio: ["pipe", "pipe", "inherit"] });
+    const { stdin } = portal;
+    const answer = reader(portal, "the fake portal");
     await answer();
-  };
-  return {
-    address,
-    change: (next) => tell(String(next)),
-    changeQuietly: (next) => tell(`quiet ${next}`),
-    stop: () => {
-      portal.kill();
-      bus.kill();
-    },
-  };
+    const tell = async (line: string): Promise<void> => {
+      stdin.write(`${line}\n`);
+      await answer();
+    };
+    return {
+      address,
+      change: (next) => tell(String(next)),
+      changeQuietly: (next) => tell(`quiet ${next}`),
+      stop,
+    };
+  } catch (error) {
+    stop();
+    throw error;
+  }
 }
