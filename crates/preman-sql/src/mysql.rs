@@ -959,6 +959,20 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn given_a_write_on_mariadb_when_its_rows_are_read_then_the_limit_ends_before_a_commit() {
+        const WITHOUT_LIMIT: &str = "SET SESSION max_statement_time = DEFAULT";
+        for (version, write, lifted) in [
+            ("10.11.20-MariaDB", WriteMode::Commit, true),
+            ("10.11.20-MariaDB", WriteMode::Hold, true),
+            ("8.4.3", WriteMode::Commit, false),
+        ] {
+            let statements = sent(version, write).await;
+            let last = if lifted { WITHOUT_LIMIT } else { "SELECT 1" };
+            assert_eq!(statements.last().unwrap(), last, "{version} {write:?}");
+        }
+    }
+
     const LIVE_URLS: [&str; 3] = [
         "PREMAN_SQL_MYSQL_URL",
         "PREMAN_SQL_TIDB_URL",
