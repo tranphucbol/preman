@@ -52,6 +52,9 @@ const OUTSIDE: usize = 0;
 /// The quotes in which a backslash escapes: by default, under `ANSI_QUOTES` (a `"` then quotes a
 /// name), and under `NO_BACKSLASH_ESCAPES`. The server's `sql_mode` is not known here.
 const ESCAPING_QUOTES: [&[u8]; 3] = [b"'\"", b"'", b""];
+/// The brackets that quote a name under MariaDB's `sql_mode` `MSSQL`, and mean nothing elsewhere.
+const NAME_OPEN: u8 = b'[';
+const NAME_CLOSE: u8 = b']';
 
 /// Why a statement does not run in a read-only request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +67,12 @@ pub enum Refusal<'s> {
 
 /// Why `sql` is not a plain read, or none when it is one.
 pub fn refusal(sql: &str) -> Option<Refusal<'_>> {
-    let readings = ESCAPING_QUOTES.map(|escaping| read(sql.as_bytes(), escaping));
+    let read_all =
+        |brackets| ESCAPING_QUOTES.map(|escaping| read(sql.as_bytes(), escaping, brackets));
+    let mut readings = read_all(false).to_vec();
+    if sql.as_bytes().contains(&NAME_OPEN) {
+        readings.extend(read_all(true));
+    }
     if readings.contains(&Reading::Writes) {
         return Some(Refusal::Write);
     }
@@ -89,10 +97,11 @@ enum Reading {
     Malformed,
 }
 
-fn read(sql: &[u8], escaping: &'static [u8]) -> Reading {
+fn read(sql: &[u8], escaping: &'static [u8], brackets: bool) -> Reading {
     let mut scan = Scan {
         sql,
         escaping,
+        brackets,
         words: Vec::new(),
         comments: 0,
         after_word: false,
@@ -176,6 +185,8 @@ enum Stop {
 struct Scan<'s> {
     sql: &'s [u8],
     escaping: &'static [u8],
+    /// `[` opens a quoted name.
+    brackets: bool,
     words: Vec<Word>,
     comments: usize,
     after_word: bool,
@@ -206,6 +217,15 @@ impl Scan<'_> {
             } else if matches!(byte, b'\'' | b'"' | b'`') {
                 self.after_word = false;
                 at += self.quoted(rest).ok_or(Stop::Malformed)?;
+            } else if byte == NAME_OPEN && self.brackets {
+                self.after_word = false;
+                // One left open in an executable comment goes on past its `*/`.
+                let open = if comment == OUTSIDE {
+                    Stop::Malformed
+                } else {
+                    Stop::Unclear
+                };
+                at += bracketed(rest).ok_or(open)?;
             } else if byte.is_ascii_alphabetic() || byte == b'_' {
                 let len = rest
                     .iter()
@@ -279,6 +299,19 @@ impl Scan<'_> {
             at += if escapes && rest[at] == b'\\' { 2 } else { 1 };
         }
         None
+    }
+}
+
+/// The length of the name in brackets `rest` starts with, or none when it never closes. A doubled
+/// `]` stands for one in the name.
+fn bracketed(rest: &[u8]) -> Option<usize> {
+    let mut at = 1;
+    loop {
+        at += rest[at..].iter().position(|byte| *byte == NAME_CLOSE)? + 1;
+        if rest.get(at) != Some(&NAME_CLOSE) {
+            return Some(at);
+        }
+        at += 1;
     }
 }
 
@@ -566,6 +599,37 @@ mod tests {
         assert_write("SELECT 'a\\' INTO OUTFILE '/tmp/x' -- '");
         assert_write("SELECT \"a\\\" INTO OUTFILE '/tmp/x' -- \"");
         assert_write("SELECT `a\\` INTO OUTFILE '/tmp/x' -- `");
+    }
+
+    #[test]
+    fn given_brackets_that_may_quote_a_name_when_classified_then_both_readings_count() {
+        for sql in [
+            "SELECT 1 AS [a'], 2 INTO OUTFILE /*'*/ '/tmp/x'",
+            "SELECT 1 AS [a\"], 2 INTO OUTFILE /*\"*/ '/tmp/x'",
+            "SELECT 1 AS [a`], 2 INTO DUMPFILE /*`*/ '/tmp/x'",
+            "SELECT 1 AS [a]]'], 2 INTO OUTFILE /*'*/ '/tmp/x'",
+            "SELECT 1 AS [a\\], 2 INTO OUTFILE '/tmp/x'",
+            "SELECT 1 AS [a /*], 2 INTO OUTFILE '/tmp/x' -- */",
+            "SELECT 1 AS [a -- ], 2 INTO OUTFILE '/tmp/x'",
+            "SELECT 1 AS [a # ], 2 INTO OUTFILE '/tmp/x'",
+            "SELECT 'a\\' AS [b'], 2 INTO OUTFILE /*'*/ '/tmp/x'",
+            "SELECT 1 AS /*! [ */ a'], 2 INTO OUTFILE /*'*/ '/tmp/x'",
+        ] {
+            assert_write(sql);
+        }
+    }
+
+    #[test]
+    fn given_brackets_in_a_read_when_classified_then_it_passes() {
+        for sql in [
+            "SELECT [id], [a]]b] FROM [orders]",
+            "SELECT [delete], [it's] FROM [update]",
+            "SELECT data->'$[0]', '[' FROM orders",
+            "SELECT 1 /* [ */, 2 -- [",
+            "SELECT /*T![auto_rand] id, */ name FROM orders",
+        ] {
+            assert_read(sql);
+        }
     }
 
     #[test]
