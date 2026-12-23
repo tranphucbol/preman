@@ -8,6 +8,7 @@
 pub mod address;
 pub mod classify;
 mod client;
+mod cluster;
 pub mod command;
 pub mod probe;
 pub mod reply;
@@ -30,6 +31,8 @@ pub use probe::{Probe, ProbeOutcome, Tls, probe};
 pub use reply::Reply;
 
 use client::{Connection, OLDEST_PROTOCOL, rejected, unreachable};
+use cluster::{MAX_REDIRECTS, Redirect};
+use resp::Decoded;
 
 /// How long a request may run when its settings name no timeout, as a SQL request may.
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -117,48 +120,41 @@ pub type Cancel<'a> = Pin<Box<dyn Future<Output = PremanError> + 'a>>;
 
 /// Sends the command and reads its reply. It is judged before the connection is opened, so a refused
 /// request has sent nothing. An error reply is a result, which [`RedisResult::failure`] tells.
+///
+/// A node of a cluster that does not hold the key names the one that does, and the same command goes
+/// there. Nothing else is sent twice: after any other failure the command may have run.
 pub async fn run(request: &Request, mut cancel: Cancel<'_>) -> Result<RedisResult, PremanError> {
-    let started = Instant::now();
-    let Settings {
-        timeout_ms,
-        mutations_enabled,
-    } = request.settings;
+    let limit = Limit::starting_now(request.settings.timeout_ms);
     let command = &request.command;
-    classify::permit(command, mutations_enabled)?;
-    let address = Address::parse(&request.url)?;
+    classify::permit(command, request.settings.mutations_enabled)?;
+    let mut address = Address::parse(&request.url)?;
     let mut connection = connect(
         &address,
-        timeout_ms,
+        &limit,
         &mut cancel,
         Connection::open(&address, &request.tls, MAX_REPLY_BYTES),
     )
-    .await?;
-
-    let deadline = (timeout_ms > 0).then(|| started + Duration::from_millis(timeout_ms));
-    let shown = command.shown();
-    let unanswered = || format!("the command was sent and may have run: {shown}");
-    let answer = match guard(&mut cancel, deadline, connection.call(&command.arguments)).await {
-        Ok(Ok(answer)) => answer,
-        Ok(Err(cause)) => {
-            return Err(PremanError::new(format!(
-                "lost the connection to {} at {}",
-                connection.server,
-                address.authority()
-            ))
-            .with_exit_code(Exit::Transport)
-            .with_details([cause, unanswered()]));
+    .await??;
+    let mut redirects = 0;
+    let answer = loop {
+        let answer = ask(request, &mut connection, &address, &limit, &mut cancel).await?;
+        let Some(redirect) = Redirect::read(&answer.reply) else {
+            break answer;
+        };
+        if redirects == MAX_REDIRECTS {
+            return Err(redirect.too_many(&address));
         }
-        Err(Halt::Cancelled(error)) => return Err(error),
-        Err(Halt::TimedOut) => {
-            return Err(PremanError::new(format!(
-                "the request ran past its {timeout_ms} ms timeout"
-            ))
-            .with_exit_code(Exit::Transport)
-            .with_details([
-                unanswered(),
-                "raise settings.timeoutMs in the request".to_owned(),
-            ]));
-        }
+        redirects += 1;
+        let next = redirect.address(&address)?;
+        connection = connect(
+            &next,
+            &limit,
+            &mut cancel,
+            redirect.follow(&next, &request.tls),
+        )
+        .await?
+        .map_err(|error| redirect.explain(error, &address, &next))?;
+        address = next;
     };
     let reply = match connection.protocol {
         OLDEST_PROTOCOL => shape::shaped(answer.reply, command, answer.truncated),
@@ -167,11 +163,67 @@ pub async fn run(request: &Request, mut cancel: Cancel<'_>) -> Result<RedisResul
     Ok(RedisResult {
         server: connection.server,
         protocol: connection.protocol,
-        command: shown,
+        command: command.shown(),
         reply: reply.without_secrets(command),
         truncated: answer.truncated,
-        duration_ms: elapsed_ms(started),
+        duration_ms: limit.elapsed_ms(),
     })
+}
+
+/// Sends the request's command to the node at `address`, once.
+async fn ask(
+    request: &Request,
+    connection: &mut Connection,
+    address: &Address,
+    limit: &Limit,
+    cancel: &mut Cancel<'_>,
+) -> Result<Decoded, PremanError> {
+    let command = &request.command;
+    let unanswered = || format!("the command was sent and may have run: {}", command.shown());
+    match guard(cancel, limit.end(), connection.call(&command.arguments)).await {
+        Ok(Ok(answer)) => Ok(answer),
+        Ok(Err(cause)) => Err(PremanError::new(format!(
+            "lost the connection to {} at {}",
+            connection.server,
+            address.authority()
+        ))
+        .with_exit_code(Exit::Transport)
+        .with_details([cause, unanswered()])),
+        Err(Halt::Cancelled(error)) => Err(error),
+        Err(Halt::TimedOut) => Err(PremanError::new(format!(
+            "the request ran past its {} ms timeout",
+            limit.timeout_ms
+        ))
+        .with_exit_code(Exit::Transport)
+        .with_details([
+            unanswered(),
+            "raise settings.timeoutMs in the request".to_owned(),
+        ])),
+    }
+}
+
+/// The time a request or a test may take, however many nodes it goes to.
+struct Limit {
+    started: Instant,
+    /// 0 sets no limit.
+    timeout_ms: u64,
+}
+
+impl Limit {
+    fn starting_now(timeout_ms: u64) -> Self {
+        Self {
+            started: Instant::now(),
+            timeout_ms,
+        }
+    }
+
+    fn end(&self) -> Option<Instant> {
+        (self.timeout_ms > 0).then(|| self.started + Duration::from_millis(self.timeout_ms))
+    }
+
+    fn elapsed_ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
 }
 
 /// Why a guarded step stopped early.
@@ -199,29 +251,25 @@ async fn guard<T>(
     }
 }
 
-/// Runs the connecting step `work` within the request's timeout and [`CONNECT_TIMEOUT_MS`].
+/// Runs the connecting step `work` until `limit` ends, and for [`CONNECT_TIMEOUT_MS`] at most.
+/// The outer error is the run's being cancelled, the inner one the step's own.
 async fn connect<T>(
     address: &Address,
-    timeout_ms: u64,
+    limit: &Limit,
     cancel: &mut Cancel<'_>,
     work: impl Future<Output = Result<T, PremanError>>,
-) -> Result<T, PremanError> {
-    let limit = if timeout_ms == 0 {
-        CONNECT_TIMEOUT_MS
-    } else {
-        timeout_ms.min(CONNECT_TIMEOUT_MS)
+) -> Result<Result<T, PremanError>, PremanError> {
+    let longest = Instant::now() + Duration::from_millis(CONNECT_TIMEOUT_MS);
+    let (until, waited_ms) = match limit.end() {
+        Some(end) if end < longest => (end, limit.timeout_ms),
+        _ => (longest, CONNECT_TIMEOUT_MS),
     };
-    let deadline = Instant::now() + Duration::from_millis(limit);
-    match guard(cancel, Some(deadline), work).await {
-        Ok(result) => result,
+    match guard(cancel, Some(until), work).await {
+        Ok(result) => Ok(result),
         Err(Halt::Cancelled(error)) => Err(error),
-        Err(Halt::TimedOut) => Err(unreachable(
+        Err(Halt::TimedOut) => Ok(Err(unreachable(
             address,
-            [format!("no answer within {limit} ms")],
-        )),
+            [format!("no answer within {waited_ms} ms")],
+        ))),
     }
-}
-
-fn elapsed_ms(since: Instant) -> u64 {
-    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
 }

@@ -833,7 +833,7 @@ kind shares one model, `preman-connection`, and one set of edits.
 138 adds Redis as the fifth kind, `redis-request`: one command, one reply, on a connection of its own.
 A command that changes data is refused unless the request allows it, by preman's own list, which
 also refuses what it does not know. The client is preman's, for its TLS and a bound on the reply.
-Cluster and Sentinel are out.
+On a Redis Cluster it follows a key to the node that holds it. Sentinel is out.
 
 139 raises the wasm line to 5.5 MiB. `main` was already 197 KB over 5 MiB, because the last figure
 dated from 130, before SQL, and no CI workflow weighs the page; Kafka connections add 63 KB. The

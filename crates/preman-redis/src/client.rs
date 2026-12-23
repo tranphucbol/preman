@@ -14,6 +14,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 use crate::address::{Address, hide};
+use crate::cluster;
 use crate::probe::Tls;
 use crate::reply::Reply;
 use crate::resp::{Decoded, Decoder, encode};
@@ -36,8 +37,10 @@ const REFUSED: &str = "refused the login";
 /// How a server before Redis 6 refuses an `AUTH` that names a user.
 const ONE_WORD_LOGIN: &str = "ERR wrong number of arguments";
 const NO_USERS: &str = "the server has no users, which came with Redis 6: write the password alone in the connection url, redis://:password@host";
-/// The error codes that say the key or the slot is another node's.
-const CLUSTER_CODES: [&str; 5] = ["MOVED", "ASK", "TRYAGAIN", "CLUSTERDOWN", "CROSSSLOT"];
+/// How a node of a Redis Cluster refuses a database other than 0.
+const NO_DATABASES: &str = "ERR SELECT is not allowed in cluster mode";
+const ONE_DATABASE: &str =
+    "a Redis Cluster has database 0 only: leave the number out of the connection url";
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 const REDIS: &str = "Redis";
 const VALKEY: &str = "Valkey";
@@ -87,12 +90,15 @@ impl Connection {
         if address.database != 0 {
             let number = address.database.to_string();
             if let Err(error) = connection.handshake(address, &["SELECT", &number]).await? {
-                return Err(rejected(
-                    &error,
-                    vec![format!(
-                        "selecting database {number}, which the connection url names"
-                    )],
+                let mut details = Vec::new();
+                // The advice goes first: a connection test shows one detail.
+                if error.starts_with(NO_DATABASES) {
+                    details.push(ONE_DATABASE.to_owned());
+                }
+                details.push(format!(
+                    "selecting database {number}, which the connection url names"
                 ));
+                return Err(rejected(&error, details));
             }
         }
         Ok(connection)
@@ -146,6 +152,14 @@ impl Connection {
             }
         }
         Err(refused(address, &error))
+    }
+
+    /// Tells a cluster node to take the next command for a slot that is still being moved to it.
+    pub async fn ask(&mut self, address: &Address) -> Result<(), PremanError> {
+        match self.handshake(address, &["ASKING"]).await? {
+            Ok(_) => Ok(()),
+            Err(error) => Err(rejected(&error, vec!["sending ASKING".to_owned()])),
+        }
     }
 
     /// Sends one command of the greeting; the error reply when it was refused.
@@ -337,11 +351,8 @@ pub(crate) fn rejected(error: &str, mut details: Vec<String>) -> PremanError {
     let code = code_of(error);
     if code == NO_LOGIN {
         details.push(LOGIN_HINT.to_owned());
-    } else if CLUSTER_CODES.contains(&code) {
-        details.push(
-            "the server is one node of a Redis Cluster, and preman speaks to the one node the connection names: connect to the node that holds the key"
-                .to_owned(),
-        );
+    } else if let Some(advice) = cluster::advice(error) {
+        details.push(advice.to_owned());
     }
     PremanError::new(error.trim().to_owned())
         .with_exit_code(Exit::Business)

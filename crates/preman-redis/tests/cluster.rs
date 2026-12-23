@@ -1,0 +1,444 @@
+//! Requests against fake servers that answer as the nodes of a Redis Cluster: which node gets the
+//! command, how often, and what the error says when it cannot get there.
+
+use std::future::pending;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use preman_errors::{Exit, PremanError};
+use preman_redis::{
+    Cancel, RedisResult, Request, ResolvedUrl, Settings, blames_password, parse, probe, run,
+};
+use preman_redis_fake::{FakeRedis, FakeRedisOptions};
+use preman_tls::certs::TlsCertOptions;
+use serde_json::json;
+
+const NOT_RUN: &str = "the command has not run";
+const WRITES: Settings = Settings {
+    timeout_ms: 5_000,
+    mutations_enabled: true,
+};
+/// A test connects to the first node, so its greeting is one `HELLO`.
+const GREETING: &str = "HELLO 3";
+
+fn block_on<T>(work: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(work)
+}
+
+fn never() -> Cancel<'static> {
+    Box::pin(pending())
+}
+
+fn node(options: FakeRedisOptions) -> FakeRedis {
+    FakeRedis::start(FakeRedisOptions {
+        cluster: true,
+        ..options
+    })
+    .unwrap()
+}
+
+fn plain_node() -> FakeRedis {
+    node(FakeRedisOptions::default())
+}
+
+fn url(node: &FakeRedis) -> String {
+    format!("redis://127.0.0.1:{}", node.port())
+}
+
+fn send_over(
+    url: &str,
+    text: &str,
+    settings: Settings,
+    tls: TlsCertOptions,
+    cancel: Cancel<'_>,
+) -> Result<RedisResult, PremanError> {
+    let request = Request {
+        url: ResolvedUrl::literal(url),
+        command: parse(text).unwrap().as_written(),
+        settings,
+        tls,
+    };
+    block_on(run(&request, cancel))
+}
+
+fn send(url: &str, text: &str, settings: Settings) -> Result<RedisResult, PremanError> {
+    send_over(url, text, settings, TlsCertOptions::default(), never())
+}
+
+fn moved(host: &str, port: u16) -> String {
+    format!("-MOVED 7629 {host}:{port}\r\n")
+}
+
+fn ask(port: u16) -> String {
+    format!("-ASK 7629 127.0.0.1:{port}\r\n")
+}
+
+/// The commands `node` received that are not part of a greeting.
+fn commands(node: &FakeRedis) -> Vec<String> {
+    let greetings = ["HELLO", "AUTH", "SELECT"];
+    node.received()
+        .into_iter()
+        .filter(|line| !greetings.iter().any(|word| line.starts_with(word)))
+        .collect()
+}
+
+/// A port nothing listens on.
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+#[test]
+fn given_a_key_on_another_node_when_run_then_that_node_gets_the_command_once() {
+    let (first, second) = (plain_node(), plain_node());
+    first.reply("SET k 1", moved("127.0.0.1", second.port()));
+    first.reply("GET k", moved("127.0.0.1", second.port()));
+    assert_eq!(
+        send(&url(&first), "SET k 1", WRITES).unwrap().value(),
+        json!("OK")
+    );
+    let read = send(&url(&first), "GET k", Settings::default()).unwrap();
+    assert_eq!(read.value(), json!("1"));
+    assert!(read.failure().is_none());
+    assert_eq!(commands(&first), ["SET k 1", "GET k"]);
+    assert_eq!(commands(&second), ["SET k 1", "GET k"]);
+}
+
+#[test]
+fn given_a_cluster_of_redis_5_when_a_hash_is_on_another_node_then_it_reads_as_a_map() {
+    let old = || {
+        node(FakeRedisOptions {
+            resp2_only: true,
+            login: Some(("default".into(), "secret".into())),
+            ..FakeRedisOptions::default()
+        })
+    };
+    let (first, second) = (old(), old());
+    first.reply("HSET h a 1", moved("127.0.0.1", second.port()));
+    first.reply("HGETALL h", moved("127.0.0.1", second.port()));
+    let url = format!("redis://:secret@127.0.0.1:{}", first.port());
+    send(&url, "HSET h a 1", WRITES).unwrap();
+    let read = send(&url, "HGETALL h", WRITES).unwrap();
+    assert_eq!(read.value(), json!({"a": "1"}));
+}
+
+#[test]
+fn given_a_redirect_when_followed_then_the_next_node_gets_the_same_login() {
+    let with_login = |user: &str, password: &str| {
+        node(FakeRedisOptions {
+            login: Some((user.into(), password.into())),
+            ..FakeRedisOptions::default()
+        })
+    };
+    let first = with_login("app", "hunter2");
+    let second = with_login("app", "hunter2");
+    let other = with_login("app", "changed");
+    first.reply("GET k", moved("127.0.0.1", second.port()));
+    first.reply("GET o", moved("127.0.0.1", other.port()));
+    let url = format!("redis://app:hunter2@127.0.0.1:{}", first.port());
+    send(&url, "GET k", WRITES).unwrap();
+    assert_eq!(
+        second.received(),
+        ["HELLO 3 AUTH app hunter2", "GET k"],
+        "the second node"
+    );
+
+    let error = send(&url, "GET o", WRITES).unwrap_err();
+    assert_eq!(
+        error.message,
+        format!(
+            "the Redis server at 127.0.0.1:{} refused the login",
+            other.port()
+        )
+    );
+    assert!(blames_password(&error));
+    assert_eq!(error.details.last().unwrap(), NOT_RUN);
+    assert!(!format!("{error:?}").contains("hunter2"));
+    assert!(commands(&other).is_empty());
+}
+
+#[test]
+fn given_a_slot_being_moved_when_a_node_says_ask_then_asking_comes_right_before_the_command() {
+    let (first, second) = (plain_node(), plain_node());
+    first.reply("SET k 1", ask(second.port()));
+    second.reply_unless_asked("SET k 1", moved("127.0.0.1", first.port()));
+    let result = send(&url(&first), "SET k 1", WRITES).unwrap();
+    assert_eq!(result.value(), json!("OK"));
+    assert_eq!(second.received(), [GREETING, "ASKING", "SET k 1"]);
+}
+
+#[test]
+fn given_a_node_that_does_not_know_its_address_when_it_redirects_then_the_host_stays() {
+    let (first, second) = (plain_node(), plain_node());
+    first.reply("GET k", moved("", second.port()));
+    send(&url(&first), "GET k", WRITES).unwrap();
+    assert_eq!(commands(&second), ["GET k"]);
+}
+
+#[test]
+fn given_nodes_that_send_the_command_round_when_run_then_it_stops_after_five_redirects() {
+    let (first, second) = (plain_node(), plain_node());
+    first.reply("SET k 1", moved("127.0.0.1", second.port()));
+    second.reply("SET k 1", moved("127.0.0.1", first.port()));
+    let error = send(&url(&first), "SET k 1", WRITES).unwrap_err();
+    assert_eq!(error.exit_code, Exit::Business);
+    assert_eq!(
+        error.message,
+        "the cluster sent the command on more than 5 times"
+    );
+    assert_eq!(
+        error.details[0],
+        format!(
+            "the node at 127.0.0.1:{} answered: MOVED 7629 127.0.0.1:{}",
+            second.port(),
+            first.port()
+        )
+    );
+    assert_eq!(error.details.last().unwrap(), NOT_RUN);
+    // The first send and five more.
+    assert_eq!(commands(&first).len() + commands(&second).len(), 6);
+}
+
+#[test]
+fn given_five_redirects_when_the_sixth_node_has_the_key_then_the_command_runs_there() {
+    let nodes: Vec<_> = (0..6).map(|_| plain_node()).collect();
+    for pair in nodes.windows(2) {
+        pair[0].reply("SET k 1", moved("127.0.0.1", pair[1].port()));
+    }
+    assert_eq!(
+        send(&url(&nodes[0]), "SET k 1", WRITES).unwrap().value(),
+        json!("OK")
+    );
+}
+
+#[test]
+fn given_a_node_that_cannot_be_reached_when_announced_then_the_error_names_the_address_and_why() {
+    let first = plain_node();
+    let nobody = free_port();
+    first.reply("SET k 1", moved("127.0.0.1", nobody));
+    let error = send(&url(&first), "SET k 1", WRITES).unwrap_err();
+    assert_eq!(error.exit_code, Exit::Transport);
+    assert_eq!(
+        error.message,
+        format!("could not connect to Redis at 127.0.0.1:{nobody}")
+    );
+    assert!(error.details[0].contains("refused"), "{error:?}");
+    assert_eq!(
+        error.details[1],
+        format!(
+            "the cluster node at 127.0.0.1:{} announces 127.0.0.1:{nobody} for slot 7629, and preman connects to no other address",
+            first.port()
+        )
+    );
+    assert!(error.details[2].contains("cluster-announce-ip"));
+    assert_eq!(error.details.last().unwrap(), NOT_RUN);
+    assert_eq!(commands(&first), ["SET k 1"]);
+}
+
+#[test]
+fn given_writes_that_are_off_when_the_key_is_elsewhere_then_no_node_is_reached() {
+    let (first, second) = (plain_node(), plain_node());
+    first.reply("SET k 1", moved("127.0.0.1", second.port()));
+    let error = send(&url(&first), "SET k 1", Settings::default()).unwrap_err();
+    assert_eq!(error.exit_code, Exit::Business);
+    assert!(first.received().is_empty());
+    assert!(second.received().is_empty());
+}
+
+#[test]
+fn given_a_second_node_that_hangs_up_when_it_has_the_command_then_it_is_not_sent_again() {
+    let (first, second) = (plain_node(), plain_node());
+    first.reply("SET k 1", moved("127.0.0.1", second.port()));
+    // An empty reply closes the connection.
+    second.reply("SET k 1", "");
+    let error = send(&url(&first), "SET k 1", WRITES).unwrap_err();
+    assert_eq!(error.exit_code, Exit::Transport);
+    assert!(
+        error.message.starts_with("lost the connection to Redis"),
+        "{error:?}"
+    );
+    assert!(
+        error
+            .message
+            .ends_with(&format!("127.0.0.1:{}", second.port()))
+    );
+    assert_eq!(
+        error.details.last().unwrap(),
+        "the command was sent and may have run: SET k 1"
+    );
+    assert_eq!(commands(&first), ["SET k 1"]);
+    assert_eq!(commands(&second), ["SET k 1"]);
+}
+
+#[test]
+fn given_any_other_error_when_a_node_answers_then_the_command_is_sent_once_and_advised_on() {
+    for (words, advice) in [
+        (
+            "CROSSSLOT Keys in request don't hash to the same slot",
+            "{hash tag}",
+        ),
+        ("CLUSTERDOWN Hash slot not served", "CLUSTER INFO"),
+        (
+            "TRYAGAIN Multiple keys request during rehashing of slot",
+            "again in a moment",
+        ),
+    ] {
+        let node = plain_node();
+        node.reply("GET k", format!("-{words}\r\n"));
+        let failure = send(&url(&node), "GET k", WRITES)
+            .unwrap()
+            .failure()
+            .unwrap();
+        assert_eq!(failure.message, words);
+        assert_eq!(failure.exit_code, Exit::Business);
+        assert!(failure.details[0].contains(advice), "{failure:?}");
+        assert_eq!(commands(&node), ["GET k"]);
+    }
+}
+
+/// A node of its own thread that takes `delay` to send the one command it gets on to `port`.
+fn slow_node(delay: Duration, port: u16) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut input = [0; 1024];
+        assert_ne!(stream.read(&mut input).unwrap(), 0);
+        stream.write_all(b"-ERR unknown command\r\n").unwrap();
+        assert_ne!(stream.read(&mut input).unwrap(), 0);
+        std::thread::sleep(delay);
+        stream
+            .write_all(moved("127.0.0.1", port).as_bytes())
+            .unwrap();
+    });
+    format!("redis://{address}")
+}
+
+#[test]
+fn given_a_timeout_when_the_nodes_are_slow_then_it_covers_all_of_them() {
+    let second = node(FakeRedisOptions {
+        stalled: vec!["KEYS".into()],
+        ..FakeRedisOptions::default()
+    });
+    let first = slow_node(Duration::from_millis(1_200), second.port());
+    let started = Instant::now();
+    let settings = Settings {
+        timeout_ms: 1_500,
+        ..WRITES
+    };
+    let error = send(&first, "KEYS k", settings).unwrap_err();
+    assert_eq!(error.message, "the request ran past its 1500 ms timeout");
+    assert_eq!(commands(&second), ["KEYS k"]);
+    // A timeout of its own for the second node would end the run after 2 700 ms.
+    assert!(started.elapsed() < Duration::from_millis(2_500));
+}
+
+#[test]
+fn given_a_node_that_never_greets_when_announced_then_the_request_timeout_ends_the_wait() {
+    let first = plain_node();
+    // Accepts through its backlog and never answers.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    first.reply("GET k", moved("127.0.0.1", port));
+    let settings = Settings {
+        timeout_ms: 400,
+        ..WRITES
+    };
+    let error = send(&url(&first), "GET k", settings).unwrap_err();
+    assert_eq!(error.details[0], "no answer within 400 ms");
+    assert!(error.details[1].contains(&format!("announces 127.0.0.1:{port}")));
+}
+
+#[test]
+fn given_a_run_when_cancelled_on_the_way_to_the_next_node_then_it_ends_with_the_reason_alone() {
+    let first = plain_node();
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    first.reply(
+        "GET k",
+        moved("127.0.0.1", silent.local_addr().unwrap().port()),
+    );
+    let stopped = PremanError::new("stopped");
+    let reason = stopped.clone();
+    let cancel: Cancel<'_> = Box::pin(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        reason
+    });
+    let error = send_over(
+        &url(&first),
+        "GET k",
+        WRITES,
+        TlsCertOptions::default(),
+        cancel,
+    )
+    .unwrap_err();
+    assert_eq!(error, stopped);
+}
+
+#[test]
+fn given_a_tls_cluster_when_a_redirect_is_followed_then_the_certificate_must_name_the_node() {
+    let file = |name: &str| {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ssl");
+        std::fs::read(folder.join(name)).unwrap()
+    };
+    let secure = |name: &str| {
+        node(FakeRedisOptions {
+            tls: Some((file(&format!("{name}.crt")), file(&format!("{name}.key")))),
+            ..FakeRedisOptions::default()
+        })
+    };
+    let trusting = || TlsCertOptions {
+        extra_ca_certs: Some(file("ca.crt")),
+        ..TlsCertOptions::default()
+    };
+    let (first, second, wrong) = (secure("server"), secure("server"), secure("wrong-host"));
+    first.reply("GET k", moved("localhost", second.port()));
+    first.reply("GET w", moved("localhost", wrong.port()));
+    let url = format!("rediss://localhost:{}", first.port());
+    send_over(&url, "GET k", WRITES, trusting(), never()).unwrap();
+    assert_eq!(second.received(), [GREETING, "GET k"]);
+
+    let error = send_over(&url, "GET w", WRITES, trusting(), never()).unwrap_err();
+    assert_eq!(error.exit_code, Exit::Transport);
+    assert!(
+        error
+            .details
+            .iter()
+            .any(|line| line.contains("cluster-announce-hostname")),
+        "{error:?}"
+    );
+    assert!(wrong.received().is_empty());
+}
+
+#[test]
+fn given_a_database_other_than_0_when_the_server_is_a_cluster_then_the_error_says_to_leave_it_out()
+{
+    let node = plain_node();
+    let error = send(&format!("{}/3", url(&node)), "GET k", WRITES).unwrap_err();
+    assert_eq!(error.message, "ERR SELECT is not allowed in cluster mode");
+    assert_eq!(
+        error.details,
+        [
+            "a Redis Cluster has database 0 only: leave the number out of the connection url",
+            "selecting database 3, which the connection url names",
+        ]
+    );
+    assert!(commands(&node).is_empty());
+}
+
+#[test]
+fn given_a_cluster_node_when_probed_then_only_that_node_is_asked() {
+    let node = plain_node();
+    let url = ResolvedUrl::literal(&url(&node));
+    let found = block_on(probe(&url, &TlsCertOptions::default(), 5_000, never()));
+    assert_eq!(found.result.unwrap().server, "Redis 7.4.1");
+    assert_eq!(node.received(), [GREETING]);
+}
