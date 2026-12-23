@@ -1,7 +1,9 @@
-//! TiDB told apart from MySQL by its version string, as TableCraft does.
+//! TiDB and MariaDB told apart from MySQL by their version string, as TableCraft does.
 
 const TIDB_MARKER: &str = "-tidb-v";
 const MARIADB_MARKER: &str = "mariadb";
+/// What MariaDB up to 10.x, and proxies in front of it, put before the version, for old replicas.
+const MARIADB_PREFIX: &str = "5.5.5-";
 /// The first version whose `KILL TIDB QUERY` reaches a statement on any TiDB server (Global Kill).
 const GLOBAL_KILL_SINCE: (u32, u32) = (6, 1);
 
@@ -40,17 +42,23 @@ pub fn kill_for(server_version: &str, connection_id: u64) -> Kill {
     }
 }
 
+/// Whether a `VERSION()` like `10.11.6-MariaDB-log` is MariaDB's.
+pub fn is_mariadb(server_version: &str) -> bool {
+    server_version.to_ascii_lowercase().contains(MARIADB_MARKER)
+}
+
 /// What the response line calls the server: `TiDB v8.5.1`, or `MySQL 8.4.3`.
 pub fn server_label(server_version: &str) -> String {
     match tidb_version(server_version) {
         Some((major, minor, patch)) => format!("TiDB v{major}.{minor}.{patch}"),
         None => {
-            let version = server_version.split('-').next().unwrap_or(server_version);
-            let name = if server_version.to_ascii_lowercase().contains(MARIADB_MARKER) {
-                "MariaDB"
+            let (name, version) = if is_mariadb(server_version) {
+                let own = server_version.strip_prefix(MARIADB_PREFIX);
+                ("MariaDB", own.unwrap_or(server_version))
             } else {
-                "MySQL"
+                ("MySQL", server_version)
             };
+            let version = version.split('-').next().unwrap_or(version);
             format!("{name} {version}")
         }
     }
@@ -82,5 +90,6 @@ mod tests {
         assert_eq!(server_label("8.0.11-TiDB-v8.5.1"), "TiDB v8.5.1");
         assert_eq!(server_label("8.4.3"), "MySQL 8.4.3");
         assert_eq!(server_label("10.11.6-MariaDB-log"), "MariaDB 10.11.6");
+        assert_eq!(server_label("5.5.5-10.11.6-MariaDB"), "MariaDB 10.11.6");
     }
 }

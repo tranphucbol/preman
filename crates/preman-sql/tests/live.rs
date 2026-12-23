@@ -4,6 +4,7 @@
 //! ```text
 //! PREMAN_SQL_MYSQL_URL=mysql://root:pw@127.0.0.1:3306/shop
 //! PREMAN_SQL_TIDB_URL=tidb://root@127.0.0.1:4000/shop
+//! PREMAN_SQL_MARIADB_URL=mariadb://root:pw@127.0.0.1:3307/shop
 //! PREMAN_SQL_POSTGRES_URL=postgres://postgres:pw@127.0.0.1:5432/shop?sslmode=disable
 //! cargo test -p preman-sql --test live -- --ignored
 //! ```
@@ -17,10 +18,11 @@ use support::{query, run, runtime};
 
 const MYSQL_URL: &str = "PREMAN_SQL_MYSQL_URL";
 const TIDB_URL: &str = "PREMAN_SQL_TIDB_URL";
+const MARIADB_URL: &str = "PREMAN_SQL_MARIADB_URL";
 const POSTGRES_URL: &str = "PREMAN_SQL_POSTGRES_URL";
 
 fn urls() -> Vec<(&'static str, String)> {
-    [MYSQL_URL, TIDB_URL, POSTGRES_URL]
+    [MYSQL_URL, TIDB_URL, MARIADB_URL, POSTGRES_URL]
         .into_iter()
         .filter_map(|name| std::env::var(name).ok().map(|url| (name, url)))
         .collect()
@@ -83,7 +85,13 @@ fn given_live_servers_when_select_binds_tokens_then_values_keep_their_digits() {
             json!("12345678901234567890.0123456789"),
             "{name}: DECIMAL keeps every digit"
         );
-        assert_eq!(row[3], json!({ "tier": 2 }), "{name}: JSON is parsed");
+        // MariaDB's JSON is another name for LONGTEXT, and arrives as text.
+        let meta = if name == MARIADB_URL {
+            json!("{\"tier\": 2}")
+        } else {
+            json!({ "tier": 2 })
+        };
+        assert_eq!(row[3], meta, "{name}: JSON");
         assert_eq!(row[4], json!("2026-12-19"), "{name}");
         assert_eq!(result.ending, Ending::ReadOnly, "{name}");
         let big = exec(
@@ -155,6 +163,17 @@ fn given_live_servers_when_a_read_hides_a_write_then_it_is_refused_and_the_table
                 format!("SELECT /*T!1/*/ -- */ AS a; INSERT INTO {table} (id) VALUES (7); COMMIT"),
                 "SELECT 1--1 INTO OUTFILE '/tmp/preman_live_dashes'".to_owned(),
                 "SELECT 'a\\'', 1 INTO OUTFILE '/tmp/preman_live_quote' -- '".to_owned(),
+                format!("/*M! DROP TABLE {table} */"),
+                format!("/*M!100100 DROP TABLE {table} */"),
+                format!("SELECT 1 /*M!100100 ; DROP TABLE {table} */"),
+                "SELECT 1 /*M! INTO OUTFILE '/tmp/preman_live_mark' */".to_owned(),
+                format!("SET STATEMENT max_statement_time = 1 FOR DELETE FROM {table}"),
+                format!("EXECUTE IMMEDIATE 'BEGIN NOT ATOMIC DELETE FROM {table}; COMMIT; END'"),
+                format!("EXECUTE IMMEDIATE 'DROP TABLE {table}'"),
+                format!("INSERT INTO {table} (id) VALUES (7) RETURNING id"),
+                format!("DELETE FROM {table} RETURNING id"),
+                format!("ANALYZE DELETE FROM {table}"),
+                format!("CREATE SEQUENCE {table}_seq"),
             ]
         };
         for sql in hidden {
@@ -174,6 +193,46 @@ fn given_live_servers_when_a_read_hides_a_write_then_it_is_refused_and_the_table
         );
         assert_eq!(count.rows[0][0], json!(3), "{name}");
     }
+}
+
+/// A sequence moves without a word the classification knows, so the read-only transaction has to
+/// refuse it.
+#[test]
+#[ignore = "needs a live MariaDB; set PREMAN_SQL_MARIADB_URL"]
+fn given_mariadb_when_a_read_moves_a_sequence_then_the_server_refuses_and_it_stays() {
+    let Ok(url) = std::env::var(MARIADB_URL) else {
+        return;
+    };
+    let sequence = "preman_live_sequence";
+    for sql in [
+        format!("DROP SEQUENCE IF EXISTS {sequence}"),
+        format!("CREATE SEQUENCE {sequence} NOCACHE"),
+        format!("SELECT NEXTVAL({sequence})"),
+    ] {
+        exec(&url, &sql, WriteMode::Commit);
+    }
+    let next = format!("SELECT next_not_cached_value FROM {sequence}");
+    let before = exec(&url, &next, WriteMode::ReadOnly).rows;
+    for sql in [
+        format!("SELECT NEXTVAL({sequence})"),
+        format!("SELECT NEXT VALUE FOR {sequence}"),
+        format!("SELECT SETVAL({sequence}, 100)"),
+        format!("SELECT /*M! NEXTVAL({sequence}) */"),
+        format!("WITH a AS (SELECT NEXTVAL({sequence}) AS n) SELECT n FROM a"),
+        format!("VALUES (NEXTVAL({sequence}))"),
+        format!("SHOW TABLES WHERE NEXTVAL({sequence}) > 0"),
+    ] {
+        let error = runtime()
+            .block_on(run(query(&url, &sql, &[], WriteMode::ReadOnly)))
+            .expect_err("a read-only transaction refuses it");
+        assert_eq!(error.exit_code, Exit::Business, "{sql}: {}", error.message);
+        assert!(
+            error.details[0].contains("1792"),
+            "{sql}: {:?}",
+            error.details
+        );
+    }
+    assert_eq!(exec(&url, &next, WriteMode::ReadOnly).rows, before);
 }
 
 #[test]
@@ -318,6 +377,84 @@ fn given_live_servers_when_row_limit_is_set_then_rows_are_cut() {
     }
 }
 
+/// MySQL and TiDB hold only a `SELECT` to `max_execution_time`; preman's own deadline ends a write
+/// there. MariaDB holds the write to its own variable. All of them leave the rows alone.
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_live_servers_when_a_committed_write_times_out_then_nothing_stays() {
+    for (name, url) in urls() {
+        let table = "preman_live_slow_write";
+        seed(&url, table);
+        let sleep = if name == POSTGRES_URL {
+            "pg_sleep(3)::text"
+        } else {
+            "SLEEP(3)"
+        };
+        let mut slow = query(
+            &url,
+            &format!("UPDATE {table} SET state = 'void', note = {sleep} WHERE merchant_id = 1207"),
+            &[],
+            WriteMode::Commit,
+        );
+        slow.settings.timeout_ms = 300;
+        let error = runtime()
+            .block_on(run(slow))
+            .expect_err("the write runs past its timeout");
+        assert_eq!(
+            error.message, "the statement ran past its 300 ms timeout",
+            "{name}"
+        );
+        assert_eq!(error.exit_code, Exit::Transport, "{name}");
+        // Waits for the locks of a statement still being undone.
+        exec(
+            &url,
+            &format!("UPDATE {table} SET note = 'after' WHERE merchant_id = 1207"),
+            WriteMode::Commit,
+        );
+        let void = exec(
+            &url,
+            &format!("SELECT count(*) FROM {table} WHERE state = 'void'"),
+            WriteMode::ReadOnly,
+        );
+        assert_eq!(void.rows[0][0], json!(0), "{name}");
+    }
+}
+
+/// The statement's timeout must not cut off a commit that has to wait, here for a session that
+/// blocks every commit on the server.
+#[test]
+#[ignore = "needs a live MariaDB; the url's user must be allowed to flush tables"]
+fn given_mariadb_when_a_commit_outlasts_the_timeout_then_it_still_commits() {
+    let Ok(url) = std::env::var(MARIADB_URL) else {
+        return;
+    };
+    let table = "preman_live_slow_commit";
+    seed(&url, table);
+    let hold = |sql: &str| {
+        let mut held = query(&url, sql, &[], WriteMode::Hold);
+        held.settings.timeout_ms = 300;
+        let held = runtime()
+            .block_on(run(held))
+            .unwrap_or_else(|error| panic!("{sql}: {} {:?}", error.message, error.details));
+        let Ending::Held { id, .. } = held.ending else {
+            panic!("{sql}: a held write stays open");
+        };
+        id
+    };
+    let write = hold(&format!("UPDATE {table} SET state = 'void' WHERE id = 1"));
+    let block = hold("FLUSH TABLES WITH READ LOCK");
+    let blocked = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        finish_hold(block, false)
+    });
+    let started = std::time::Instant::now();
+    let committed = finish_hold(write, true);
+    let waited = started.elapsed();
+    blocked.join().unwrap().expect("the lock goes");
+    assert_eq!(committed.expect("the commit runs"), Ending::Committed);
+    assert!(waited.as_millis() > 300, "the commit waited: {waited:?}");
+}
+
 fn sleep_sql(name: &str) -> &'static str {
     if name == POSTGRES_URL {
         "SELECT pg_sleep(5)"
@@ -357,6 +494,7 @@ fn given_live_servers_when_tested_then_each_names_its_server_and_tls() {
         let expected = match name {
             TIDB_URL => "TiDB v",
             POSTGRES_URL => "Postgres ",
+            MARIADB_URL => "MariaDB ",
             _ => "MySQL ",
         };
         assert!(
@@ -380,6 +518,7 @@ fn given_a_wrong_password_when_tested_then_the_servers_message_and_code_come_bac
         let expected = match name {
             TIDB_URL => "TiDB 1045, SQLSTATE 28000",
             POSTGRES_URL => "Postgres SQLSTATE 28P01",
+            MARIADB_URL => "MariaDB 1045, SQLSTATE 28000",
             _ => "MySQL 1045, SQLSTATE 28000",
         };
         assert_eq!(code, expected, "{name}: {}", error.message);
