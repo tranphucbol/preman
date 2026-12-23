@@ -99,7 +99,8 @@ pub fn before_window<R: Runtime>(app: &AppHandle<R>) {
     portal::start(app);
 }
 
-/// Reads the mode from the new window, which the page has yet to show.
+/// Reads the mode from the new window, which the page has yet to show. Once is enough: tao keeps
+/// the answer and renews it only as it sends `ThemeChanged`, so a later read says nothing new.
 #[cfg_attr(
     target_os = "linux",
     expect(unused_variables, reason = "the portal knows, not the window")
@@ -111,20 +112,16 @@ pub fn from_window<R: Runtime>(window: &WebviewWindow<R>) {
     }
 }
 
-/// The window's own news of the mode. Focus asks again, for a change nobody announced.
+/// The window's news of the mode: on macOS and Windows that it changed, on Linux that it has the
+/// focus, when the portal is asked again for a change it did not announce.
 pub fn on_window_event<R: Runtime>(app: &AppHandle<R>, event: &WindowEvent) {
     match event {
-        // On Linux it says light for a desktop that states nothing and for one that did not answer.
+        // Not on Linux, where it says light for a desktop that states nothing and for one that did
+        // not answer.
         #[cfg(not(target_os = "linux"))]
         WindowEvent::ThemeChanged(theme) => seen(app, mode_of(*theme)),
-        WindowEvent::Focused(true) => {
-            #[cfg(target_os = "linux")]
-            portal::ask(app);
-            #[cfg(not(target_os = "linux"))]
-            if let Some(window) = app.get_webview_window(window::MAIN_LABEL) {
-                from_window(&window);
-            }
-        }
+        #[cfg(target_os = "linux")]
+        WindowEvent::Focused(true) => portal::ask(app),
         _ => {}
     }
 }

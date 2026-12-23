@@ -20,7 +20,9 @@ switch, and it is off by default.
   window's background and the GTK title bar all take its answer.
 - The shell reads the mode and tells the page; the page never asks `prefers-color-scheme`. On macOS
   and Windows the window knows it. On Linux the shell asks the desktop portal itself
-  (`org.freedesktop.appearance color-scheme`), over the GIO that GTK already brings.
+  (`org.freedesktop.appearance color-scheme`), over the GIO that GTK already brings, and asks again
+  when the window gets the focus, for a change the portal did not announce. macOS and Windows get
+  no such second look: tao keeps the mode it last sent and answers with that.
 
 ## Rationale
 
@@ -51,5 +53,9 @@ paints nothing.
 - A theme has to ship with its partner; a test holds that.
 - On Linux the window waits up to 200 ms for the portal before it is created. A slower answer
   repaints it.
+- Two specs hold it. `follow-system.e2e.ts` names the mode itself, on every platform, for what a
+  person sees. `follow-portal.e2e.ts` runs the app against a portal of its own, on Linux only, and
+  reads the menu bar's colour off the display. No spec changes the mode of a real macOS or
+  Windows.
 - The page grew by about 23 KB for following and 1.5 KB for preman Light. The whole page is now
-  6,550,551 bytes of the 6,553,600 allowed, so the next feature has to make room first.
+  6,550,554 bytes of the 6,553,600 allowed, so the next feature has to make room first.
