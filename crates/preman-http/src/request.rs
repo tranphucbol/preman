@@ -122,7 +122,7 @@ fn text(request: &Yaml, name: &str) -> Option<String> {
     }
 }
 
-fn validate_method(value: &str) -> Result<String, PremanError> {
+pub(crate) fn validate_method(value: &str) -> Result<String, PremanError> {
     let method = value.trim().to_uppercase();
     if !HTTP_METHODS.contains(&method.as_str()) {
         return Err(
