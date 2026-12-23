@@ -121,6 +121,26 @@ base64. After an error reply the post-response scripts are skipped.
 
 A reply is read up to 10 MiB. Past that preman stops reading and shows the start.
 
+## On a Redis Cluster
+
+Name any node in the connection, a replica too. When another node holds the key, preman sends the
+command there, with the same login, TLS and certificate checks. `timeoutMs` covers the whole request,
+however many nodes it takes. Reads go to the node that owns the key's slot, never to a replica.
+
+- A command without a key, such as `KEYS`, `SCAN`, `DBSIZE` or `FLUSHALL`, runs on the node the
+  connection names and on no other. `DBSIZE` counts that node's keys, not the cluster's.
+- The keys of one command must be in one slot. Give them the same hash tag, as in `{user1}:name` and
+  `{user1}:mail`; otherwise the server answers `CROSSSLOT`.
+- A cluster has database `0` only on Redis. Leave the number out of the url.
+- The nodes tell preman each other's addresses, and preman uses those and no others. Nodes in Docker or
+  behind NAT often announce an address that only works inside. The error names it; set
+  `cluster-announce-ip` and `cluster-announce-port` on the nodes to an address you can reach.
+- With `rediss://`, each node's certificate must name the address the node announces. From Redis 7 on,
+  `cluster-announce-hostname` with `cluster-preferred-endpoint-type hostname` announces a name.
+- The connection test checks the one node the url names, not the rest of the cluster.
+
+preman does not ask a Sentinel for the primary. Write the primary's own address.
+
 ## On Redis 5
 
 Redis 5 sends a hash, a set, a stream and the scores of a sorted set as plain lists of text. preman

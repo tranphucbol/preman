@@ -1008,8 +1008,10 @@ in a read-only request. A rollback and a result cut at `rowLimit` are `0`. See
 
 A Redis request uses `2` when the server cannot be reached, TLS fails or the command runs past its
 timeout, and `3` when the server answers with an error, refuses the login, or the command changes
-data in a read-only request. A command that keeps the connection open, such as `SUBSCRIBE`, and a
-second command in one request are `1`.
+data in a read-only request. On a Redis Cluster it is also `2` when the node that holds the key cannot
+be reached at the address the cluster announces, and `3` when the nodes send the command on more than
+five times. A command that keeps the connection open, such as `SUBSCRIBE`, and a second command in one
+request are `1`.
 
 `import` uses only `0` and `1`. A refused paste, an unfenced one, an unknown format, a missing or
 ambiguous `--into`, and a workspace with no collection are all `1`. Nothing is written on a `1`.
