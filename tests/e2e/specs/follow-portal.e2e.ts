@@ -6,7 +6,6 @@ import { expect } from "@wdio/globals";
 import { remote } from "webdriverio";
 
 import { APP_PID_ENV, launch, PROFILE_ENV, throwawayProfile, type Launched } from "../launch.js";
-import { appWindow } from "../media/record.js";
 import { PREFER_DARK, PREFER_LIGHT, startPortal, type Portal } from "../portal.js";
 import { prepare } from "../wdio.conf.js";
 
@@ -32,30 +31,44 @@ let browser: WebdriverIO.Browser;
 /** The editor's classes while the page is dark: CodeMirror names its light and dark ones itself. */
 let darkEditor: string;
 
+function command(name: string, ...args: string[]): string {
+  return execFileSync(name, args, { encoding: "utf8", stdio: "pipe" });
+}
+
+/** An app's own window. GTK gives an app others, which no window manager puts on a desktop. */
+function windowOf(pid: number | undefined): string {
+  // `--all`, or a window of any process matches by its name alone.
+  const search = ["search", "--all", "--onlyvisible", "--pid", String(pid), "--name", ".*"];
+  const windows = command("xdotool", ...search)
+    .trim()
+    .split("\n");
+  const managed = windows.find((id) => {
+    try {
+      return Number(command("xdotool", "get_desktop_for_window", id)) >= 0;
+    } catch {
+      return false;
+    }
+  });
+  if (managed === undefined) throw new Error(`${pid} has no window among ${windows.join(", ")}`);
+  return managed;
+}
+
+function focus(pid: number | undefined): void {
+  command("xdotool", "windowactivate", "--sync", windowOf(pid));
+}
+
 /** The colour on the display in the menu bar, which GTK draws and no page can read. */
 function menuBar(): string {
-  const area = appWindow(app.child.pid ?? 0);
-  const [x, y] = [area.x + area.width - MENU_BAR.fromRight, area.y + MENU_BAR.fromTop];
+  // Not xdotool's geometry, which counts the window manager's title bar twice.
+  const info = command("xwininfo", "-id", windowOf(app.child.pid));
+  const measured = (label: string): number => Number(info.match(new RegExp(`${label}: +(-?\\d+)`))?.[1]);
+  const x = measured("Absolute upper-left X") + measured("Width") - MENU_BAR.fromRight;
+  const y = measured("Absolute upper-left Y") + MENU_BAR.fromTop;
   const grab = ["-f", "x11grab", "-draw_mouse", "0", "-video_size", "2x2", "-i", `${process.env.DISPLAY}+${x},${y}`];
   const one = ["-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"];
   const result = spawnSync("ffmpeg", ["-loglevel", "error", ...grab, ...one]);
   if (result.status !== 0) throw new Error(`ffmpeg: ${result.stderr?.toString("utf8")}`);
   return `#${result.stdout.subarray(0, RGB_BYTES).toString("hex")}`;
-}
-
-/** Gives an app's window the focus. Of the windows an app has, only that one is on a desktop. */
-function focus(pid: number): void {
-  const xdotool = (...args: string[]): string => execFileSync("xdotool", args, { encoding: "utf8", stdio: "pipe" });
-  const windows = xdotool("search", "--onlyvisible", "--pid", String(pid), ".*").trim().split("\n");
-  const managed = windows.find((id) => {
-    try {
-      return Number(xdotool("get_desktop_for_window", id)) >= 0;
-    } catch {
-      return false;
-    }
-  });
-  if (managed === undefined) throw new Error(`${pid} has no window to focus among ${windows.join(", ")}`);
-  xdotool("windowactivate", "--sync", managed);
 }
 
 async function waitFor(what: string, read: () => string | Promise<string>, wanted: string): Promise<void> {
@@ -146,7 +159,7 @@ onLinux("following the desktop portal", () => {
     await portal.changeQuietly(PREFER_LIGHT);
     await browser.pause(QUIET_MS);
     expect(await canvas()).toBe(DARK.canvas);
-    focus(app.child.pid ?? 0);
+    focus(app.child.pid);
     await expectPainted(LIGHT);
   });
 
