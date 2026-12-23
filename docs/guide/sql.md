@@ -81,7 +81,8 @@ One request runs one statement. A query with two is an error that names where ea
 
 A statement that runs past `queryTimeoutMs` exits `2`, and a write that does is rolled back. The
 server ends it where it can. MySQL and TiDB time only reads, so preman ends a write there itself, a
-second later, and does the same on a server that has no statement timeout at all.
+second later, and does the same on a server that has no statement timeout at all. The longest
+timeout is 2147483647, about 24 days; a longer one counts as that.
 
 ## Variables in a query
 
@@ -105,22 +106,33 @@ same value on every row instead of naming a column.
 
 With `mutationsEnabled` off, preman asks the server for a read-only transaction (and on MySQL,
 MariaDB and TiDB also refuses a statement that changes data before sending it), so an `UPDATE` exits
-`3` and nothing changes. Two more things are refused with it off:
+`3` and no row changes. More is refused with it off:
 
 - on MySQL, MariaDB and TiDB, a comment that servers may read in more than one way: one that opens
   another comment, and one the server runs (`/*! ... */`, `/*M! ... */`, `/*T! ... */`) unless it
   holds plain code only, with no quotes, backslashes, semicolons or comments in it. The message
   names the comment. `SELECT /*!40001 SQL_NO_CACHE */ ...` runs, and the words in such a comment
   count as part of the statement;
+- on TiDB, a query that takes a value from a sequence or sets one (`NEXTVAL`, `NEXT VALUE FOR`,
+  `SETVAL`), because TiDB moves the sequence even though the transaction rolls back;
 - on Postgres, `COPY`, `DO`, `ANALYZE`, `REINDEX`, `CLUSTER` and `PREPARE TRANSACTION`, because what
   they do can stay even when a read-only transaction rolls back.
 
+preman reads the query, not what the query calls, and a read-only transaction guards rows, not the
+server. Two things can still change under a request with `mutationsEnabled` off:
+
+- a stored function that runs with its owner's rights can write a file or change a server setting
+  when a `SELECT` calls it, and no rollback undoes that. So give the login an agent uses no `FILE`
+  right, no `EXECUTE` right on such a function, and no view that calls one;
+- on TiDB, a view or a column default that takes the next value of a sequence moves it.
+
 On MySQL, MariaDB and TiDB the server also checks that a query without `{{vars}}` is a single
-statement: preman prepares it before it runs it. That is one more round trip, and TiDB runs a subquery that uses
-no column of the outer query during the prepare as well, so a slow one takes twice as long. When the
-server has no prepared statement left (`max_prepared_stmt_count`, error 1461), the query is refused
-with that error and not sent; it runs again once other sessions let theirs go. The check sends the
-query at twice its length, so one longer than about half of `max_allowed_packet` is refused too.
+statement: preman prepares it, in a read-only transaction of its own, before it runs it. That is one
+more round trip, and TiDB runs a subquery that uses no column of the outer query during the prepare
+as well, so a slow one takes twice as long. When the server has no prepared statement left
+(`max_prepared_stmt_count`, error 1461), the query is refused with that error and not sent; it runs
+again once other sessions let theirs go. The check sends the query at twice its length, so one
+longer than about half of `max_allowed_packet` is refused too.
 
 With it on, the statement runs in a transaction, and what happens next depends on who ran it:
 
