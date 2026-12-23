@@ -105,6 +105,8 @@ reads, because it returns the server's password.
   and is closed: later servers speak RESP3. A server from Redis 6 on that refuses `HELLO`, or a proxy
   in front of one, shows the replies of newer commands as RESP2 sends them. `GEOPOS` coordinates stay
   text.
+- A reply cut at the limit loses the last score with its member. Its text may be the start of a longer
+  number, which would read as another score.
 - The first release left the flat list to scripts and `--json`, and only the window shaped it. A script
   written against that list on an old server has to read an object now. One script that works on
   every version was worth that.

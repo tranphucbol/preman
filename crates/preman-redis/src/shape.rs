@@ -13,7 +13,8 @@ const WITH_SCORES: &str = "WITHSCORES";
 const POP_WORDS: usize = 2;
 
 /// `reply` as RESP3 writes it. A `truncated` list may have lost the other half of its last pair,
-/// and that half goes too, as the decoder does with a RESP3 map.
+/// and that half goes too, as the decoder does with a RESP3 map. The text the reply was cut in is
+/// never read as a number, because the start of one is another number.
 pub(crate) fn shaped(reply: Reply, command: &Command, truncated: bool) -> Reply {
     let counted = command.arguments.len() > POP_WORDS;
     let scored =
@@ -42,9 +43,11 @@ pub(crate) fn shaped(reply: Reply, command: &Command, truncated: bool) -> Reply 
             members(reply, truncated)
         }
         ("ZPOPMIN" | "ZPOPMAX", _) if counted => members(reply, truncated),
-        ("ZPOPMIN" | "ZPOPMAX" | "BZPOPMIN" | "BZPOPMAX", _) if !truncated => last_score(reply),
+        ("ZPOPMIN" | "ZPOPMAX", _) => score_at(1, reply, truncated),
+        // The key comes first.
+        ("BZPOPMIN" | "BZPOPMAX", _) => score_at(2, reply, truncated),
         // `ZADD key INCR score member` answers with the new score, any other `ZADD` with a count.
-        ("ZSCORE" | "ZINCRBY" | "ZADD", _) => score(reply),
+        ("ZSCORE" | "ZINCRBY" | "ZADD", _) if !truncated => score(reply),
         ("XREAD" | "XREADGROUP", _) => streams(reply, truncated),
         _ => reply,
     }
@@ -83,9 +86,13 @@ fn score(reply: Reply) -> Reply {
 
 /// `member, score, member, score` as a list of each member with its score.
 fn members(reply: Reply, truncated: bool) -> Reply {
-    let Reply::Array(items) = reply else {
+    let Reply::Array(mut items) = reply else {
         return reply;
     };
+    // The list ends in the score it was cut in, or in a member, which has no score to go with.
+    if truncated && items.len() % 2 == 0 {
+        items.pop();
+    }
     match pairs(items, truncated) {
         Ok(pairs) => Reply::Array(
             pairs
@@ -97,13 +104,16 @@ fn members(reply: Reply, truncated: bool) -> Reply {
     }
 }
 
-/// One popped member: a list that ends in its score.
-fn last_score(reply: Reply) -> Reply {
+/// One popped member: a list whose item at `index` is its score. A cut reply that got that far was
+/// cut in it.
+fn score_at(index: usize, reply: Reply, truncated: bool) -> Reply {
     let Reply::Array(mut items) = reply else {
         return reply;
     };
-    if let Some(last) = items.pop() {
-        items.push(score(last));
+    if truncated {
+        items.truncate(index);
+    } else if let Some(item) = items.get_mut(index) {
+        *item = score(std::mem::replace(item, Reply::Null));
     }
     Reply::Array(items)
 }
@@ -180,14 +190,13 @@ mod tests {
     #[test]
     fn given_nested_flat_hashes_when_shaped_then_each_is_a_map() {
         let one = Reply::Map(vec![pair("name", bulk("g"))]);
-        assert_eq!(
-            shaped(
-                Reply::Array(vec![list("name g")]),
-                &command("XINFO GROUPS s"),
-                false
-            ),
-            Reply::Array(vec![one.clone()])
-        );
+        for text in ["XINFO GROUPS s"] {
+            assert_eq!(
+                shaped(Reply::Array(vec![list("name g")]), &command(text), false),
+                Reply::Array(vec![one.clone()]),
+                "{text}"
+            );
+        }
         let stats = Reply::Array(vec![
             bulk("keys.count"),
             Reply::Integer(1),
@@ -198,7 +207,7 @@ mod tests {
             shaped(stats, &command("MEMORY STATS"), false),
             Reply::Map(vec![
                 pair("keys.count", Reply::Integer(1)),
-                pair("db.0", one)
+                pair("db.0", one),
             ])
         );
     }
@@ -252,12 +261,14 @@ mod tests {
             typed(list("a b"), "ZRANGE WITHSCORES 0 -1"),
             json!(["a", "b"])
         );
-        assert_eq!(typed(list("one 1"), "ZPOPMIN z"), json!(["one", 1.0]));
-        assert_eq!(typed(list(""), "ZPOPMIN z"), json!([]));
-        assert_eq!(
-            typed(list("z one 1"), "BZPOPMIN z 1"),
-            json!(["z", "one", 1.0])
-        );
+        for text in ["ZPOPMIN z"] {
+            assert_eq!(typed(list("one 1"), text), json!(["one", 1.0]), "{text}");
+            assert_eq!(typed(list(""), text), json!([]), "{text}");
+        }
+        for text in ["BZPOPMIN z 1"] {
+            // The key and the member can look like scores.
+            assert_eq!(typed(list("7 8 1"), text), json!(["7", "8", 1.0]), "{text}");
+        }
     }
 
     #[test]
@@ -288,10 +299,13 @@ mod tests {
     fn given_streams_when_shaped_then_their_entries_are_under_their_names() {
         let entries = Reply::Array(vec![Reply::Array(vec![bulk("1-0"), list("a 1")])]);
         let read = Reply::Array(vec![Reply::Array(vec![bulk("s"), entries.clone()])]);
-        assert_eq!(
-            shaped(read, &command("XREAD STREAMS s 0"), false),
-            Reply::Map(vec![pair("s", entries)])
-        );
+        for text in ["XREAD STREAMS s 0"] {
+            assert_eq!(
+                shaped(read.clone(), &command(text), false),
+                Reply::Map(vec![pair("s", entries.clone())]),
+                "{text}"
+            );
+        }
         assert_eq!(
             shaped(Reply::Null, &command("XREAD STREAMS s 0"), false),
             Reply::Null
@@ -311,6 +325,31 @@ mod tests {
             shaped(read, &command("XREAD STREAMS s t 0 0"), true),
             Reply::Map(vec![pair("s", list(""))])
         );
+    }
+
+    #[test]
+    fn given_a_reply_cut_in_a_score_when_shaped_then_no_wrong_number_shows() {
+        let cut = |words: &str, text: &str| shaped(list(words), &command(text), true).typed();
+        for text in ["ZRANGE z 0 -1 WITHSCORES", "ZPOPMIN z 2"] {
+            assert_eq!(
+                cut("one 1 two 12345", text),
+                json!([["one", 1.0]]),
+                "{text}"
+            );
+            // Cut in the member: the score before it is whole.
+            assert_eq!(cut("one 1 tw", text), json!([["one", 1.0]]), "{text}");
+        }
+        assert_eq!(cut("one 12345", "ZPOPMIN z"), json!(["one"]));
+        assert_eq!(cut("12", "ZPOPMIN z"), json!(["12"]));
+        assert_eq!(cut("z one 12345", "BZPOPMIN z 1"), json!(["z", "one"]));
+        assert_eq!(cut("z 12", "BZPOPMIN z 1"), json!(["z", "12"]));
+        for text in ["ZSCORE z a", "ZINCRBY z 1 a", "ZADD z INCR 1 a"] {
+            assert_eq!(
+                shaped(bulk("12"), &command(text), true),
+                bulk("12"),
+                "{text}"
+            );
+        }
     }
 
     #[test]
