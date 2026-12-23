@@ -31,6 +31,8 @@ const NO_LOGIN: &str = "NOAUTH";
 const LOGIN_CODES: [&str; 2] = [NO_LOGIN, "WRONGPASS"];
 /// What to do about [`NO_LOGIN`].
 const LOGIN_HINT: &str = "the server wants a login: write it in the connection url, redis://user:password@host, or redis://:password@host for a password alone";
+/// How [`refused`] ends its message.
+const REFUSED: &str = "refused the login";
 /// How a server before Redis 6 refuses an `AUTH` that names a user.
 const ONE_WORD_LOGIN: &str = "ERR wrong number of arguments";
 const NO_USERS: &str = "the server has no users, which came with Redis 6: write the password alone in the connection url, redis://:password@host";
@@ -112,14 +114,12 @@ impl Connection {
             }
             Err(error) => error,
         };
-        // Some servers repeat the words of a command they refuse, the password among them.
-        let shown = |error: &str| hide(error, address.password.as_deref().unwrap_or_default());
         let code = code_of(&error);
         if LOGIN_CODES.contains(&code) {
-            return Err(refused(address, &shown(&error)));
+            return Err(refused(address, &error));
         }
         if !NO_HELLO.contains(&code) {
-            return Err(rejected(&shown(&error), Vec::new()));
+            return Err(rejected(&masked(address, &error), Vec::new()));
         }
         let Some(password) = &address.password else {
             return Ok(());
@@ -133,11 +133,10 @@ impl Connection {
         let Err(error) = self.handshake(address, &auth).await? else {
             return Ok(());
         };
-        let error = shown(&error);
         let refusal = refused(address, &error);
         // The advice goes first: a connection test shows one detail.
         Err(if user.is_some() && error.starts_with(ONE_WORD_LOGIN) {
-            refusal.with_details([NO_USERS.to_owned(), error])
+            refusal.with_details([NO_USERS.to_owned(), masked(address, &error)])
         } else {
             refusal
         })
@@ -299,18 +298,32 @@ pub(crate) fn unreachable<D: Display>(
     .with_details(details.into_iter().map(|detail| detail.to_string()))
 }
 
-/// The server refused the login: exit 3, as any error reply.
+/// A server's words without the url's password, which some repeat with the command they refuse.
+/// What the words mean is read before this: a password can be a word of the error.
+fn masked(address: &Address, error: &str) -> String {
+    hide(error, address.password.as_deref().unwrap_or_default())
+}
+
+/// The server refused the login with `error`, its own words: exit 3, as any error reply.
 pub(crate) fn refused(address: &Address, error: &str) -> PremanError {
-    let mut details = vec![error.trim().to_owned()];
+    let mut details = vec![masked(address, error).trim().to_owned()];
     if code_of(error) == NO_LOGIN {
         details.push(LOGIN_HINT.to_owned());
     }
     PremanError::new(format!(
-        "the {REDIS} server at {} refused the login",
+        "the {REDIS} server at {} {REFUSED}",
         address.authority()
     ))
     .with_exit_code(Exit::Business)
     .with_details(details)
+}
+
+/// Whether `error` is a login refused for its password, or for having none. Read from preman's own
+/// words, because the server's may be masked.
+pub fn blames_password(error: &PremanError) -> bool {
+    error.exit_code == Exit::Business
+        && error.message.ends_with(REFUSED)
+        && error.details.first().is_none_or(|first| first != NO_USERS)
 }
 
 /// An error reply: exit 3, with the server's own words, and what preman knows about its code.

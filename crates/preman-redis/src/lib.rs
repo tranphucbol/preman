@@ -24,6 +24,7 @@ use serde_json::{Map, Value};
 
 pub use address::{Address, MASKED_PASSWORD, ResolvedUrl, shown_url};
 pub use classify::{Access, classify};
+pub use client::blames_password;
 pub use command::{Command, CommandText, Fault, SyntaxError, parse};
 pub use probe::{Probe, ProbeOutcome, Tls, probe};
 pub use reply::Reply;

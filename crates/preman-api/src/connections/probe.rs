@@ -23,14 +23,6 @@ use super::{Layers, URL_SCOPES, VariableSource, layers, resolve, resolve_spec, s
 const TEST_TIMEOUT_MS: u64 = 10_000;
 /// The server codes that mean the credentials were refused, so the password is the one to blame.
 const AUTH_CODES: [&str; 3] = ["1045", "28P01", "28000"];
-/// How a Redis server's words start when the login is what it refused; the last two are what
-/// servers without users say.
-const REDIS_LOGIN_ERRORS: [&str; 4] = [
-    "WRONGPASS",
-    "NOAUTH",
-    "ERR invalid password",
-    "ERR Client sent AUTH",
-];
 const CONFIG_CERT_LABEL: &str = ".postman/preman.yaml";
 const PASSWORD_FIELD: &str = "password";
 const TLS_OFF: &str = "Off";
@@ -371,7 +363,7 @@ fn test_redis(
         },
         Err(error) => {
             let detail = error.details.first().cloned();
-            let blamed = blamed_in_redis(written, error.exit_code, detail.as_deref());
+            let blamed = blamed_in_redis(written, &error);
             ConnectionTest {
                 duration_ms: outcome.duration_ms,
                 facts: ConnectionFacts {
@@ -389,16 +381,10 @@ fn test_redis(
 /// A refused login points at the password, a server that did not answer at its host.
 fn blamed_in_redis(
     written: &RedisConnection,
-    code: Exit,
-    words: Option<&str>,
+    error: &PremanError,
 ) -> Option<(&'static str, String)> {
-    let login_refused = words.is_some_and(|words| {
-        REDIS_LOGIN_ERRORS
-            .iter()
-            .any(|refusal| words.starts_with(refusal))
-    });
-    let (field, text) = match code {
-        Exit::Business if login_refused => (PASSWORD_FIELD, written.password()),
+    let (field, text) = match error.exit_code {
+        _ if preman_redis::blames_password(error) => (PASSWORD_FIELD, written.password()),
         Exit::Transport => ("host", written.host()),
         _ => return None,
     };

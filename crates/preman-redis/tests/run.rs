@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use preman_errors::{Exit, PremanError};
 use preman_redis::{
     Access, Cancel, ProbeOutcome, RedisResult, Reply, Request, ResolvedUrl, Settings, Tls,
-    classify, parse, probe, run,
+    blames_password, classify, parse, probe, run,
 };
 use preman_redis_fake::{FakeRedis, FakeRedisOptions};
 use preman_tls::certs::TlsCertOptions;
@@ -152,6 +152,27 @@ fn given_a_server_without_hello_when_run_then_it_is_spoken_to_in_resp2() {
             "{login}"
         );
     }
+}
+
+#[test]
+fn given_a_password_that_is_a_word_of_the_refusal_when_masked_then_the_advice_stays() {
+    let (_server, url) = old_fake(Some("secret"));
+    let refused = |login: &str| {
+        let url = url.replace("redis://", &format!("redis://{login}@"));
+        send(&url, "PING", Settings::default()).unwrap_err()
+    };
+    for word in ["wrong", "ERR", "number"] {
+        let error = refused(&format!("app:{word}"));
+        assert!(
+            error.details[0].starts_with("the server has no users"),
+            "{word}: {error:?}"
+        );
+        assert!(!error.details[1].contains(word), "{word}: {error:?}");
+        assert!(!blames_password(&error), "{word}");
+    }
+    let error = refused(":password");
+    assert_eq!(error.details, ["ERR invalid •••••"]);
+    assert!(blames_password(&error));
 }
 
 #[test]
