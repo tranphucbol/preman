@@ -20,6 +20,7 @@ use crate::bridge;
 use crate::controls::skeleton_block;
 use crate::dom;
 use crate::flow_editor::CANVAS_SELECTOR as FLOW_CANVAS;
+use crate::hooks::{use_effect, use_future};
 use crate::icons::{self, CARET_SIZE, ICON_SIZE, MARK_SIZE, glyph};
 use crate::layout::LayoutStore;
 use crate::menu::{ContextMenu, Entry};

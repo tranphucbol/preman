@@ -703,29 +703,36 @@ pub async fn save_history_settings(settings: &HistorySettings) -> Result<History
 }
 
 /// Calls `handler` with the payload of every `event` the shell emits, for the page's lifetime.
-pub async fn listen<T: DeserializeOwned + 'static>(
-    event: &str,
-    handler: impl FnMut(T) + 'static,
-) -> Result<(), String> {
-    let mut handler = handler;
+pub fn listen<T: DeserializeOwned + 'static>(
+    event: &'static str,
+    mut handler: impl FnMut(T) + 'static,
+) -> impl Future<Output = Result<(), String>> {
+    listen_text(
+        event,
+        Box::new(move |text| {
+            if let Ok(payload) = decode::answer(&text) {
+                handler(payload);
+            }
+        }),
+    )
+}
+
+/// `listen` before the payload is read: the part that need not be compiled for every `T`.
+async fn listen_text(event: &'static str, mut handler: Box<dyn FnMut(String)>) -> Result<(), String> {
     let closure = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
-        if let Some(payload) = payload_text(&event).and_then(|text| decode::answer(&text).ok()) {
-            handler(payload);
+        if let Some(text) = payload_text(&event) {
+            handler(text);
         }
     });
-    listen_with(event, closure).await
+    tauri_listen(event, &closure).await.map_err(describe)?;
+    // The page never unlistens: the shell's events outlive every component.
+    closure.forget();
+    Ok(())
 }
 
 fn payload_text(event: &JsValue) -> Option<String> {
     let payload = js_sys::Reflect::get(event, &JsValue::from_str("payload")).ok()?;
     data_text(&payload).ok()
-}
-
-async fn listen_with(event: &str, closure: Closure<dyn FnMut(JsValue)>) -> Result<(), String> {
-    tauri_listen(event, &closure).await.map_err(describe)?;
-    // The page never unlistens: the shell's events outlive every component.
-    closure.forget();
-    Ok(())
 }
 
 /// Calls `handler` with the id of every menu item the user picks, for the page's lifetime.

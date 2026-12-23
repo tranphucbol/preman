@@ -21,6 +21,7 @@ use crate::controls::{
     IconButton, Labelled, Select, TabTrigger, Tier, Variant, notice,
 };
 use crate::editor::{CodeEditor, EditorEvent, Unresolved};
+use crate::hooks::use_effect;
 use crate::icons::{self, CARET_SIZE, ICON_SIZE, glyph};
 use crate::kafka_editor::{
     KAFKA_CONSUMER_SUB_TABS, KAFKA_PRODUCER_SUB_TABS, KafkaAuthPane, KafkaMessagePane, KafkaReadPane, KafkaRequestBar,

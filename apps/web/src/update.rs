@@ -8,6 +8,7 @@ use protocol::update::UpdateStatus;
 use crate::bridge;
 use crate::controls::{Button, Switch, Tier, Variant};
 use crate::diagnostics_pane::UNKNOWN_VALUE;
+use crate::hooks::use_future;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::model::update::{ChipAction, LOCAL_NETWORK_CAVEAT, update_chip, update_headline};
 use crate::settings::{PANEL, SettingRow};

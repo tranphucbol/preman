@@ -9,6 +9,7 @@ use crate::dom;
 use crate::flow_canvas::{INSET, SceneMemo, fit};
 use crate::flow_editor::{FlowState, Popup, cancel_flow, kind_glyph};
 use crate::flow_problems::{ProblemsPopover, try_run};
+use crate::hooks::use_effect;
 use crate::icons::{self, ICON_SIZE, MARK_SIZE, glyph};
 use crate::model::flow::edit::node_position;
 use crate::model::flow::view::arrange;

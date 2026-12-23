@@ -10,6 +10,7 @@ use dioxus::prelude::*;
 use protocol::EngineCall;
 
 use crate::bridge;
+use crate::hooks::use_effect;
 use crate::icons::{self, ICON_SIZE};
 use crate::method::{SQL_CLASS, SQL_LABEL};
 use crate::session::SessionStore;

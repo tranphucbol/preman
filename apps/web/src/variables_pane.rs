@@ -15,6 +15,7 @@ use wasm_bindgen::prelude::Closure;
 
 use crate::controls::{Banner, BannerPresence, BannerTone, CellField, IconButton, Tone};
 use crate::dom;
+use crate::hooks::use_effect;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::menu::{ContextMenu, Entry};
 use crate::model::stream::row_window;

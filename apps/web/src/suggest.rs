@@ -14,6 +14,7 @@ use protocol::{EngineCall, VariableView};
 use wasm_bindgen::JsCast;
 
 use crate::dom;
+use crate::hooks::use_effect;
 use crate::model::suggest::{
     Ask, Offer, Query, Suggestion, VariableNames, accept, query_for, suggestions, variable_names,
 };

@@ -11,6 +11,7 @@ use protocol::{CommandPlan, EngineCall, RequestDraft};
 
 use crate::controls::{CopyButton, CopyRead, IconButton};
 use crate::editor::CodeEditor;
+use crate::hooks::use_effect;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::model::body::CodeLanguage;
 use crate::model::command::{

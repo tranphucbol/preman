@@ -23,6 +23,7 @@ use crate::controls::{
     Variant as ButtonVariant, tone_tag,
 };
 use crate::diagnostics_pane::{DiagnosticsSection, ResourcesSection};
+use crate::hooks::use_effect;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::method::{SQL_CLASS, SQL_LABEL};
 use crate::model::response::Tone;
