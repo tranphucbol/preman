@@ -46,7 +46,7 @@ pub(crate) fn probe(query: &Query) -> Result<String, PremanError> {
         &path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .map_err(|error| crate::unreachable(Dialect::Sqlite, &query.url, error))?;
+    .map_err(|error| query.unreachable(Dialect::Sqlite, error))?;
     Ok(format!("{SERVER_PREFIX} {}", rusqlite::version()))
 }
 
@@ -66,7 +66,7 @@ pub(crate) async fn execute<F: Finish>(
         &path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .map_err(|error| crate::unreachable(Dialect::Sqlite, &query.url, error))?;
+    .map_err(|error| query.unreachable(Dialect::Sqlite, error))?;
     let interrupt = connection.get_interrupt_handle();
     let sql = query.bound.sql.clone();
     let params = query.bound.params.clone();

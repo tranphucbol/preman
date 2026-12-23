@@ -17,7 +17,7 @@ use crate::tidb::{Kill, kill_for, server_label, tidb_version};
 use crate::value::{self, Collector};
 use crate::{
     Column, Decision, Dialect, Ending, Finish, Query, SqlResult, Stop, WriteMode, ending_for,
-    refused_write, rejected, timed_out, unreachable,
+    refused_write, rejected, timed_out,
 };
 
 const MYSQL_SCHEME: &str = "mysql";
@@ -52,14 +52,8 @@ enum SslMode {
 }
 
 /// The url mysql_async reads (scheme `mysql`, no `ssl-mode`), and the mode it named.
-fn split_url(url: &str) -> Result<(String, SslMode), PremanError> {
-    let mut parsed = url::Url::parse(url).map_err(|error| {
-        PremanError::new(format!(
-            "connection url \"{}\" does not parse",
-            crate::mask_password(url)
-        ))
-        .with_details([error.to_string()])
-    })?;
+fn split_url(url: &str) -> Result<(String, SslMode), url::ParseError> {
+    let mut parsed = url::Url::parse(url)?;
     let mut mode = SslMode::Disabled;
     let kept = parsed
         .query_pairs()
@@ -87,14 +81,8 @@ fn split_url(url: &str) -> Result<(String, SslMode), PremanError> {
 }
 
 fn options(query: &Query) -> Result<Opts, PremanError> {
-    let (url, mode) = split_url(&query.url)?;
-    let opts = Opts::from_url(&url).map_err(|error| {
-        PremanError::new(format!(
-            "connection url \"{}\" does not parse",
-            crate::mask_password(&query.url)
-        ))
-        .with_details([error.to_string()])
-    })?;
+    let (url, mode) = split_url(&query.url).map_err(|error| query.unparsed(error))?;
+    let opts = Opts::from_url(&url).map_err(|error| query.unparsed(error))?;
     let ssl = match mode {
         SslMode::Disabled => None,
         _ => Some(ssl_options(query, mode)?),
@@ -136,7 +124,7 @@ pub(crate) async fn execute<F: Finish>(
         .guard(async {
             Conn::new(opts.clone())
                 .await
-                .map_err(|error| not_connected(&error, &query.url))
+                .map_err(|error| not_connected(&error, query))
         })
         .await?;
     let timeout_ms = stop.timeout_ms();
@@ -184,7 +172,7 @@ pub(crate) async fn probe(
     query: &Query,
     stop: &mut Stop<'_>,
 ) -> Result<(String, Option<TlsFacts>), PremanError> {
-    let (_, mode) = split_url(&query.url)?;
+    let (_, mode) = split_url(&query.url).map_err(|error| query.unparsed(error))?;
     let opts = options(query)?;
     let mut conn = stop
         .guard(async {
@@ -246,12 +234,12 @@ fn connect_failure(error: &mysql_async::Error, query: &Query) -> PremanError {
             )],
         ),
         other if unsupported_login(other) => {
-            let failure = not_connected(other, &query.url).with_exit_code(Exit::Business);
+            let failure = not_connected(other, query).with_exit_code(Exit::Business);
             // A connection test shows one line under the message.
             let line = failure.details.join(". ");
             failure.with_details([line])
         }
-        other => not_connected(other, &query.url),
+        other => not_connected(other, query),
     }
 }
 
@@ -262,8 +250,8 @@ fn unsupported_login(error: &mysql_async::Error) -> bool {
     )
 }
 
-fn not_connected(error: &mysql_async::Error, url: &str) -> PremanError {
-    let mut failure = unreachable(Dialect::Mysql, url, error);
+fn not_connected(error: &mysql_async::Error, query: &Query) -> PremanError {
+    let mut failure = query.unreachable(Dialect::Mysql, error);
     if unsupported_login(error) {
         failure.details.push(UNSUPPORTED_LOGIN.to_owned());
     }
@@ -499,7 +487,7 @@ fn failure(
         }
         other => PremanError::new(format!("{} stopped answering", server_or(server)))
             .with_exit_code(Exit::Transport)
-            .with_details([other.to_string(), crate::mask_password(&query.url)]),
+            .with_details([query.words(other), query.shown.clone()]),
     }
 }
 
@@ -534,7 +522,14 @@ mod tests {
         let unknown = mysql_async::Error::Driver(mysql_async::DriverError::UnknownAuthPlugin {
             name: "sha256_password".to_owned(),
         });
-        let failure = not_connected(&unknown, "mysql://nobody:pw@db/shop");
+        let query = crate::probe::no_statement(
+            "mysql://nobody:pw@db/shop".to_owned(),
+            "mysql://nobody:•••••@db/shop".to_owned(),
+            std::path::PathBuf::new(),
+            preman_tls::certs::TlsCertOptions::default(),
+            1_000,
+        );
+        let failure = not_connected(&unknown, &query);
         assert_eq!(failure.exit_code, Exit::Transport);
         assert_eq!(
             failure.message,

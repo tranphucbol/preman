@@ -22,7 +22,13 @@ pub const MASKED_PASSWORD: &str = "•••••";
 /// In the name of every parameter a driver reads a password from (`password`, `sslpassword`), but
 /// for the short ones.
 const PASSWORD_PARAM: &str = "password";
-const PASSWORD_PARAM_SHORTS: [&str; 3] = ["pwd", "passwd", "pass"];
+const PASSWORD_PARAM_SHORTS: [&str; 4] = ["pwd", "passwd", "pass", "auth"];
+/// SQL Server's urls part their properties so, with no `?` before the first.
+const PROPERTY_SEPARATOR: char = ';';
+const FRAGMENT_START: char = '#';
+/// What to do about a password that breaks its url.
+pub const UNESCAPED_PASSWORD: &str =
+    "write @ / ? # and & in a user name or password as %40 %2F %3F %23 and %26";
 /// The MySQL family's TLS parameter, as MySQL's own clients spell it.
 const MYSQL_TLS_PARAM: &str = "ssl-mode";
 /// The spelling `preman-sql` also accepts for the MySQL family, as libpq's.
@@ -546,10 +552,12 @@ struct Span {
 
 /// Where `url` may hold a password. A password with a `/`, `?` or `@` written as it is makes the
 /// url ambiguous, so the login is read as wide as it can be: from the first `:` past the `//` to
-/// the last `@`. That may take in more than the password and never less.
+/// the last `@`. That may take in more than the password and never less; so may a parameter after a
+/// `;`, whose value can hold any separator, and a fragment, which says nothing of what it holds.
 fn password_spans(url: &str) -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
-    if !Database::of_url(url).is_some_and(Database::is_file)
+    let is_file = Database::of_url(url).is_some_and(Database::is_file);
+    if !is_file
         && let Some(end) = find_outside(url, &[USER_END], true)
         && let Some(start) = login_password_start(url).filter(|start| *start < end)
     {
@@ -559,11 +567,27 @@ fn password_spans(url: &str) -> Vec<Span> {
             login: true,
         });
     }
+    let login_end = spans.first().map_or(0, |login| login.end);
+    if !is_file && let Some(at) = find_outside(&url[login_end..], &[FRAGMENT_START], false) {
+        spans.push(Span {
+            start: login_end + at + 1,
+            end: url.len(),
+            login: false,
+        });
+    }
+    let starts: &[char] = if is_file {
+        &[QUERY_START, PARAM_SEPARATOR]
+    } else {
+        &[QUERY_START, PARAM_SEPARATOR, PROPERTY_SEPARATOR]
+    };
     let mut from = 0;
-    while let Some(at) = find_outside(&url[from..], &[QUERY_START, PARAM_SEPARATOR], false) {
+    while let Some(at) = find_outside(&url[from..], starts, false) {
+        let to_the_end = url[from + at..].starts_with(PROPERTY_SEPARATOR);
         from += at + 1;
-        let pair = &url[from..];
-        let pair = &pair[..find_outside(pair, &[PARAM_SEPARATOR], false).unwrap_or(pair.len())];
+        let mut pair = &url[from..];
+        if !to_the_end && let Some(end) = find_outside(pair, &[PARAM_SEPARATOR], false) {
+            pair = &pair[..end];
+        }
         if let Some(assign) = find_outside(pair, &[PARAM_ASSIGN], false)
             && is_password_param(&pair[..assign])
         {
@@ -603,8 +627,24 @@ fn login_password_start(url: &str) -> Option<usize> {
 }
 
 fn is_password_param(key: &str) -> bool {
-    let key = key.trim().to_ascii_lowercase();
+    let key = percent_decoded(key).trim().to_ascii_lowercase();
     key.contains(PASSWORD_PARAM) || PASSWORD_PARAM_SHORTS.contains(&key.as_str())
+}
+
+/// `text` with every `%XX` read, as a driver reads a parameter's name.
+fn percent_decoded(text: &str) -> String {
+    let mut out: Vec<u8> = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((first, after)) = rest.split_first() {
+        let code = after
+            .get(..2)
+            .filter(|_| *first == b'%')
+            .and_then(|code| std::str::from_utf8(code).ok())
+            .and_then(|code| u8::from_str_radix(code, 16).ok());
+        out.push(code.unwrap_or(*first));
+        rest = if code.is_some() { &after[2..] } else { after };
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The spans of `url` that show a password: not empty, and not one `{{token}}` alone unless
@@ -645,10 +685,69 @@ pub fn masked_login(url: &str) -> String {
 /// `url` with whatever stands where a password may replaced, a `{{token}}` too: what is left can be
 /// resolved without a password's value falling apart into other fields. One that `is_empty` stays,
 /// as there is nothing to hide.
-pub fn without_passwords(url: &str, is_empty: impl Fn(&str) -> bool) -> String {
+fn without_passwords(url: &str, is_empty: impl Fn(&str) -> bool) -> String {
     let mut spans = password_spans(url);
     spans.retain(|span| !is_empty(&url[span.start..span.end]));
     replaced(url, &spans, |_| MASKED_PASSWORD)
+}
+
+/// The url `written` as a run or a test may show it, its variables filled in by `resolve`. The
+/// passwords go first: a `&` in the value of `?password={{pw}}` would leave the rest of it showing.
+pub fn resolved_for_showing<E>(
+    written: &str,
+    resolve: impl Fn(&str) -> Result<String, E>,
+) -> Result<String, E> {
+    let safe = without_passwords(written, |password| {
+        resolve(password).is_ok_and(|value| value.is_empty())
+    });
+    Ok(masked_login(&resolve(&safe)?))
+}
+
+/// Whether a driver reads `url` into the parts that `shown`, its [`resolved_for_showing`], has.
+/// `false` when a password holds a character that ends its place, so that a piece of it is a host,
+/// a port or a parameter to the driver, which may then repeat it.
+pub fn splits_as_shown(url: &str, shown: &str) -> bool {
+    if masked_login(url) != shown {
+        return false;
+    }
+    let Some(parts) = parse(url) else {
+        return false;
+    };
+    let Some(at) = url.find(AUTHORITY) else {
+        return true;
+    };
+    if parts.database.is_some_and(Database::is_file) {
+        return true;
+    }
+    let rest = &url[at + AUTHORITY.len()..];
+    let authority_end = rest
+        .find([PATH_START, QUERY_START, FRAGMENT_START])
+        .unwrap_or(rest.len());
+    let (authority, rest) = rest.split_at(authority_end);
+    let (path, params) = rest.split_at(
+        rest.find([QUERY_START, FRAGMENT_START])
+            .unwrap_or(rest.len()),
+    );
+    let host_port = authority
+        .rsplit_once(USER_END)
+        .map_or(authority, |(_, host_port)| host_port);
+    let port = if host_port.ends_with(IPV6_CLOSE) {
+        ""
+    } else {
+        host_port
+            .rsplit_once(PORT_START)
+            .map_or("", |(_, port)| port)
+    };
+    if !port.chars().all(|c| c.is_ascii_digit()) || path.contains(USER_END) {
+        return false;
+    }
+    // An `@` further on is a parameter's own only when the login can have ended before it.
+    !params.contains(USER_END)
+        || ((authority.contains(USER_END) || !path.is_empty())
+            && params.split(PARAM_SEPARATOR).all(|pair| {
+                pair.split_once(USER_END)
+                    .is_none_or(|(before, _)| before.contains(PARAM_ASSIGN))
+            }))
 }
 
 /// What a field showing `masked(current)` committed, the passwords behind the masks put back. Left
@@ -678,7 +777,11 @@ pub fn password_tokens(url: &str) -> Vec<String> {
 pub fn shown_parts(url: &str) -> Option<UrlParts> {
     let parts = parse(url)?;
     let masked = parse(&masked(url))?;
-    (parts.host == masked.host && parts.port == masked.port).then_some(parts)
+    (parts.host == masked.host
+        && parts.port == masked.port
+        && parts.name == masked.name
+        && parts.file == masked.file)
+        .then_some(parts)
 }
 
 /// The variable name a password moved out of `connection`'s url gets: the connection's name in
@@ -998,6 +1101,86 @@ mod tests {
             masked("postgres://h/db?password={{pw}}&password="),
             "postgres://h/db?password={{pw}}&password="
         );
+    }
+
+    #[test]
+    fn given_a_password_past_the_login_in_any_spelling_when_masked_then_it_does_not_show() {
+        for (url, shown) in [
+            (
+                "redis://h:6379/0?auth=X&db=1",
+                "redis://h:6379/0?auth=•••••&db=1",
+            ),
+            (
+                "postgres://h/db?pass%77ord=X",
+                "postgres://h/db?pass%77ord=•••••",
+            ),
+            ("redis://h:6379/0#X", "redis://h:6379/0#•••••"),
+            (
+                "postgres://h/db?a=1#password=X&Y",
+                "postgres://h/db?a=1#•••••",
+            ),
+            (
+                "sqlserver://h:1433;user=sa;password=X;Y=1&Z",
+                "sqlserver://h:1433;user=sa;password=•••••",
+            ),
+            ("postgres://h/db?author=X", "postgres://h/db?author=X"),
+            ("sqlite:a;password=b#c.db", "sqlite:a;password=b#c.db"),
+        ] {
+            assert_eq!(masked(url), shown, "{url}");
+            assert_eq!(masked(shown), shown, "masked twice");
+        }
+    }
+
+    #[test]
+    fn given_a_password_from_a_variable_when_resolved_for_showing_then_no_piece_is_left() {
+        let resolve = |text: &str| -> Result<String, String> {
+            if text.contains("{{unset}}") {
+                return Err("unset".to_owned());
+            }
+            Ok(text
+                .replace("{{pw}}", "SEC&TAIL")
+                .replace("{{blank}}", "")
+                .replace("{{host}}", "h"))
+        };
+        let shown = |url: &str| resolved_for_showing(url, resolve);
+
+        assert_eq!(
+            shown("mysql://{{host}}/db?password={{pw}}&x=1").unwrap(),
+            "mysql://h/db?password=•••••&x=1"
+        );
+        assert_eq!(
+            shown("mysql://app:{{blank}}@{{host}}/db").unwrap(),
+            "mysql://app:@h/db"
+        );
+        assert_eq!(shown("mysql://{{unset}}/db").unwrap_err(), "unset");
+    }
+
+    #[test]
+    fn given_a_resolved_url_when_split_then_only_a_password_that_ends_early_differs() {
+        for (url, shown, same) in [
+            ("mysql://app:pw@h:1/db", "mysql://app:•••••@h:1/db", true),
+            ("mysql://app:@h:1/db", "mysql://app:@h:1/db", true),
+            (
+                "mysql://app:pw@[::1]/db",
+                "mysql://app:•••••@[::1]/db",
+                true,
+            ),
+            ("sqlite:a@b.db", "sqlite:a@b.db", true),
+            (
+                "postgres://app@h:1/db?application_name=a@b",
+                "postgres://app@h:•••••@b",
+                true,
+            ),
+            ("mysql://app:s/3@h:1/db", "mysql://app:•••••@h:1/db", false),
+            ("mysql://app:12?3@h:1/db", "mysql://app:•••••@h:1/db", false),
+            (
+                "mysql://h/db?password=SEC&TAIL",
+                "mysql://h/db?password=•••••",
+                false,
+            ),
+        ] {
+            assert_eq!(splits_as_shown(url, shown), same, "{url}");
+        }
     }
 
     #[test]

@@ -12,7 +12,8 @@ use preman_kafka::probe::{ClusterProbe, ProbeFailure, probe};
 use preman_kafka::registry::Registry;
 use preman_kafka::{ConnectOptions, Sasl, SaslMechanism};
 use preman_sql_url::{
-    Database, masked_login, parse, password_tokens, shown_parts, token_name, without_passwords,
+    Database, UNESCAPED_PASSWORD, parse, password_tokens, resolved_for_showing, splits_as_shown,
+    token_name,
 };
 use preman_tls::certs::{TlsCertLayer, TlsCertOptions, resolve_tls_certs};
 use preman_workspace::connections::load_connections;
@@ -28,8 +29,6 @@ const AUTH_CODES: [&str; 3] = ["1045", "28P01", "28000"];
 const CONFIG_CERT_LABEL: &str = ".postman/preman.yaml";
 const PASSWORD_FIELD: &str = "password";
 const TLS_OFF: &str = "Off";
-const UNESCAPED_PASSWORD: &str =
-    "write @ / ? # and & in a user name or password as %40 %2F %3F %23 and %26";
 
 /// What one test of a connection found.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -120,13 +119,10 @@ fn blame(layers: &Layers, blamed: Option<(&'static str, String)>) -> ConnectionT
     }
 }
 
-/// The url of a test as it may be shown. The passwords are masked before the variables are read,
-/// so a value with an `&` or an `@` in it cannot spill out of its mask.
 fn shown_url(layers: &Layers, written: &str) -> Result<String, PremanError> {
-    let is_empty =
-        |text: &str| resolve(&layers.store, text).is_ok_and(|(value, _)| value.is_empty());
-    let (safe, _) = resolve(&layers.store, &without_passwords(written, is_empty))?;
-    Ok(masked_login(&safe))
+    resolved_for_showing(written, |text| {
+        resolve(&layers.store, text).map(|(text, _)| text)
+    })
 }
 
 /// Where the test went: the TLS facts read on their own row, so the query that asked for them is
@@ -165,17 +161,18 @@ fn test_sql(
     certs: TlsCertOptions,
 ) -> Result<ConnectionTest, PremanError> {
     let connections = load_connections(root)?;
+    let shown = shown_url(layers, &written.url)?;
     let outcome = block_on(preman_sql::probe(
         resolved.to_owned(),
+        shown.clone(),
         PathBuf::from(&connections.base_dir),
         certs,
         TEST_TIMEOUT_MS,
         Box::pin(std::future::pending()),
     ))?;
-    let shown = shown_url(layers, &written.url)?;
     let reached = Some(where_reached(&shown));
     // The driver split the password too, and its words may quote a piece of it.
-    let split_wrong = shown_parts(resolved).is_none() || masked_login(resolved) != shown;
+    let split_wrong = !splits_as_shown(resolved, &shown);
     Ok(match outcome.result {
         Ok(probe) => ConnectionTest {
             ok: true,

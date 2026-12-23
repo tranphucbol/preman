@@ -20,6 +20,7 @@ pub fn query(url: &str, sql: &str, vars: &[(&str, &str)], write: WriteMode) -> Q
     };
     Query {
         url: url.to_owned(),
+        shown: preman_sql::mask_password(url),
         base_dir: PathBuf::from("/"),
         bound: bind(sql, dialect, &mut resolve).expect("the query binds"),
         settings: Settings::default(),

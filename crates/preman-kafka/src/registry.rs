@@ -77,8 +77,7 @@ impl Registry<'_> {
 
     /// The URL without a login in it, for a message.
     pub fn shown(&self) -> Result<String, PremanError> {
-        self.endpoint(&[])
-            .map(|(url, _)| masked(url.as_str().trim_end_matches('/')))
+        self.endpoint(&[]).map(|(url, _)| shown_url(url.as_str()))
     }
 
     /// The URL to ask, without its userinfo, and the Basic login the userinfo stood for. A hosted
@@ -88,14 +87,14 @@ impl Registry<'_> {
         let mut url = Url::parse(self.url.trim()).map_err(|error| {
             PremanError::new(format!(
                 "the schema registry URL \"{}\" is not a URL: {error}",
-                past_userinfo(self.url)
+                past_userinfo(&shown_url(self.url.trim()))
             ))
         })?;
         let login = basic_login(&url);
         // Only fails for a URL that cannot have userinfo, and then it has none.
         let _ = url.set_username("");
         let _ = url.set_password(None);
-        let shown = masked(url.as_str());
+        let shown = shown_url(url.as_str());
         url.path_segments_mut()
             .map_err(|()| {
                 PremanError::new(format!(
@@ -108,7 +107,7 @@ impl Registry<'_> {
     }
 
     async fn get(&self, endpoint: (Url, Option<KeyValue>)) -> Result<Value, PremanError> {
-        let shown = masked(endpoint.0.as_str());
+        let shown = shown_url(endpoint.0.as_str());
         self.get_as(endpoint, &shown).await
     }
 
@@ -196,6 +195,18 @@ fn percent_decode(part: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A URL as a message names it: where the registry is, without the parameters or the fragment, and
+/// without a password that stood before them.
+fn shown_url(url: &str) -> String {
+    let shown = masked(url);
+    shown
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('/')
+        .to_owned()
 }
 
 /// A URL that does not parse, shown from past its last `@`, where a secret would end.

@@ -394,6 +394,28 @@ fn given_a_registry_url_with_a_login_when_read_then_it_is_sent_as_basic_and_neve
 }
 
 #[test]
+fn given_a_registry_url_that_does_not_parse_when_read_then_the_error_hides_its_password() {
+    let certs = TlsCertOptions::default();
+    for url in [
+        "https://127.0.0.1:no?password=SEC",
+        "https://127.0.0.1:no#SEC",
+        "https://reader:SEC@127.0.0.1:no",
+    ] {
+        let client = Registry {
+            url,
+            tls_certs: &certs,
+            timeout_ms: 5_000,
+        };
+
+        let refused = runtime().block_on(client.latest("orders-value"));
+
+        let refused = format!("{:?}", refused.unwrap_err());
+        assert!(refused.contains("127.0.0.1:no"), "{refused}");
+        assert!(!refused.contains("SEC"), "{refused}");
+    }
+}
+
+#[test]
 fn given_many_records_when_produced_with_one_topic_list_then_the_cluster_lists_its_topics_once() {
     let broker = broker(FakeBrokerOptions::default());
     let after_first = runtime().block_on(async {

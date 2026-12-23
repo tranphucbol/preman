@@ -192,6 +192,47 @@ fn given_unknown_connection_when_run_then_details_list_names() {
 }
 
 #[test]
+fn given_a_password_a_run_cannot_place_when_it_fails_then_no_output_holds_a_piece_of_it() {
+    let ws = Workspace::new(Some((
+        ".postman/connections.yaml",
+        "mysql:
+  url: mysql://app@127.0.0.1:1/shop?password={{pw}}
+postgres:
+  url: postgres://app@127.0.0.1:1/shop?password={{pw}}
+login:
+  url: mysql://app:{{pw}}@127.0.0.1:1/shop
+unsupported:
+  url: sqlserver://127.0.0.1:1;user=sa;password={{pw}};TAIL=1
+",
+    )));
+
+    for (connection, exit) in [
+        ("mysql", 1),
+        ("postgres", 1),
+        ("login", 2),
+        ("unsupported", 1),
+    ] {
+        for extra in [&[][..], &["--json"], &["--verbose"]] {
+            let db = format!("db={connection}");
+            let mut args = vec!["run", "shop/Orders By Merchant"];
+            args.extend(["--var", &db, "--var", "pw=SEC&TAIL"]);
+            args.extend_from_slice(extra);
+
+            let output = ws.preman(&args);
+
+            let all = format!(
+                "{}{}",
+                stdout(&output),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(output.status.code(), Some(exit), "{all}");
+            assert!(all.contains("127.0.0.1:1"), "{all}");
+            assert!(!all.contains("SEC") && !all.contains("TAIL"), "{all}");
+        }
+    }
+}
+
+#[test]
 fn given_two_statements_when_run_then_error_lists_both_starts() {
     let ws = Workspace::new(Some((
         "postman/collections/shop/Two.request.yaml",

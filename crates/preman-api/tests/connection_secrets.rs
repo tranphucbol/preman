@@ -66,12 +66,18 @@ registry:
     - '{{broker}}'
   schemaRegistry:
     url: https://key:SEC/ret@reg.example
+unsupported:
+  url: sqlserver://db.example:1433;user=sa;password=SEC;ret=1
+encoded:
+  url: postgres://app@db.example/shop?pass%77ord=SEC&auth=ret
+fragment:
+  url: postgres://app@db.example/shop#SEC
 ",
     );
 
     let places = connections::places(&clone.root, Some(ENVIRONMENT)).expect("the places");
 
-    assert_eq!(places.len(), 5);
+    assert_eq!(places.len(), 8);
     for place in places {
         let shown = serde_json::to_string(&place).expect("json");
         assert_no_secret(&shown);
@@ -103,6 +109,20 @@ fn given_a_password_from_a_variable_when_a_test_fails_then_its_answer_does_not_h
         assert!(!test.ok, "{url}");
         assert_no_secret(&serde_json::to_string(&test).expect("json"));
     }
+}
+
+#[test]
+fn given_a_url_of_a_database_preman_does_not_run_when_tested_then_the_refusal_hides_its_password() {
+    let clone = workspace("");
+    let spec = ConnectionSpec::sql("sqlserver://127.0.0.1:1;user=sa;password=SEC;ret=1");
+
+    let said = match connections::test(&clone.root, &spec, Some(ENVIRONMENT), None) {
+        Ok(test) => serde_json::to_string(&test).expect("json"),
+        Err(error) => format!("{} {}", error.message, error.details.join(" ")),
+    };
+
+    assert!(said.contains("sqlserver"), "{said}");
+    assert_no_secret(&said);
 }
 
 #[test]
@@ -150,6 +170,10 @@ fn given_an_empty_password_when_a_test_fails_then_the_answer_gives_the_real_caus
         ),
         (
             "postgres://app@HOST/shop?password={{blank}}",
+            "postgres://app@HOST/shop",
+        ),
+        (
+            "postgres://app:{{blank}}@HOST/shop?application_name=a@b",
             "postgres://app@HOST/shop",
         ),
     ] {

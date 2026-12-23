@@ -16,7 +16,7 @@ use crate::probe::{CertCheck, TlsFacts, host_of};
 use crate::value::{self, Collector};
 use crate::{
     Column, Decision, Dialect, Ending, Finish, Query, SqlResult, Stop, ending_for, rejected,
-    timed_out, unreachable,
+    timed_out,
 };
 
 const SSL_MODE_PARAM: &str = "sslmode";
@@ -55,15 +55,8 @@ enum Tls {
 
 /// The url tokio-postgres reads, without the `sslmode` and `schema` it would refuse or read its own
 /// way, the TLS mode, and the connection's default schema.
-fn split_url(url: &str) -> Result<(String, Tls, Option<String>), PremanError> {
-    let bad = |detail: String| {
-        PremanError::new(format!(
-            "connection url \"{}\" does not parse",
-            crate::mask_password(url)
-        ))
-        .with_details([detail])
-    };
-    let mut parsed = url::Url::parse(url).map_err(|error| bad(error.to_string()))?;
+fn split_url(url: &str) -> Result<(String, Tls, Option<String>), url::ParseError> {
+    let mut parsed = url::Url::parse(url)?;
     let mut tls = Tls::Prefer;
     let mut schema = None;
     let kept = parsed
@@ -146,7 +139,7 @@ pub(crate) async fn execute<F: Finish>(
     stop: &mut Stop<'_>,
     finish: &mut F,
 ) -> Result<SqlResult, PremanError> {
-    let (url, tls, schema) = split_url(&query.url)?;
+    let (url, tls, schema) = split_url(&query.url).map_err(|error| query.unparsed(error))?;
     let defaulted;
     let query = match schema {
         Some(schema) if query.settings.schema.as_deref().is_none_or(str::is_empty) => {
@@ -158,7 +151,7 @@ pub(crate) async fn execute<F: Finish>(
         _ => query,
     };
     let (mut client, driver, make) = connect(query, &url, tls, stop, |error, query| {
-        unreachable(Dialect::Postgres, &query.url, error)
+        query.unreachable(Dialect::Postgres, error)
     })
     .await?;
     let cancel = client.cancel_token();
@@ -186,13 +179,9 @@ async fn connect(
     ),
     PremanError,
 > {
-    let mut config = url.parse::<Config>().map_err(|error| {
-        PremanError::new(format!(
-            "connection url \"{}\" does not parse",
-            crate::mask_password(&query.url)
-        ))
-        .with_details([error.to_string()])
-    })?;
+    let mut config = url
+        .parse::<Config>()
+        .map_err(|error| query.unparsed(error))?;
     config.ssl_mode(match tls {
         Tls::Disable => SslMode::Disable,
         Tls::Prefer => SslMode::Prefer,
@@ -220,7 +209,7 @@ fn connect_failure(error: &tokio_postgres::Error, query: &Query) -> PremanError 
             db.message(),
             vec![format!("Postgres SQLSTATE {}", db.code().code())],
         ),
-        None => unreachable(Dialect::Postgres, &query.url, error),
+        None => query.unreachable(Dialect::Postgres, error),
     }
 }
 
@@ -230,7 +219,7 @@ pub(crate) async fn probe(
     query: &Query,
     stop: &mut Stop<'_>,
 ) -> Result<(String, Option<TlsFacts>), PremanError> {
-    let (url, tls, _) = split_url(&query.url)?;
+    let (url, tls, _) = split_url(&query.url).map_err(|error| query.unparsed(error))?;
     let (client, driver, _) = connect(query, &url, tls, stop, connect_failure).await?;
     let row = stop
         .guard(async {
@@ -578,7 +567,7 @@ fn failure(error: &tokio_postgres::Error, query: &Query, timeout_ms: u64) -> Pre
     let Some(db) = error.as_db_error() else {
         return PremanError::new("Postgres stopped answering")
             .with_exit_code(Exit::Transport)
-            .with_details([error.to_string(), crate::mask_password(&query.url)]);
+            .with_details([query.words(error), query.shown.clone()]);
     };
     if db.code().code() == QUERY_CANCELED && timeout_ms > 0 {
         return timed_out(timeout_ms);
