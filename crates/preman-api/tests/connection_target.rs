@@ -174,3 +174,24 @@ fn given_a_variable_that_holds_a_password_in_any_way_when_shown_then_its_value_d
         assert!(!format!("{shown:?}").contains("SEC"), "{name}: {shown:?}");
     }
 }
+
+#[test]
+fn given_a_password_built_from_an_unset_variable_when_shown_then_that_variable_is_named() {
+    let clone = workspace();
+    std::fs::write(
+        format!("{}/postman/environments/QC.environment.yaml", clone.root),
+        ENVIRONMENT.replace("s3cr@t", "\"{{vaultPw}}\""),
+    )
+    .expect("environment");
+
+    let shown = connections::target(
+        &clone.root,
+        ConnectionKind::Kafka,
+        "orders_events",
+        Some("QC"),
+        None,
+    )
+    .expect("target");
+
+    assert_eq!(shown.missing, ["vaultPw"]);
+}

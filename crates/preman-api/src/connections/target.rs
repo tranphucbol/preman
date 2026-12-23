@@ -74,7 +74,7 @@ fn target_in(
     let unnamed = |mut target: ConnectionTarget| -> Result<ConnectionTarget, PremanError> {
         let shown = shown_store(store, &[(NAME_FIELD, authored.to_owned())]);
         let name = read_in(&shown, authored)?;
-        target.learn(name.hops, name.missing);
+        target.learn(name.hops, read_in(store, authored)?.missing);
         Ok(target)
     };
     if !known {
@@ -95,7 +95,8 @@ fn target_in(
     let shown = shown_store(store, &texts);
     for (_, text) in &texts {
         let reading = read_in(&shown, text)?;
-        target.learn(reading.hops, reading.missing);
+        // A masked variable hides the ones its value names, so what is unset is read unmasked.
+        target.learn(reading.hops, read_in(store, text)?.missing);
     }
     let read = connection
         .spec
