@@ -505,3 +505,30 @@ fn given_a_redis_connection_when_added_tested_and_edited_then_its_kind_is_read_f
         "{brokers}"
     );
 }
+
+#[test]
+fn given_a_redis_url_no_run_can_read_when_a_connection_is_edited_then_it_is_refused_like_an_add() {
+    let ws = Workspace::new();
+    let url = "redis://127.0.0.1:1/0";
+    ws.preman(0, &["connections", "add", "good", "--url", url]);
+    let before = ws.file();
+    let added = ws.preman(
+        1,
+        &["connections", "add", "bad", "--url", "redis://h/notadb"],
+    );
+    let edited = ws.preman(
+        1,
+        &["connections", "edit", "good", "--url", "redis://h/notadb"],
+    );
+    assert_eq!(added.replace("bad", "good"), edited.replace("bad", "good"));
+    assert_eq!(ws.file(), before);
+
+    let stored = "redis://127.0.0.1:1/notadb";
+    std::fs::write(
+        ws.path(".postman/connections.yaml"),
+        format!("old:\n  kind: redis\n  url: {stored}\n"),
+    )
+    .expect("a stored mistake");
+    ws.preman(0, &["connections", "edit", "old", "--label", "Queue"]);
+    assert!(ws.file().contains(stored), "{}", ws.file());
+}

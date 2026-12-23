@@ -546,3 +546,55 @@ fn given_a_stored_redis_url_no_run_can_read_when_only_its_name_or_label_changes_
     connections::save(&clone.root, Some("queue"), "queue", &also_wrong, None).unwrap_err();
     connections::save(&clone.root, None, "new", &stored, None).unwrap_err();
 }
+
+#[test]
+fn given_a_redis_url_no_run_can_read_when_a_connection_is_edited_then_it_is_refused_and_the_file_stays()
+ {
+    let clone = support::clone_of(FIXTURE_SQL_WS);
+    write_connections(
+        &clone.root,
+        "good:\n  kind: redis\n  url: redis://localhost/0\n",
+    );
+    let file = format!("{}/.postman/connections.yaml", clone.root);
+    let before = std::fs::read_to_string(&file).unwrap();
+    for url in ["redis://localhost/notadb", "redis://localhost:99999/0"] {
+        let fields = ConnectionFields {
+            url: Some(url.to_owned()),
+            ..ConnectionFields::default()
+        };
+        let error = connections::edit(&clone.root, "good", &fields, None).unwrap_err();
+        let run =
+            preman_redis::Address::parse(&preman_redis::ResolvedUrl::literal(url)).unwrap_err();
+        assert_eq!(error.message, run.message);
+        assert_eq!(error.exit_code, run.exit_code);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "{url}");
+    }
+
+    let templated = ConnectionFields {
+        url: Some("redis://localhost/{{number}}".to_owned()),
+        ..ConnectionFields::default()
+    };
+    connections::edit(&clone.root, "good", &templated, None).unwrap();
+}
+
+#[test]
+fn given_a_stored_redis_url_no_run_can_read_when_only_its_label_is_edited_then_it_is_saved() {
+    let clone = support::clone_of(FIXTURE_SQL_WS);
+    let wrong = "redis://localhost/99999999999";
+    write_connections(&clone.root, &format!("q:\n  kind: redis\n  url: {wrong}\n"));
+    connections::edit(
+        &clone.root,
+        "q",
+        &ConnectionFields::default(),
+        Some("Queue"),
+    )
+    .unwrap();
+    let same = ConnectionFields {
+        url: Some(wrong.to_owned()),
+        ..ConnectionFields::default()
+    };
+    connections::edit(&clone.root, "q", &same, Some("Jobs")).unwrap();
+    let saved = connections::read(&clone.root, "q", None).unwrap();
+    assert_eq!(saved.spec, ConnectionSpec::redis(wrong));
+    assert_eq!(saved.label.as_deref(), Some("Jobs"));
+}

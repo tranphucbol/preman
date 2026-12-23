@@ -219,6 +219,23 @@ fn given_a_mask_sent_back_when_a_connection_is_edited_then_it_is_refused_and_the
 }
 
 #[test]
+fn given_a_redis_url_no_run_can_read_when_an_agent_edits_a_connection_then_it_is_refused_and_the_file_stays() {
+    let serving = kafka_serving(true, true);
+    let (created, error) = serving.tool(
+        "create_connection",
+        json!({ "connection": "cache", "url": "redis://localhost/0" }),
+    );
+    assert!(!error, "{created}");
+    let before = file(&serving);
+    let (answer, error) = serving.tool(
+        "edit_connection",
+        json!({ "connection": "cache", "url": "redis://localhost/notadb" }),
+    );
+    assert!(error, "{answer}");
+    assert_eq!(file(&serving), before);
+}
+
+#[test]
 fn given_a_request_written_onto_a_connection_when_run_then_it_produces_to_that_cluster() {
     let broker = broker();
     let serving = kafka_serving(true, true);

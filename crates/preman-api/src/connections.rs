@@ -263,15 +263,7 @@ pub fn save(
     spec: &ConnectionSpec,
     label: Option<&str>,
 ) -> Result<(), PremanError> {
-    // A url with a variable in it is only known at run time; any other is read when it is written,
-    // so a mistake is told where it is made, in the words a run would use. One that is already in
-    // the file does not stand in the way of a new name or label.
-    if let Some(redis) = spec.as_redis()
-        && !redis.url.contains("{{")
-        && !is_stored(root, previous, spec)
-    {
-        preman_redis::Address::parse(&ResolvedUrl::literal(&redis.url))?;
-    }
+    check_written(spec, stored_spec(root, previous).as_ref())?;
     file::save_connection(
         root,
         previous,
@@ -286,12 +278,26 @@ pub fn save(
     )
 }
 
-/// Whether the connection `name` already holds `spec` in the file.
-fn is_stored(root: &str, name: Option<&str>, spec: &ConnectionSpec) -> bool {
-    name.is_some_and(|name| {
-        load_connections(root)
-            .is_ok_and(|all| all.named(name).is_ok_and(|saved| saved.spec == *spec))
-    })
+/// What the connection `name` holds in the file now, when it is there.
+fn stored_spec(root: &str, name: Option<&str>) -> Option<ConnectionSpec> {
+    let all = load_connections(root).ok()?;
+    Some(all.named(name?).ok()?.spec.clone())
+}
+
+/// A url with a variable in it is only known at run time; any other is read when it is written,
+/// so a mistake is told where it is made, in the words a run would use. One that `stored` already
+/// holds does not stand in the way of a new name or label.
+pub(crate) fn check_written(
+    spec: &ConnectionSpec,
+    stored: Option<&ConnectionSpec>,
+) -> Result<(), PremanError> {
+    if let Some(redis) = spec.as_redis()
+        && !redis.url.contains("{{")
+        && stored != Some(spec)
+    {
+        preman_redis::Address::parse(&ResolvedUrl::literal(&redis.url))?;
+    }
+    Ok(())
 }
 
 /// A copy of `name` under a free name, which is the answer.
