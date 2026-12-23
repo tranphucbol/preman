@@ -305,6 +305,42 @@ fn given_a_redis_request_allowed_to_write_when_an_agent_runs_it_then_only_a_read
     assert!(!received.iter().any(|sent| sent.starts_with("SET")), "{received:?}");
 }
 
+#[test]
+fn given_a_redis_server_before_version_6_when_an_agent_uses_it_then_it_logs_in_and_reads_a_hash() {
+    let server = FakeRedis::start(FakeRedisOptions {
+        login: Some(("default".to_owned(), PASSWORD.to_owned())),
+        resp2_only: true,
+        canned: vec![(
+            "HGETALL order:1".to_owned(),
+            b"*2\r\n$6\r\nstatus\r\n$4\r\nPAID\r\n".to_vec(),
+        )],
+        ..FakeRedisOptions::default()
+    })
+    .expect("a fake server");
+    let serving = kafka_serving(true, true);
+    let (created, error) = serving.tool(
+        "create_connection",
+        json!({
+            "connection": "cache",
+            "url": format!("redis://default:{PASSWORD}@{}", server.address()),
+        }),
+    );
+    assert!(!error, "{created}");
+    let (test, error) = serving.tool("test_connection", json!({ "connection": "cache" }));
+    assert!(!error, "{test}");
+    assert_eq!((&test["ok"], &test["server"]), (&json!(true), &json!("Redis 5.0.14")));
+
+    let text = "$kind: redis-request\nname: Order Created\nconnection: cache\ncommand: HGETALL order:1\n";
+    let (written, error) = serving.tool("write_request", json!({ "request": "Order Created", "text": text }));
+    assert!(!error, "{written}");
+    let (run, error) = serving.tool("run", json!({ "request": "Order Created" }));
+    assert!(!error, "{run}");
+    let body = run["requests"][0]["body"]["text"].as_str().expect("a body");
+    let body: serde_json::Value = serde_json::from_str(body).expect("a json body");
+    assert_eq!(body["protocol"], 2);
+    assert_eq!(body["reply"], json!({ "type": "map", "value": [["status", "PAID"]] }));
+}
+
 /// The http fixture with the request its flows run replaced by `request`, on `connections`.
 fn flow_serving(connections: &str, request: &str) -> Serving {
     let (dir, root) = http_fixture();

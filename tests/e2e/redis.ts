@@ -18,6 +18,9 @@ const FAKE_NAME = process.platform === "win32" ? "preman-redis-fake.exe" : "prem
 const FAKE_BINARY = process.env.PREMAN_REDIS_FAKE ?? resolve(HERE, "..", "..", "target", "debug", FAKE_NAME);
 const WORKSPACE_PREFIX = "preman-live-redis-";
 const SPEC_PREFIX = "redis-";
+/** The spec whose server answers as Redis 5 does. */
+const OLD_SPEC_PREFIX = "redis-old";
+const OLD_ARGUMENT = "old";
 const COLLECTION = join("postman", "collections", "shop");
 const ENVIRONMENT_FILE = join("postman", "environments", "local.environment.yaml");
 const CONNECTIONS_FILE = join(".postman", "connections.yaml");
@@ -93,9 +96,15 @@ export function wantsRedis(specs: string[]): boolean {
   return specs.some((spec) => basename(spec).startsWith(SPEC_PREFIX));
 }
 
-async function fakeRedis(): Promise<string> {
+/** Whether they are the ones that want a server as old as Redis 5. */
+export function wantsOldRedis(specs: string[]): boolean {
+  return specs.some((spec) => basename(spec).startsWith(OLD_SPEC_PREFIX));
+}
+
+async function fakeRedis(old: boolean): Promise<string> {
   const port = await freePort();
-  const server = spawn(FAKE_BINARY, [String(port), `stall=${STALLED}`], { stdio: ["ignore", "pipe", "pipe"] });
+  const options = [String(port), `stall=${STALLED}`, ...(old ? [OLD_ARGUMENT] : [])];
+  const server = spawn(FAKE_BINARY, options, { stdio: ["ignore", "pipe", "pipe"] });
   running.push(server);
   return new Promise((resolveAddress, reject) => {
     let output = "";
@@ -151,10 +160,10 @@ function requestFile(name: string, connection: string, command: string, order: n
 }
 
 /** A copy of the Redis fixture workspace with the specs' requests, on a fresh server that holds their keys. */
-export async function redisWorkspace(): Promise<string> {
+export async function redisWorkspace(old: boolean): Promise<string> {
   const workspace = mkdtempSync(join(tmpdir(), WORKSPACE_PREFIX));
   cpSync(REDIS_FIXTURE, workspace, { recursive: true });
-  const address = await fakeRedis();
+  const address = await fakeRedis(old);
   await seed(address);
   const environment = join(workspace, ENVIRONMENT_FILE);
   writeFileSync(environment, readFileSync(environment, "utf8").replace(FIXTURE_ADDRESS, `value: ${address}`) + VALUES);

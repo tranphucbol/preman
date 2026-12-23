@@ -11,6 +11,7 @@ use tokio_rustls::TlsAcceptor;
 use crate::FakeRedisOptions;
 
 const VERSION: &str = "7.4.1";
+const OLD_VERSION: &str = "5.0.14";
 const DEFAULT_USER: &str = "default";
 const DATABASES: i64 = 16;
 const RESP2: u8 = 2;
@@ -19,6 +20,11 @@ const WRONG_TYPE: &str = "WRONGTYPE Operation against a key holding the wrong ki
 const NOT_AN_INTEGER: &str = "ERR value is not an integer or out of range";
 const NO_LOGIN: &str = "NOAUTH Authentication required.";
 const WRONG_LOGIN: &str = "WRONGPASS invalid username-password pair or user is disabled.";
+const NO_PASSWORD: &str = "ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?";
+const OLD_WRONG_LOGIN: &str = "ERR invalid password";
+const OLD_NO_PASSWORD: &str = "ERR Client sent AUTH, but no password is set";
+/// How much of an unknown command's arguments a server before Redis 7 repeats.
+const REPEATED_BYTES: usize = 128;
 
 type Bytes = Vec<u8>;
 
@@ -73,8 +79,9 @@ impl Out {
         Self::Text(text.as_ref().to_vec())
     }
 
+    /// An error is one line, so Redis writes the line breaks of what it repeats as spaces.
     fn error(text: impl Into<String>) -> Self {
-        Self::Error(text.into())
+        Self::Error(text.into().replace(['\r', '\n'], " "))
     }
 
     fn write(&self, protocol: u8, into: &mut Bytes) {
@@ -260,8 +267,9 @@ fn answer(state: &mut State, session: &mut Session, name: &str, command: Vec<Byt
     let arguments = &command[1..];
     match name {
         // Looked up before the login is asked for, as Redis does.
-        "HELLO" if state.options.resp2_only => return unknown(&command[0]),
+        "HELLO" | "ACL" if state.options.resp2_only => return old_unknown(&command),
         "HELLO" => return hello(state, session, arguments),
+        "AUTH" if state.options.resp2_only => return old_login(state, session, arguments),
         "AUTH" => return login(state, session, arguments),
         "QUIT" => return execute(state, name, &command),
         _ if !session.logged_in => return Out::error(NO_LOGIN),
@@ -329,6 +337,7 @@ fn hello(state: &State, session: &mut Session, arguments: &[Bytes]) -> Out {
 
 fn login(state: &State, session: &mut Session, arguments: &[Bytes]) -> Out {
     let (user, password) = match arguments {
+        [_] if state.options.login.is_none() => return Out::error(NO_PASSWORD),
         [password] => (DEFAULT_USER.as_bytes(), password),
         [user, password] => (user.as_slice(), password),
         _ => return arity("auth"),
@@ -345,6 +354,21 @@ fn login(state: &State, session: &mut Session, arguments: &[Bytes]) -> Out {
     Out::Status("OK")
 }
 
+/// A server before Redis 6 has one password and no users.
+fn old_login(state: &State, session: &mut Session, arguments: &[Bytes]) -> Out {
+    let [password] = arguments else {
+        return arity("auth");
+    };
+    match &state.options.login {
+        None => Out::error(OLD_NO_PASSWORD),
+        Some((_, secret)) if password != secret.as_bytes() => Out::error(OLD_WRONG_LOGIN),
+        Some(_) => {
+            session.logged_in = true;
+            Out::Status("OK")
+        }
+    }
+}
+
 fn arity(name: &str) -> Out {
     Out::error(format!(
         "ERR wrong number of arguments for '{}' command",
@@ -356,6 +380,25 @@ fn unknown(name: &[u8]) -> Out {
     Out::error(format!(
         "ERR unknown command '{}', with args beginning with: ",
         String::from_utf8_lossy(name)
+    ))
+}
+
+/// The words of a server before Redis 7, which repeats the arguments and cuts them short.
+fn old_unknown(command: &[Bytes]) -> Out {
+    let mut repeated = String::new();
+    for argument in &command[1..] {
+        let Some(left) = REPEATED_BYTES
+            .checked_sub(repeated.len())
+            .filter(|left| *left > 0)
+        else {
+            break;
+        };
+        let cut = &argument[..argument.len().min(left)];
+        repeated.push_str(&format!("`{}`, ", String::from_utf8_lossy(cut)));
+    }
+    Out::error(format!(
+        "ERR unknown command `{}`, with args beginning with: {repeated}",
+        String::from_utf8_lossy(&command[0])
     ))
 }
 
@@ -381,7 +424,14 @@ fn execute(state: &mut State, name: &str, command: &[Bytes]) -> Out {
             Some(_) => Out::error("ERR DB index is out of range"),
             None => Out::error(NOT_AN_INTEGER),
         },
-        ("INFO", _) => Out::text(format!("# Server\r\nredis_version:{VERSION}\r\n")),
+        ("INFO", _) => {
+            let version = if state.options.resp2_only {
+                OLD_VERSION
+            } else {
+                VERSION
+            };
+            Out::text(format!("# Server\r\nredis_version:{version}\r\n"))
+        }
         ("DBSIZE", []) => count(keys.len()),
         ("KEYS", [_]) => Out::List(keys.keys().map(Out::text).collect()),
         ("FLUSHALL", _) => {
