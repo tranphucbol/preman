@@ -135,6 +135,8 @@ however many nodes it takes. Reads go to the node that owns the key's slot, neve
 - The nodes tell preman each other's addresses, and preman uses those and no others. Nodes in Docker or
   behind NAT often announce an address that only works inside. The error names it; set
   `cluster-announce-ip` and `cluster-announce-port` on the nodes to an address you can reach.
+- The login goes to whatever address a node announces. `rediss://` with certificate checks on stops a host
+  that has no trusted certificate for that address; `redis://` stops none.
 - With `rediss://`, each node's certificate must name the address the node announces. From Redis 7 on,
   `cluster-announce-hostname` with `cluster-preferred-endpoint-type hostname` announces a name.
 - The connection test checks the one node the url names, not the rest of the cluster.

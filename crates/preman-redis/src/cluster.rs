@@ -5,7 +5,7 @@ use preman_errors::{Exit, PremanError};
 use preman_tls::certs::TlsCertOptions;
 
 use crate::MAX_REPLY_BYTES;
-use crate::address::Address;
+use crate::address::{Address, Secrets};
 use crate::client::{Connection, code_of};
 use crate::reply::Reply;
 
@@ -17,7 +17,7 @@ const ASK: &str = "ASK";
 /// What a node writes for a host it was told to announce by name and has no name for.
 const UNKNOWN_HOST: &str = "?";
 const NOT_RUN: &str = "the command has not run";
-/// The advice for the error codes of a cluster that name no other node.
+/// The advice for the error codes of a cluster that are no redirect.
 const ADVICE: [(&str, &str); 3] = [
     (
         "CROSSSLOT",
@@ -37,58 +37,62 @@ const ADVICE: [(&str, &str); 3] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Redirect {
     ask: bool,
-    slot: u16,
     /// Empty when the node does not know its own address: the host it was reached at is meant.
     host: String,
     port: u16,
+    /// The slot and the node's whole answer as they may be shown. Every word is the server's own,
+    /// so any of them can repeat a password.
+    slot: String,
+    answer: String,
 }
 
 impl Redirect {
     /// The redirect `reply` is, if it is one.
-    pub fn read(reply: &Reply) -> Option<Self> {
+    pub fn read(reply: &Reply, secrets: &Secrets) -> Option<Self> {
         let Reply::Error(error) = reply else {
             return None;
         };
         let mut words = error.split_whitespace();
-        let ask = match words.next()? {
+        let code = words.next()?;
+        let ask = match code {
             MOVED => false,
             ASK => true,
             _ => return None,
         };
-        let slot = words.next()?.parse().ok()?;
+        let slot = words.next()?;
+        slot.parse::<u16>().ok()?;
         // An IPv6 host is written without brackets, so the last colon is the port's.
-        let (host, port) = words.next()?.rsplit_once(':')?;
+        let place = words.next()?;
+        let (host, port) = place.rsplit_once(':')?;
         let port = port.parse().ok()?;
         words.next().is_none().then(|| Self {
             ask,
-            slot,
             host: host.to_owned(),
             port,
+            slot: secrets.hide(slot),
+            answer: format!("{code} {}", secrets.hide(&format!("{slot} {place}"))),
         })
     }
 
     /// Where the redirect points: the node `from` with another host and port. The login, the TLS
     /// and the database stay, because the cluster is one server to the connection that names it.
-    pub fn address(&self, from: &Address) -> Result<Address, PremanError> {
+    pub fn address(&self, from: &Address, secrets: &Secrets) -> Result<Address, PremanError> {
         if self.host == UNKNOWN_HOST || self.port == 0 {
-            return Err(PremanError::new(format!(
-                "the cluster node at {} names no address for slot {}",
-                from.authority(),
-                self.slot
-            ))
-            .with_exit_code(Exit::Business)
-            .with_details([
-                format!("it answered: {self}"),
-                "the nodes must announce an address, with cluster-announce-ip or cluster-announce-hostname, and a port".to_owned(),
-                NOT_RUN.to_owned(),
-            ]));
+            return Err(self.stopped(
+                format!(
+                    "the cluster node at {} names no address for slot {}",
+                    from.authority(),
+                    self.slot
+                ),
+                "the nodes must announce an address, with cluster-announce-ip or cluster-announce-hostname, and a port",
+            ));
         }
-        let mut address = from.clone();
-        if !self.host.is_empty() {
-            address.host.clone_from(&self.host);
-        }
-        address.port = self.port;
-        Ok(address)
+        let host = if self.host.is_empty() {
+            &from.host
+        } else {
+            &self.host
+        };
+        Ok(from.announced_at(host, self.port, secrets))
     }
 
     /// Connects to the node at `address`, as the first one was, ready for the command.
@@ -131,23 +135,40 @@ impl Redirect {
 
     /// The error of a command sent on [`MAX_REDIRECTS`] times that `from` sends on once more.
     pub fn too_many(&self, from: &Address) -> PremanError {
-        PremanError::new(format!(
-            "the cluster sent the command on more than {MAX_REDIRECTS} times"
-        ))
-        .with_exit_code(Exit::Business)
-        .with_details([
-            format!("the node at {} answered: {self}", from.authority()),
-            "the nodes do not agree on who holds the slot, as after a failover: run the request again in a moment"
-                .to_owned(),
-            NOT_RUN.to_owned(),
-        ])
+        self.stopped(
+            format!(
+                "the cluster sent the command on more than {MAX_REDIRECTS} times, last from the node at {}",
+                from.authority()
+            ),
+            "the nodes do not agree on who holds the slot, as after a failover: run the request again in a moment",
+        )
+    }
+
+    /// The error of a redirect that is not followed.
+    fn stopped(&self, message: String, advice: &str) -> PremanError {
+        PremanError::new(message)
+            .with_exit_code(Exit::Business)
+            .with_details([
+                format!("it answered: {}", self.answer),
+                advice.to_owned(),
+                NOT_RUN.to_owned(),
+            ])
     }
 }
 
-impl std::fmt::Display for Redirect {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let code = if self.ask { ASK } else { MOVED };
-        write!(f, "{code} {} {}:{}", self.slot, self.host, self.port)
+/// `reply` without the passwords in a `MOVED` or an `ASK` that preman could not read.
+pub(crate) fn without_secrets(reply: Reply, secrets: &Secrets) -> Reply {
+    match reply {
+        Reply::Error(error) => {
+            let code = code_of(&error);
+            Reply::Error(match error.split_once(code) {
+                Some((_, rest)) if [MOVED, ASK].contains(&code) => {
+                    format!("{code}{}", secrets.hide(rest))
+                }
+                _ => error,
+            })
+        }
+        reply => reply,
     }
 }
 
@@ -166,7 +187,11 @@ mod tests {
     use crate::address::ResolvedUrl;
 
     fn read(error: &str) -> Option<Redirect> {
-        Redirect::read(&Reply::Error(error.to_owned()))
+        Redirect::read(&Reply::Error(error.to_owned()), &no_secrets())
+    }
+
+    fn no_secrets() -> Secrets {
+        Secrets::new(Vec::new())
     }
 
     fn from(url: &str) -> Address {
@@ -178,15 +203,12 @@ mod tests {
         let first = from("rediss://app:hunter2@cache.example:7000/2");
         let next = read("MOVED 3999 10.0.0.5:6381")
             .unwrap()
-            .address(&first)
+            .address(&first, &no_secrets())
             .unwrap();
+        assert_eq!((next.host.as_str(), next.port), ("10.0.0.5", 6381));
         assert_eq!(
-            next,
-            Address {
-                host: "10.0.0.5".into(),
-                port: 6381,
-                ..first
-            }
+            (next.tls, next.user, next.password, next.database),
+            (first.tls, first.user, first.password, first.database)
         );
     }
 
@@ -194,7 +216,7 @@ mod tests {
     fn given_a_redirect_without_a_host_when_followed_then_the_host_stays() {
         let next = read("ASK 1 :6381")
             .unwrap()
-            .address(&from("redis://cache.example:7000"))
+            .address(&from("redis://cache.example:7000"), &no_secrets())
             .unwrap();
         assert_eq!(next.authority(), "cache.example:6381");
     }
@@ -203,7 +225,7 @@ mod tests {
     fn given_an_ipv6_node_when_followed_then_the_last_colon_starts_the_port() {
         let next = read("MOVED 1 2001:db8::5:6381")
             .unwrap()
-            .address(&from("redis://cache.example"))
+            .address(&from("redis://cache.example"), &no_secrets())
             .unwrap();
         assert_eq!(next.authority(), "[2001:db8::5]:6381");
     }
@@ -213,7 +235,7 @@ mod tests {
         for redirect in ["MOVED 1 ?:6381", "MOVED 1 10.0.0.5:0"] {
             let error = read(redirect)
                 .unwrap()
-                .address(&from("redis://cache.example"))
+                .address(&from("redis://cache.example"), &no_secrets())
                 .unwrap_err();
             assert_eq!(
                 error.message,
@@ -237,6 +259,7 @@ mod tests {
         ] {
             assert_eq!(read(error), None, "{error}");
         }
-        assert_eq!(Redirect::read(&Reply::Status("MOVED 1 a:1".into())), None);
+        let status = Reply::Status("MOVED 1 a:1".into());
+        assert_eq!(Redirect::read(&status, &no_secrets()), None);
     }
 }

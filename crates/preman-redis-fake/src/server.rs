@@ -261,7 +261,7 @@ fn canned(replies: &[(String, Bytes)], command: &[Bytes]) -> Option<Out> {
 }
 
 fn answer(state: &mut State, session: &mut Session, name: &str, command: Vec<Bytes>) -> Out {
-    if matches!(name, "HELLO" | "AUTH")
+    if matches!(name, "HELLO" | "AUTH" | "ASKING")
         && let Some(reply) = canned(&state.options.canned, &command)
     {
         return reply;

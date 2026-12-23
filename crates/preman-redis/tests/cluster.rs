@@ -79,6 +79,29 @@ fn ask(port: u16) -> String {
     format!("-ASK 7629 127.0.0.1:{port}\r\n")
 }
 
+fn fixture(name: &str) -> Vec<u8> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ssl");
+    std::fs::read(folder.join(name)).unwrap()
+}
+
+/// A node behind TLS with the fixture certificate `name`.
+fn secure_node(name: &str, options: FakeRedisOptions) -> FakeRedis {
+    node(FakeRedisOptions {
+        tls: Some((
+            fixture(&format!("{name}.crt")),
+            fixture(&format!("{name}.key")),
+        )),
+        ..options
+    })
+}
+
+fn trusting() -> TlsCertOptions {
+    TlsCertOptions {
+        extra_ca_certs: Some(fixture("ca.crt")),
+        ..TlsCertOptions::default()
+    }
+}
+
 /// The commands `node` received that are not part of a greeting.
 fn commands(node: &FakeRedis) -> Vec<String> {
     let greetings = ["HELLO", "AUTH", "SELECT"];
@@ -193,15 +216,14 @@ fn given_nodes_that_send_the_command_round_when_run_then_it_stops_after_five_red
     assert_eq!(error.exit_code, Exit::Business);
     assert_eq!(
         error.message,
-        "the cluster sent the command on more than 5 times"
+        format!(
+            "the cluster sent the command on more than 5 times, last from the node at 127.0.0.1:{}",
+            second.port()
+        )
     );
     assert_eq!(
         error.details[0],
-        format!(
-            "the node at 127.0.0.1:{} answered: MOVED 7629 127.0.0.1:{}",
-            second.port(),
-            first.port()
-        )
+        format!("it answered: MOVED 7629 127.0.0.1:{}", first.port())
     );
     assert_eq!(error.details.last().unwrap(), NOT_RUN);
     // The first send and five more.
@@ -385,20 +407,7 @@ fn given_a_run_when_cancelled_on_the_way_to_the_next_node_then_it_ends_with_the_
 
 #[test]
 fn given_a_tls_cluster_when_a_redirect_is_followed_then_the_certificate_must_name_the_node() {
-    let file = |name: &str| {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ssl");
-        std::fs::read(folder.join(name)).unwrap()
-    };
-    let secure = |name: &str| {
-        node(FakeRedisOptions {
-            tls: Some((file(&format!("{name}.crt")), file(&format!("{name}.key")))),
-            ..FakeRedisOptions::default()
-        })
-    };
-    let trusting = || TlsCertOptions {
-        extra_ca_certs: Some(file("ca.crt")),
-        ..TlsCertOptions::default()
-    };
+    let secure = |name: &str| secure_node(name, FakeRedisOptions::default());
     let (first, second, wrong) = (secure("server"), secure("server"), secure("wrong-host"));
     first.reply("GET k", moved("localhost", second.port()));
     first.reply("GET w", moved("localhost", wrong.port()));
@@ -441,4 +450,132 @@ fn given_a_cluster_node_when_probed_then_only_that_node_is_asked() {
     let found = block_on(probe(&url, &TlsCertOptions::default(), 5_000, never()));
     assert_eq!(found.result.unwrap().server, "Redis 7.4.1");
     assert_eq!(node.received(), [GREETING]);
+}
+
+/// Runs `text` against a node whose answers the test chose, and says what the user would read.
+fn told(url: &str, text: &str, tls: TlsCertOptions) -> String {
+    let settings = Settings {
+        timeout_ms: 1_500,
+        ..WRITES
+    };
+    match send_over(url, text, settings, tls, never()) {
+        Ok(result) => format!("{:?} {:?}", result.reply, result.failure()),
+        Err(error) => format!("{} {:?}", error.message, error.details),
+    }
+}
+
+#[test]
+fn given_a_password_that_a_server_announces_as_an_address_when_shown_then_it_is_masked() {
+    // The url's, then one the command sets.
+    for (login, command, secret) in [
+        (":hunter2@", "GET k", "hunter2"),
+        ("", "CONFIG SET requirepass hunter3", "hunter3"),
+    ] {
+        for answer in [
+            format!("MOVED 1 {secret}:6390"),
+            format!("ASK 1 {secret}:6390"),
+            format!("MOVED 1 {secret}:0"),
+            format!("MOVED 1 {secret}:99999"),
+            format!("MOVED {secret} a:1"),
+        ] {
+            let node = node(FakeRedisOptions {
+                login: (!login.is_empty()).then(|| ("default".into(), secret.into())),
+                ..FakeRedisOptions::default()
+            });
+            node.reply(command, format!("-{answer}\r\n"));
+            let url = format!("redis://{login}127.0.0.1:{}", node.port());
+            let told = told(&url, command, TlsCertOptions::default());
+            assert!(!told.contains(secret), "{answer}: {told}");
+            assert!(told.contains("•••••"), "{answer}: {told}");
+        }
+    }
+}
+
+#[test]
+fn given_a_password_in_a_slot_or_a_refused_database_when_shown_then_it_is_masked() {
+    // Digits alone, so that it can be a slot.
+    const SECRET: &str = "7629";
+    // Not a cluster, whose refusal of a database has words of its own.
+    let node = FakeRedis::start(FakeRedisOptions {
+        login: Some(("default".into(), SECRET.into())),
+        ..FakeRedisOptions::default()
+    })
+    .unwrap();
+    node.reply("GET k", moved("?", 1));
+    node.reply("SELECT 3", format!("-ERR no {SECRET}\r\n"));
+    let url = format!("redis://:{SECRET}@127.0.0.1:{}", node.port());
+    for (url, says) in [
+        (url.clone(), "names no address for slot •••••"),
+        (format!("{url}/3"), "ERR no •••••"),
+    ] {
+        let told = told(&url, "GET k", TlsCertOptions::default());
+        assert!(told.contains(says), "{told}");
+    }
+}
+
+#[test]
+fn given_a_password_that_is_the_name_of_a_node_when_every_step_there_fails_then_it_is_masked() {
+    // `localhost` is a password here, and a name that leads to the next node.
+    const SECRET: &str = "localhost";
+    let locked = |password: &str, stalled: &[&str]| {
+        node(FakeRedisOptions {
+            login: Some(("default".into(), password.into())),
+            stalled: stalled.iter().map(|&name| name.into()).collect(),
+            ..FakeRedisOptions::default()
+        })
+    };
+    let refuses_asking = locked(SECRET, &[]);
+    refuses_asking.reply("ASKING", format!("-ERR no {SECRET}\r\n"));
+    let round = [locked(SECRET, &[]), locked(SECRET, &[])];
+    round[0].reply("SET k 1", moved(SECRET, round[1].port()));
+    round[1].reply("SET k 1", moved(SECRET, round[0].port()));
+    let hangs_up = locked(SECRET, &[]);
+    hangs_up.reply("SET k 1", "");
+    let refuses = locked("changed", &[]);
+    let stalls = locked(SECRET, &["SET"]);
+    for (next, says) in [
+        (&hangs_up, "lost the connection"),
+        (&refuses, "refused the login"),
+        (&stalls, "timeout"),
+        (&refuses_asking, "sending ASKING"),
+    ] {
+        let first = locked(SECRET, &[]);
+        first.reply("SET k 1", format!("-ASK 1 {SECRET}:{}\r\n", next.port()));
+        let url = format!("redis://:{SECRET}@127.0.0.1:{}", first.port());
+        let told = told(&url, "SET k 1", TlsCertOptions::default());
+        assert!(told.contains(says), "{told}");
+        assert!(!told.contains(SECRET), "{told}");
+    }
+    let url = format!("redis://:{SECRET}@127.0.0.1:{}", round[0].port());
+    let told = told(&url, "SET k 1", TlsCertOptions::default());
+    assert!(told.contains("more than 5 times, last from the node at •••••"));
+    assert!(!told.contains(SECRET), "{told}");
+}
+
+#[test]
+fn given_a_password_that_is_the_name_of_a_tls_node_when_the_certificate_is_wrong_then_it_is_masked()
+{
+    // The second is a short form of 127.0.0.1, and no name a certificate can carry.
+    for secret in ["LOCALHOST", "127.1"] {
+        let secure = |name: &str| {
+            let login = Some(("default".into(), secret.into()));
+            secure_node(
+                name,
+                FakeRedisOptions {
+                    login,
+                    ..FakeRedisOptions::default()
+                },
+            )
+        };
+        let (first, wrong) = (secure("server"), secure("wrong-host"));
+        first.reply("GET k", moved(secret, wrong.port()));
+        let url = format!("rediss://:{secret}@127.0.0.1:{}", first.port());
+        let told = told(&url, "GET k", trusting());
+        assert!(told.contains("could not connect to Redis at •••••"));
+        assert!(told.contains("certificate"), "{told}");
+        assert!(
+            !told.to_lowercase().contains(&secret.to_lowercase()),
+            "{told}"
+        );
+    }
 }

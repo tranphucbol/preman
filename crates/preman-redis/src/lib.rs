@@ -30,6 +30,7 @@ pub use command::{Command, CommandText, Fault, SyntaxError, parse};
 pub use probe::{Probe, ProbeOutcome, Tls, probe};
 pub use reply::Reply;
 
+use address::Secrets;
 use client::{Connection, OLDEST_PROTOCOL, rejected, unreachable};
 use cluster::{MAX_REDIRECTS, Redirect};
 use resp::Decoded;
@@ -135,17 +136,22 @@ pub async fn run(request: &Request, mut cancel: Cancel<'_>) -> Result<RedisResul
         Connection::open(&address, &request.tls, MAX_REPLY_BYTES),
     )
     .await??;
+    let passwords = command
+        .secrets()
+        .into_iter()
+        .chain(address.password.clone());
+    let secrets = Secrets::new(passwords.collect());
     let mut redirects = 0;
     let answer = loop {
         let answer = ask(request, &mut connection, &address, &limit, &mut cancel).await?;
-        let Some(redirect) = Redirect::read(&answer.reply) else {
+        let Some(redirect) = Redirect::read(&answer.reply, &secrets) else {
             break answer;
         };
         if redirects == MAX_REDIRECTS {
             return Err(redirect.too_many(&address));
         }
         redirects += 1;
-        let next = redirect.address(&address)?;
+        let next = redirect.address(&address, &secrets)?;
         connection = connect(
             &next,
             &limit,
@@ -155,6 +161,10 @@ pub async fn run(request: &Request, mut cancel: Cancel<'_>) -> Result<RedisResul
         .await?
         .map_err(|error| redirect.explain(error, &address, &next))?;
         address = next;
+    };
+    let answer = Decoded {
+        reply: cluster::without_secrets(answer.reply, &secrets),
+        ..answer
     };
     let reply = match connection.protocol {
         OLDEST_PROTOCOL => shape::shaped(answer.reply, command, answer.truncated),

@@ -66,6 +66,8 @@ kind it runs. Everything Redis lives in one engine crate, `preman-redis`. Plan 0
   sends a command a second time, a lost connection least of all. The next node gets the same login, TLS,
   database and masking, and what is left of the one timeout. The write check comes before the first
   connection and the command does not change on the way, so a redirect cannot pass it.
+- **What a server announces is shown masked.** A server can name anything as the next host, the url's
+  password too, and an error, the history and an agent would repeat it.
 - **The announced address is the only one tried.** A node inside Docker or behind NAT may announce one
   that this machine cannot reach. The error names it and the node that gave it. Trying the first host
   with the new port was weighed: it could reach another server, with the login and a write in hand.

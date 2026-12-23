@@ -98,7 +98,7 @@ impl Connection {
                 details.push(format!(
                     "selecting database {number}, which the connection url names"
                 ));
-                return Err(rejected(&error, details));
+                return Err(rejected(&masked(address, &error), details));
             }
         }
         Ok(connection)
@@ -158,7 +158,10 @@ impl Connection {
     pub async fn ask(&mut self, address: &Address) -> Result<(), PremanError> {
         match self.handshake(address, &["ASKING"]).await? {
             Ok(_) => Ok(()),
-            Err(error) => Err(rejected(&error, vec!["sending ASKING".to_owned()])),
+            Err(error) => Err(rejected(
+                &masked(address, &error),
+                vec!["sending ASKING".to_owned()],
+            )),
         }
     }
 
@@ -236,16 +239,19 @@ async fn secure(
     let name = ServerName::try_from(address.host.clone()).map_err(|_| {
         unreachable(
             address,
-            [format!(
+            [address.hide_host(&format!(
                 "\"{}\" is not a name a certificate can carry",
                 address.host
-            )],
+            ))],
         )
     })?;
     let stream = TlsConnector::from(Arc::new(config))
         .connect(name, tcp)
         .await
-        .map_err(|error| unreachable(address, tls_details(&error)))?;
+        .map_err(|error| {
+            let details = tls_details(&error);
+            unreachable(address, details.iter().map(|line| address.hide_host(line)))
+        })?;
     let version = stream
         .get_ref()
         .1
