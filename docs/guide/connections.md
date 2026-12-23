@@ -68,9 +68,9 @@ cannot send a request that names a connection, so one that must run in both keep
 | `url`   | Required. `redis://user:password@host:port/database`. `rediss://` uses TLS and checks the certificate |
 | `label` | A name to read                                                                                        |
 
-The port is `6379` and the database `0` when absent. A server with only a password takes
-`redis://:{{cachePw}}@localhost`. One node is used: Cluster redirects are not followed and Sentinel
-is not asked for the primary.
+The server must be Redis 5.0 or later. The port is `6379` and the database `0` when absent. A server
+with only a password takes `redis://:{{cachePw}}@localhost`; Redis 5 has no users, so it always does.
+One node is used: Cluster redirects are not followed and Sentinel is not asked for the primary.
 
 In the app, a Redis connection's form shows the url as a host, port, user, password, database number
 and TLS, which is off or verified. Pasting a `redis://` url into a new connection picks the type.
