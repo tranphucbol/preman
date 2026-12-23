@@ -295,6 +295,7 @@ fn run_args(request: &FlowRunRequest) -> FlowRunArgs {
         timeout_ms: request.timeout_ms.unwrap_or(defaults.timeout_ms),
         idle_ms: request.idle_ms.unwrap_or(defaults.idle_ms),
         until_output: request.until_output,
+        redis_read_only: request.redis_read_only,
         ..defaults
     }
 }
@@ -305,6 +306,7 @@ mod tests {
     use std::sync::mpsc;
 
     use preman_flow::wire::{FlowEvent, Position, StopReason};
+    use preman_redis_fake::{FakeRedis, FakeRedisOptions};
     use protocol::{EngineCall, EngineRequest, Intent, RunAcknowledgement};
 
     use super::*;
@@ -365,6 +367,33 @@ mod tests {
     fn given_two_engines_when_each_starts_its_first_run_then_their_ids_differ() {
         assert_ne!(run_id(1_000, 1), run_id(2_000, 1));
         assert!(run_id(1_000, 1).starts_with(FLOW_RUN_PREFIX));
+    }
+
+    #[test]
+    fn given_a_redis_request_that_may_write_when_the_window_runs_its_flow_then_it_is_sent() {
+        let server = FakeRedis::start(FakeRedisOptions::default()).expect("a fake server");
+        let (_dir, root) = http_fixture();
+        std::fs::create_dir_all(format!("{root}/.postman")).unwrap();
+        std::fs::write(
+            format!("{root}/.postman/connections.yaml"),
+            format!("cache:\n  kind: redis\n  url: redis://{}/0\n", server.address()),
+        )
+        .unwrap();
+        std::fs::write(
+            format!("{root}/postman/collections/admin/Echo Get Body.request.yaml"),
+            "$kind: redis-request\nname: Echo Get Body\nconnection: cache\ncommand: SET order:1 paid\nsettings:\n  mutationsEnabled: true\n",
+        )
+        .unwrap();
+        let (host, pushes) = host(&root);
+        let mut args = FlowRunRequest::new("postman/flows/nested.flow");
+        args.inputs.insert("http_url".to_owned(), "unused".into());
+        engine(&host, EngineCall::FlowRun { args });
+        until_done(&pushes);
+        assert!(
+            server.received().contains(&"SET order:1 paid".to_owned()),
+            "{:?}",
+            server.received()
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Saved connections
 
-A workspace keeps its databases and Kafka clusters in `.postman/connections.yaml`, and a request
+A workspace keeps its databases, Kafka clusters and Redis servers in `.postman/connections.yaml`, and a request
 names the one it runs on.
 [Decision 137](../decisions/137-connections-have-a-kind-and-kafka-is-one.md) explains why it is
 built this way.
@@ -22,6 +22,10 @@ orders_events:
   schemaRegistry:
     url: http://localhost:8081
   label: Order events
+order_cache:
+  kind: redis
+  url: "rediss://app:{{cachePw}}@localhost:6380/0"
+  label: Order cache
 ```
 
 An entry without a `kind` is a database: see [Querying a database](sql.md) for its url. The file is
@@ -57,10 +61,35 @@ and also sets its own `url`, `auth`, `settings.secureConnection`, `settings.stri
 A request that names no connection runs on the brokers it holds itself, in Postman's layout. Postman
 cannot send a request that names a connection, so one that must run in both keeps its own brokers.
 
+## Redis
+
+| Key     | Meaning                                                                                               |
+| ------- | ----------------------------------------------------------------------------------------------------- |
+| `url`   | Required. `redis://user:password@host:port/database`. `rediss://` uses TLS and checks the certificate |
+| `label` | A name to read                                                                                        |
+
+The port is `6379` and the database `0` when absent. A server with only a password takes
+`redis://:{{cachePw}}@localhost`. One node is used: Cluster redirects are not followed and Sentinel
+is not asked for the primary.
+
+In the app, a Redis connection's form shows the url as a host, port, user, password, database number
+and TLS, which is off or verified. Pasting a `redis://` url into a new connection picks the type.
+
+A `redis-request` names its connection in its `connection` key and holds one command:
+
+```yaml
+$kind: redis-request
+name: Order Fields
+connection: order_cache
+command: HGETALL order:{{orderId}}
+```
+
+See [Sending a Redis command](redis.md) for what it may send and how the reply reads.
+
 ## In the window
 
 The sidebar's **Connections** section lists every connection in the order of the file, each with
-its product's mark. `+` makes one: pick a database or Kafka, then fill the form. **Test** works on
+its product's mark. `+` makes one: pick a database, Kafka or Redis, then fill the form. **Test** works on
 what the form holds, before you save. A password written out in the file gets a warning and
 **Move to personal environment**, which leaves a variable in its place. A login written in the
 registry's url is masked but has to be moved by hand.
@@ -76,6 +105,7 @@ preman connections
 preman connections add orders_events --brokers localhost:9092 --tls verify \
   --sasl scram-sha-512 --username app --password '{{ordersEventsPw}}'
 preman connections test orders_events
+preman connections add order_cache --url 'rediss://app:{{cachePw}}@localhost:6380/0'
 preman connections edit orders_events --label "Order events"
 ```
 
@@ -94,7 +124,8 @@ A test reads its variables from the globals and the environment. A run reads the
 a connection whose variable is set on a collection runs, but its test says the variable is not set.
 
 The schema registry is asked separately: when it does not answer, its line says so and the test still
-passes, because the cluster is reachable.
+passes, because the cluster is reachable. For a database or a Redis server it says the server's
+version and the TLS facts.
 
 A test that cannot connect exits `2` with the server's own words, and names the variable the refused
 password came from.

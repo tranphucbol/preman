@@ -267,6 +267,7 @@ impl RequestDigest {
                     SentRequest::Kafka { read: Some(_), .. } => "CONSUME".to_owned(),
                     SentRequest::Kafka { read: None, .. } => "PRODUCE".to_owned(),
                     SentRequest::Sql { .. } => "SQL".to_owned(),
+                    SentRequest::Redis { .. } => "REDIS".to_owned(),
                 });
             }
             RunEvent::ResponseHead { head, .. } => {

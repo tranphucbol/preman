@@ -234,6 +234,20 @@ describe("the request editor", () => {
     });
   });
 
+  it("givenThePlusButton_whenARedisRequestIsPicked_thenTheEngineIsAskedForThatKind", async () => {
+    await open("Login");
+    await $("#create-node").click();
+    await expect($("#ask-dialog")).toBeDisplayed();
+    await $("label=Redis request").click();
+    await $("#ask-create-name").setValue("Profile Cache");
+    await $("#ask-submit").click();
+    await expect($("#ask-dialog")).not.toBeExisting();
+    expect(await lastIntent()).toEqual({
+      intent: "apply",
+      ops: [{ op: "create-request", parentId: COLLECTION_ID, name: "Profile Cache", kind: "redis-request" }],
+    });
+  });
+
   it("givenARow_whenRenamedFromItsMenu_thenTheDialogAsksAndTheRenameIsAnOp", async () => {
     await rightClick("Profile");
     await pickItem("Rename");

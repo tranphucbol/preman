@@ -357,6 +357,24 @@ fn given_existing_name_when_create_request_file_then_name_is_suffixed() {
 }
 
 #[test]
+fn given_a_redis_request_when_created_then_it_has_the_fields_the_editor_fills() {
+    let clone = clone_ws();
+
+    let created =
+        create_request_file(&payment(&clone.root, &[]), "Cart", RequestKind::Redis, None).unwrap();
+
+    let text = read(&created);
+    assert!(
+        text.starts_with("$kind: redis-request\nname: Cart\n"),
+        "{text}"
+    );
+    assert!(text.contains("connection: \"\"\ncommand: \"\"\n"), "{text}");
+    let catalog = build_catalog(&clone.root).unwrap();
+    let node = catalog.nodes.iter().find(|n| n.file == created).unwrap();
+    assert_eq!(node.protocol, Some(Protocol::Redis));
+}
+
+#[test]
 fn given_no_order_when_create_request_file_then_it_sorts_after_every_ordered_sibling() {
     let clone = clone_ws();
 
@@ -894,4 +912,39 @@ fn given_request_with_relative_location_when_duplicated_then_the_copy_names_the_
     let copy = duplicate_request_file(&payment(&clone.root, &["Ping.request.yaml"]), None).unwrap();
 
     assert!(read(&copy).contains(PING_LOCATION));
+}
+
+#[test]
+fn given_a_redis_command_in_a_block_when_it_and_a_later_field_are_edited_then_the_rest_stays() {
+    for block in ["|", "|-", ">-", "|+"] {
+        let clone = clone_ws();
+        let file = payment(&clone.root, &["Profile.request.yaml"]);
+        std::fs::write(
+            &file,
+            format!(
+                "$kind: redis-request\nname: Profile\ncommand: {block}\n  GET profile:1\nconnection: cache # shared\nsettings:\n  timeoutMs: 100\norder: 5\n"
+            ),
+        )
+        .unwrap();
+
+        edit_request_file(&file, &[set(vec![key("command")], json!("GET profile:2"))]).unwrap();
+        edit_request_file(&file, &[set(vec![key("connection")], json!("sessions"))]).unwrap();
+
+        assert_eq!(
+            yaml(&file),
+            json!({
+                "$kind": "redis-request",
+                "name": "Profile",
+                "command": "GET profile:2",
+                "connection": "sessions",
+                "settings": { "timeoutMs": 100.0 },
+                "order": 5.0,
+            }),
+            "{block}"
+        );
+        assert!(
+            read(&file).contains("connection: sessions # shared\n"),
+            "{block}"
+        );
+    }
 }

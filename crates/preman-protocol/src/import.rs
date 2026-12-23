@@ -40,6 +40,7 @@ impl ImportPlan {
             RequestKind::KafkaProducer => "PRODUCE".to_owned(),
             RequestKind::KafkaConsumer => "CONSUME".to_owned(),
             RequestKind::SqlRequest => "SQL".to_owned(),
+            RequestKind::RedisRequest => "REDIS".to_owned(),
         }
     }
 
@@ -48,7 +49,7 @@ impl ImportPlan {
         let key = match self.kind {
             RequestKind::GrpcRequest => "methodPath",
             RequestKind::HttpRequest | RequestKind::KafkaProducer | RequestKind::KafkaConsumer => "url",
-            RequestKind::SqlRequest => "connection",
+            RequestKind::SqlRequest | RequestKind::RedisRequest => "connection",
         };
         self.request
             .get(key)

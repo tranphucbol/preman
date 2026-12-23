@@ -363,10 +363,12 @@ pub(crate) fn rejected(message: &str, details: Vec<String>) -> PremanError {
         .with_details(details)
 }
 
+pub const WRITE_REFUSED: &str = "the statement changes data, and this request is read-only";
+
 /// A write in a request whose `mutationsEnabled` is off, refused before it is sent.
 pub(crate) fn refused_write() -> PremanError {
     rejected(
-        "the statement changes data, and this request is read-only",
+        WRITE_REFUSED,
         vec!["set settings.mutationsEnabled to true to run it in a transaction".to_owned()],
     )
 }

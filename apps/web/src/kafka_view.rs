@@ -53,7 +53,7 @@ const PARTITION_COLUMN: &str = "w-14 shrink-0 text-right";
 const OFFSET_COLUMN: &str = "w-20 shrink-0 text-right";
 const KEY_COLUMN: &str = "w-36 shrink-0";
 const COLUMN_HEAD: &str = "text-2xs text-ink-faint";
-const FIGURE: &str = "text-2xl font-medium text-ink tabular-nums";
+pub const FIGURE: &str = "text-2xl font-medium text-ink tabular-nums";
 const FIGURE_LABEL: &str = "text-2xs text-ink-dim";
 
 /// Why a read stopped, as the reader would say it.

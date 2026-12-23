@@ -1,0 +1,3 @@
+$kind: collection
+name: shop
+description: Redis requests on the shop's cache. Each holds one command.

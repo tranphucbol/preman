@@ -92,8 +92,11 @@ pub struct RunSelectionArgs {
     pub draft: Option<RunDraft>,
     /// What `timeout_ms` bounds on a streaming gRPC call (decision 8 of plan 037).
     pub stream_deadline: StreamDeadline,
-    /// What becomes of a SQL request's write once it ran (record 131).
+    /// What becomes of a SQL request's write once it ran (record 131). A Redis request has nothing
+    /// to roll back: only `Refuse` binds it (record 138).
     pub sql_writes: SqlWrites,
+    /// A Redis request is refused its write whatever its file says (record 138).
+    pub redis_read_only: bool,
 }
 
 /// What a SQL request with `settings.mutationsEnabled` does with the transaction its statement
@@ -236,6 +239,7 @@ struct Prepared {
     streams: Option<Arc<dyn StreamPort>>,
     reflections: Option<Arc<ReflectionCache>>,
     sql_writes: SqlWrites,
+    redis_read_only: bool,
     target: RunTarget,
     rows: Vec<IndexMap<String, String>>,
     iteration_count: Option<u32>,
@@ -271,6 +275,7 @@ impl Prepared {
             draft: self.draft.as_ref(),
             streams: self.streams.clone(),
             sql_writes: self.sql_writes,
+            redis_read_only: self.redis_read_only,
         }
     }
 }
@@ -374,6 +379,7 @@ fn prepare(args: &RunSelectionArgs, ports: RunPorts<'_>) -> Result<Prepared, Pre
         streams: ports.streams,
         reflections: ports.reflections,
         sql_writes: args.sql_writes,
+        redis_read_only: args.redis_read_only,
         target,
         rows,
         iteration_count: args.iteration_count,

@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use preman_errors::PremanError;
-use preman_sql_url::masked;
+use preman_sql_url::masked_broker;
 use rustls::KeyLog;
 
 use crate::client::{
@@ -63,7 +63,7 @@ pub async fn probe(options: ConnectOptions<'_>) -> Result<ClusterProbe, ProbeFai
                 .said()
                 .tried
                 .filter(|_| login_refused)
-                .map(|broker| masked(&broker));
+                .map(|broker| masked_broker(&broker));
             ProbeFailure {
                 error: failure.said(tried.as_deref().unwrap_or(&brokers), timeout, &heard),
                 login_refused,
@@ -78,7 +78,7 @@ pub async fn probe(options: ConnectOptions<'_>) -> Result<ClusterProbe, ProbeFai
             login_refused: false,
         })?;
     Ok(ClusterProbe {
-        reached: said.tried.map_or(brokers, |broker| masked(&broker)),
+        reached: said.tried.map_or(brokers, |broker| masked_broker(&broker)),
         brokers: said.brokers,
         topics: topics.len(),
         tls: version.0.lock().ok().and_then(|version| *version),

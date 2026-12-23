@@ -35,6 +35,8 @@ preman-postman = { path = "crates/preman-postman" }
 preman-protobuf = { path = "crates/preman-protobuf" }
 preman-history = { path = "crates/preman-history" }
 preman-protocol = { path = "crates/preman-protocol" }
+preman-redis = { path = "crates/preman-redis" }
+preman-redis-fake = { path = "crates/preman-redis-fake" }
 preman-report = { path = "crates/preman-report" }
 preman-runner = { path = "crates/preman-runner" }
 preman-scripts = { path = "crates/preman-scripts" }

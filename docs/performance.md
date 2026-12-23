@@ -79,8 +79,8 @@ Measured on an M4, release builds.
 | longest task in any of those               | ≤ 50ms          | within                       | `tests/e2e/specs/editor-perf.e2e.ts`  |
 | a 5MiB response, click to its first window | < 1000ms        | within                       | `tests/e2e/specs/editor-perf.e2e.ts`  |
 | total idle RSS, every process of the app   | ≤ 350MB\*\*     | 188-267MB in five processes  | `tests/e2e/perf/launch.e2e.ts`        |
-| the embedded page's wasm                   | ≤ 5.5MiB†       | 5,502,656B                   | `tests/e2e/perf/launch.e2e.ts`        |
-| the whole embedded page                    | ≤ 6.25MiB†      | 6,473,989B                   | `tests/e2e/perf/launch.e2e.ts`        |
+| the embedded page's wasm                   | ≤ 5.5MiB†       | 5,553,471B                   | `tests/e2e/perf/launch.e2e.ts`        |
+| the whole embedded page                    | ≤ 6.25MiB†      | 6,525,977B                   | `tests/e2e/perf/launch.e2e.ts`        |
 | theme switch                               | ≤ 16ms          | not asserted\*\*\*           |                                       |
 | density switch                             | ≤ 50ms          | not asserted\*\*\*           |                                       |
 | resource sampling, Resources tab shut      | zero reads      | not asserted\*\*\*           |                                       |
@@ -146,6 +146,10 @@ line raised again, 2026-12-23
 decision 130, before SQL landed, and no CI workflow weighs the page. Kafka connections add 63,141B
 of wasm, 5,502,656B, and 6,473,989B in all, 79,611B under the whole-page line, which holds. The
 line moves half a MiB, because 5.25MiB would sit less than 4% over the page; 5.5MiB is 4.8% over.
+
+Redis requests ([decision 138](decisions/138-a-redis-request-holds-one-command.md)) add 50,815B of
+wasm, 5,553,471B, and 51,988B in all, 6,525,977B, on top of the Kafka figures above. Both lines
+hold: 213,697B are left under the wasm line and 27,623B under the whole page.
 
 The mock's route table has no row for a workspace with no examples, which is the common case: a
 request without a `.resources` folder of examples costs one `stat`. The 1000-example row reads a

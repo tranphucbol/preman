@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use preman_errors::{Exit, PremanError};
-use preman_sql_url::masked;
+use preman_sql_url::masked_broker;
 use preman_tls::certs::TlsCertOptions;
 use rskafka::BackoffConfig;
 use rskafka::client::{Client, ClientBuilder, Credentials, SaslConfig};
@@ -98,7 +98,7 @@ pub struct ConnectOptions<'a> {
 pub(crate) fn shown_brokers(brokers: &[String]) -> String {
     brokers
         .iter()
-        .map(|broker| masked(broker))
+        .map(|broker| masked_broker(broker))
         .collect::<Vec<_>>()
         .join(", ")
 }

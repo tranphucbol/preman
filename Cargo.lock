@@ -5067,6 +5067,8 @@ dependencies = [
  "preman-mock-js",
  "preman-postman",
  "preman-protobuf",
+ "preman-redis",
+ "preman-redis-fake",
  "preman-report",
  "preman-runner",
  "preman-scripts",
@@ -5101,6 +5103,8 @@ dependencies = [
  "preman-mock",
  "preman-postman",
  "preman-protobuf",
+ "preman-redis",
+ "preman-redis-fake",
  "preman-scripts",
  "preman-sql",
  "preman-sql-url",
@@ -5178,6 +5182,7 @@ dependencies = [
  "preman-mock-js",
  "preman-postman",
  "preman-protocol",
+ "preman-redis-fake",
  "preman-report",
  "preman-runner",
  "preman-scripts",
@@ -5478,6 +5483,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "preman-redis"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "preman-connection",
+ "preman-errors",
+ "preman-redis-fake",
+ "preman-sql-url",
+ "preman-tls",
+ "preman-vars",
+ "rustls",
+ "rustls-pki-types",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
+name = "preman-redis-fake"
+version = "0.1.0"
+dependencies = [
+ "rustls",
+ "rustls-pki-types",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "preman-report"
 version = "0.1.0"
 dependencies = [
@@ -5512,6 +5546,8 @@ dependencies = [
  "preman-kafka",
  "preman-kafka-fake",
  "preman-protobuf",
+ "preman-redis",
+ "preman-redis-fake",
  "preman-scripts",
  "preman-sql",
  "preman-tls",

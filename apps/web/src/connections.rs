@@ -22,6 +22,7 @@ use crate::session::{Ask, Overlay, SessionStore};
 use crate::workspace::WorkspaceStore;
 
 const KAFKA_MARK: &str = "shrink-0 text-method-kafka";
+const REDIS_MARK: &str = "shrink-0 text-method-redis";
 
 /// A database's mark: the generic database glyph while the url names no database preman knows.
 pub fn database_mark(database: Option<&str>) -> Element {
@@ -33,6 +34,7 @@ pub fn connection_mark(kind: ConnectionKind, database: Option<&str>) -> Element 
     match kind {
         ConnectionKind::Sql => database_mark(database),
         ConnectionKind::Kafka => glyph(icons::KAFKA_REQUEST, ICON_SIZE, KAFKA_MARK),
+        ConnectionKind::Redis => glyph(icons::REDIS_REQUEST, ICON_SIZE, REDIS_MARK),
     }
 }
 

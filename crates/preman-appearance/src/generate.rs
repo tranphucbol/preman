@@ -230,6 +230,30 @@ const SQL: VerbHue = VerbHue {
         b: 18.0,
     },
 };
+/// Where `--color-method-redis` is looked for: the palette's pinks and roses (record 138).
+const REDIS_SOURCES: [&str; 5] = [
+    "syntax.base.keyword",
+    "syntax.tokens.tag",
+    "syntax.tokens.stringEscape",
+    "syntax.base.operator",
+    "pr.merged",
+];
+/// Redis's rose, chosen last and kept apart from the eight before it. Between PATCH's violet and
+/// DELETE's red, so the band, on either side of a hue of zero, ends short of both.
+const REDIS: VerbHue = VerbHue {
+    sources: &REDIS_SOURCES,
+    hue: (-0.55, 0.1),
+    seed_dark: Rgb {
+        r: 236.0,
+        g: 127.0,
+        b: 192.0,
+    },
+    seed_light: Rgb {
+        r: 176.0,
+        g: 30.0,
+        b: 107.0,
+    },
+};
 /// The chroma below which a palette colour is a grey whatever its hue says.
 const VERB_MIN_CHROMA: f64 = 0.06;
 /// The last search for a verb colour: every hue, at these chromas and this many lightnesses
@@ -554,7 +578,8 @@ pub fn brand_colours(surface: impl Fn(&str) -> Rgb) -> [String; BRAND_TOKENS.len
 /// A verb colour chosen after the six and never moving them: the palette's colour in the verb's
 /// band if it stands apart from every colour already taken, else the colour nearest it (or the
 /// verb's seed, when the palette has none) among its legible moves and every hue of the readable
-/// band that does. `--color-method-kafka` is chosen first, then `--color-method-sql` apart from it.
+/// band that does. `--color-method-kafka` is chosen first, then `--color-method-sql` apart from it
+/// and `--color-method-redis` apart from both.
 fn verb_colour(colors: &Value, taken: &[Rgb], sep: &Separator, lighter: bool, verb: &VerbHue) -> Result<Rgb, String> {
     // Measured as the hex it will be written as, so the audit reads the distance the search did.
     let settle = |c: Rgb| rgb(&to_hex(c));
@@ -904,7 +929,9 @@ pub fn convert(palette: &Value, overrides: &Overrides) -> Result<Theme, String> 
     let kafka = verb_colour(colors, &taken, &sep, lighter, &KAFKA)?;
     taken.push(rgb(&to_hex(kafka)));
     let sql = verb_colour(colors, &taken, &sep, lighter, &SQL)?;
-    let mut verb_hex: [Cow<'static, str>; VERB_TOKENS.len()] = [text(to_hex(kafka)), text(to_hex(sql))];
+    taken.push(rgb(&to_hex(sql)));
+    let redis = verb_colour(colors, &taken, &sep, lighter, &REDIS)?;
+    let mut verb_hex: [Cow<'static, str>; VERB_TOKENS.len()] = [kafka, sql, redis].map(|c| text(to_hex(c)));
     apply_overrides(
         &VERB_TOKENS,
         &mut verb_hex,
@@ -1076,6 +1103,11 @@ mod tests {
     #[test]
     fn given_preman_dark_when_its_sql_verb_is_read_then_it_is_its_lime() {
         assert_eq!(crate::themes::preman_dark().color("method-sql"), Some("#b8d86b"));
+    }
+
+    #[test]
+    fn given_preman_dark_when_its_redis_verb_is_read_then_it_is_its_rose() {
+        assert_eq!(crate::themes::preman_dark().color("method-redis"), Some("#ec7fc0"));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use preman_errors::PremanError;
 use preman_workspace::connections::{Connection, change_connection, load_connections};
 use serde::Serialize;
 
-use super::{ConnectionUse, VariableSource, delete, places, read, save, used_by};
+use super::{ConnectionUse, VariableSource, check_written, delete, places, read, save, used_by};
 
 /// One connection as it may be shown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -77,6 +77,7 @@ pub fn edit(
 ) -> Result<(), PremanError> {
     change_connection(root, name, |saved| {
         let spec = fields.apply(Some(&saved.spec))?;
+        check_written(&spec, Some(&saved.spec))?;
         if fields.is_empty() && label.is_none() {
             return Err(PremanError::new(format!(
                 "nothing to change on the connection \"{name}\""

@@ -23,6 +23,7 @@ preman-kafka.workspace = true
 preman-mock = { path = "../preman-mock", default-features = false, features = ["engine"] }
 preman-postman.workspace = true
 preman-protobuf.workspace = true
+preman-redis.workspace = true
 preman-scripts.workspace = true
 preman-sql.workspace = true
 preman-sql-url.workspace = true
@@ -45,6 +46,7 @@ preman-kafka-fake.workspace = true
 futures.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
 tempfile.workspace = true
+preman-redis-fake.workspace = true
 
 [lints]
 workspace = true

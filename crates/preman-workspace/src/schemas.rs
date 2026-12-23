@@ -342,8 +342,35 @@ pub static KAFKA_CONNECTION: Schema = Object(&[
     optional("label", Str),
 ]);
 
+/// A Redis server's entry (record 138).
+pub static REDIS_CONNECTION: Schema = Object(&[
+    field("kind", Str),
+    field("url", Str),
+    optional("label", Str),
+]);
+
 /// What can be read of an entry whose `kind` this preman does not know.
 pub static UNKNOWN_CONNECTION: Schema = Object(&[field("kind", Str)]);
+
+/// preman's own `redis-request` (record 138): the one command a run sends, as redis-cli reads it, and
+/// the connection it goes to. Postman has no Redis kind.
+pub static REDIS_REQUEST: Schema = Object(&[
+    field("$kind", Literal("redis-request")),
+    optional("id", Str),
+    field("name", Str),
+    optional("description", Str),
+    field("connection", Str),
+    default("command", Str, DefaultStr("")),
+    optional(
+        "settings",
+        Object(&[
+            optional("timeoutMs", Num),
+            optional("mutationsEnabled", Bool),
+        ]),
+    ),
+    optional("scripts", Array(&SCRIPT)),
+    optional("order", Num),
+]);
 
 /// Postman's v3 `http-example` file (plan mock-server, decision 2). `request` is what the
 /// example was saved from; `response` is what a mock answers. `statusCode` is the one field a

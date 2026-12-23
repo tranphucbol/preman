@@ -2,7 +2,7 @@
 
 use preman_protobuf::json::parse;
 use preman_protobuf::jsval::js_number;
-use preman_runner::outcome::{KafkaRunOutcome, KafkaWritten, SqlRunOutcome};
+use preman_runner::outcome::{KafkaRunOutcome, KafkaWritten, RedisRunOutcome, SqlRunOutcome};
 use preman_runner::{GroupRunItem, GroupRunOutcome, GrpcRunOutcome, HttpRunOutcome, RunOutcome};
 use preman_scripts::tests::{TestSummary, count_tests};
 use preman_workspace::files::ScriptOrigin;
@@ -78,6 +78,9 @@ fn common(outcome: &RunOutcome) -> Map<String, Value> {
             None => json!({ "brokers": kafka.brokers }),
         },
         RunOutcome::Sql(sql) => json!({ "connection": sql.connection, "url": sql.url }),
+        RunOutcome::Redis(redis) => {
+            json!({ "connection": redis.connection, "url": redis.url })
+        }
     };
     let console: Vec<Value> = report
         .console_lines
@@ -191,6 +194,28 @@ fn sql_fields(outcome: &SqlRunOutcome, out: &mut Map<String, Value>) {
     out.insert("result".into(), result.body());
 }
 
+/// A Redis run's command, and its reply with the types JSON cannot tell apart named (record 138).
+fn redis_fields(outcome: &RedisRunOutcome, out: &mut Map<String, Value>) {
+    out.insert("ok".into(), outcome.failure.is_none().into());
+    out.insert(
+        "failure".into(),
+        outcome.failure.as_ref().map_or(
+            Value::Null,
+            |failure| json!({ "message": failure.message, "details": failure.details }),
+        ),
+    );
+    out.insert("durationMs".into(), duration(outcome.duration_ms));
+    out.insert("command".into(), outcome.command.clone().into());
+    out.insert("status".into(), outcome.status().into());
+    out.insert(
+        "result".into(),
+        outcome
+            .result
+            .as_ref()
+            .map_or(Value::Null, |result| result.body()),
+    );
+}
+
 fn kafka_fields(outcome: &KafkaRunOutcome, out: &mut Map<String, Value>) {
     out.insert("ok".into(), outcome.failure.is_none().into());
     out.insert(
@@ -278,6 +303,7 @@ pub fn to_json_report(outcome: &RunOutcome) -> Value {
         RunOutcome::Http(http) => http_fields(http, &mut out),
         RunOutcome::Kafka(kafka) => kafka_fields(kafka, &mut out),
         RunOutcome::Sql(sql) => sql_fields(sql, &mut out),
+        RunOutcome::Redis(redis) => redis_fields(redis, &mut out),
     }
     Value::Object(out)
 }

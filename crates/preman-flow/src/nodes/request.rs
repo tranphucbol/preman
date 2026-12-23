@@ -402,6 +402,14 @@ impl RequestNode {
                 "time": sql.duration_ms,
                 "tests": tests,
             }),
+            // The body is the reply, as the request's own scripts saw it.
+            RunOutcome::Redis(redis) => json!({
+                "status": redis.status(),
+                "headers": {},
+                "body": redis.value(),
+                "time": redis.duration_ms,
+                "tests": tests,
+            }),
         })
     }
 }
@@ -431,6 +439,10 @@ fn failure_message(outcome: &RunOutcome) -> String {
             .as_ref()
             .map_or_else(String::new, |failure| failure.message.clone()),
         RunOutcome::Sql(sql) => sql
+            .failure
+            .as_ref()
+            .map_or_else(String::new, |failure| failure.message.clone()),
+        RunOutcome::Redis(redis) => redis
             .failure
             .as_ref()
             .map_or_else(String::new, |failure| failure.message.clone()),

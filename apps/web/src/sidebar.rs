@@ -23,7 +23,7 @@ use crate::flow_editor::CANVAS_SELECTOR as FLOW_CANVAS;
 use crate::icons::{self, CARET_SIZE, ICON_SIZE, MARK_SIZE, glyph};
 use crate::layout::LayoutStore;
 use crate::menu::{ContextMenu, Entry};
-use crate::method::{GRPC_LABEL, KAFKA_CLASS, UNSUPPORTED_LABEL, Verb, kind_glyph, verb};
+use crate::method::{GRPC_LABEL, KAFKA_CLASS, REDIS_CLASS, REDIS_LABEL, UNSUPPORTED_LABEL, Verb, kind_glyph, verb};
 use crate::model::git::{self, GitDecoration};
 use crate::model::opening::{SKELETON_DELAY_MS, skeleton_row_count, skeleton_widths};
 use crate::model::order::{DropSide, resolve_drop};
@@ -376,12 +376,13 @@ fn draft_of(store: WorkspaceStore, node_id: &str) -> Option<Draft> {
 }
 
 /// The kinds a group's New request submenu makes, in the `+` form's order.
-const NEW_REQUEST_KINDS: [(RequestKind, &str); 5] = [
+const NEW_REQUEST_KINDS: [(RequestKind, &str); 6] = [
     (RequestKind::HttpRequest, "HTTP"),
     (RequestKind::GrpcRequest, "gRPC"),
     (RequestKind::KafkaProducer, "Kafka producer"),
     (RequestKind::KafkaConsumer, "Kafka consumer"),
     (RequestKind::SqlRequest, "SQL"),
+    (RequestKind::RedisRequest, "Redis"),
 ];
 
 /// The title of the dialog that names a request the submenu makes.
@@ -392,6 +393,7 @@ fn new_request_title(kind: RequestKind) -> &'static str {
         RequestKind::KafkaProducer => "New Kafka producer",
         RequestKind::KafkaConsumer => "New Kafka consumer",
         RequestKind::SqlRequest => "New SQL request",
+        RequestKind::RedisRequest => "New Redis request",
     }
 }
 
@@ -997,6 +999,7 @@ fn TreeView() -> Element {
                             Verb::Grpc => rsx! { span { class: "font-mono text-2xs text-method-grpc", "{GRPC_LABEL}" } },
                             Verb::Kafka { label } => rsx! { span { class: "font-mono text-2xs {KAFKA_CLASS}", "{label}" } },
                             Verb::Sql => rsx! { SqlMarkGlyph { node_id: node.id.clone(), class: "" } },
+                            Verb::Redis => rsx! { span { class: "font-mono text-2xs {REDIS_CLASS}", "{REDIS_LABEL}" } },
                             Verb::Http { label, class } => rsx! { span { class: "font-mono text-2xs uppercase {class}", "{label}" } },
                         }
                     }

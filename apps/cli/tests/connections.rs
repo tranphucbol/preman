@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use preman_kafka_fake::{FakeBroker, FakeBrokerOptions, FakeRegistry};
+use preman_redis_fake::{FakeRedis, FakeRedisOptions};
 
 const TOPIC: &str = "orders";
 const USER: &str = "app";
@@ -183,6 +184,51 @@ fn given_a_password_with_a_slash_when_shown_listed_or_tested_then_no_piece_of_it
         "{printed}"
     );
     for piece in ["app:sl", "sl/", "ash", "sl%2F"] {
+        assert!(!printed.contains(piece), "{piece}: {printed}");
+    }
+}
+
+/// A password in each place a Redis url can hold one, a mistaken one too.
+const URL_SHAPES: [(&str, &str, &str); 8] = [
+    ("auth", "redis", "redis://127.0.0.1:1/0?auth=SEC"),
+    ("encoded", "redis", "rediss://127.0.0.1:1/0?p%61ssword=zq9"),
+    ("fragment", "redis", "redis://127.0.0.1:1/0#SEC"),
+    ("slash", "redis", "rediss://app:SEC/zq9@127.0.0.1:1"),
+    ("lone", "redis", "redis://SEC@127.0.0.1:1"),
+    ("forgotten", "redis", "redis://app:SEC/zq9"),
+    ("database", "sql", "mysql://app:SEC/zq9"),
+    ("server", "sql", "postgres://app:zq9"),
+];
+
+#[test]
+fn given_a_url_with_its_password_in_any_place_when_printed_then_no_piece_of_it_shows() {
+    let ws = Workspace::new();
+    let entries: String = URL_SHAPES
+        .iter()
+        .map(|(name, kind, url)| format!("{name}:\n  kind: {kind}\n  url: '{url}'\n"))
+        .collect();
+    std::fs::create_dir_all(ws.path(".postman")).expect(".postman");
+    std::fs::write(ws.path(".postman/connections.yaml"), entries).expect("connections.yaml");
+
+    let mut printed = ws.preman(0, &["connections"]);
+    printed += &ws.preman(0, &["connections", "--json"]);
+    for (name, _, _) in URL_SHAPES {
+        let shown = ws.preman(0, &["connections", "show", name]);
+        assert!(shown.contains(MASK), "{name}: {shown}");
+        printed += &shown;
+        printed += &ws.preman(0, &["connections", "show", name, "--json"]);
+        for arguments in [
+            &["connections", "test", name][..],
+            &["connections", "test", name, "--json"],
+        ] {
+            let tested = ws.output(arguments);
+            assert!(!tested.status.success(), "{name}");
+            printed += &String::from_utf8_lossy(&tested.stdout);
+            printed += &String::from_utf8_lossy(&tested.stderr);
+        }
+    }
+
+    for piece in ["SEC", "zq9"] {
         assert!(!printed.contains(piece), "{piece}: {printed}");
     }
 }
@@ -415,4 +461,74 @@ fn given_several_premans_at_once_when_each_adds_then_every_connection_is_kept() 
         .map(|entry| entry.expect("an entry").file_name())
         .collect();
     assert_eq!(left, ["connections.yaml"]);
+}
+
+#[test]
+fn given_a_redis_connection_when_added_tested_and_edited_then_its_kind_is_read_from_its_url() {
+    let ws = Workspace::new();
+    let server = FakeRedis::start(FakeRedisOptions {
+        login: Some((USER.to_owned(), PASSWORD.to_owned())),
+        ..FakeRedisOptions::default()
+    })
+    .expect("the fake server starts");
+    let url = format!("redis://{USER}:{PASSWORD}@{}/2", server.address());
+    let added = ws.preman(0, &["connections", "add", "cache", "--url", &url]);
+    assert!(!added.contains(PASSWORD), "{added}");
+    assert_eq!(ws.file(), format!("cache:\n  kind: redis\n  url: {url}\n"));
+
+    let listed = ws.preman(0, &["connections"]);
+    assert!(
+        listed.contains(&format!("cache  Redis  {}", server.address())),
+        "{listed}"
+    );
+    let tested = ws.preman(0, &["connections", "test", "cache"]);
+    assert!(tested.starts_with("connected cache"), "{tested}");
+    assert!(tested.contains("Redis 7.4.1"), "{tested}");
+
+    let wrong = format!("redis://{USER}:wr0ng@{}/2", server.address());
+    ws.preman(0, &["connections", "edit", "cache", "--url", &wrong]);
+    let refused = ws.preman(2, &["connections", "test", "cache"]);
+    assert!(refused.contains("refused the login"), "{refused}");
+    assert!(!refused.contains("wr0ng"), "{refused}");
+    let brokers = ws.preman(
+        1,
+        &[
+            "connections",
+            "edit",
+            "cache",
+            "--brokers",
+            "localhost:9092",
+        ],
+    );
+    assert!(
+        brokers.contains("a Redis connection has no brokers"),
+        "{brokers}"
+    );
+}
+
+#[test]
+fn given_a_redis_url_no_run_can_read_when_a_connection_is_edited_then_it_is_refused_like_an_add() {
+    let ws = Workspace::new();
+    let url = "redis://127.0.0.1:1/0";
+    ws.preman(0, &["connections", "add", "good", "--url", url]);
+    let before = ws.file();
+    let added = ws.preman(
+        1,
+        &["connections", "add", "bad", "--url", "redis://h/notadb"],
+    );
+    let edited = ws.preman(
+        1,
+        &["connections", "edit", "good", "--url", "redis://h/notadb"],
+    );
+    assert_eq!(added.replace("bad", "good"), edited.replace("bad", "good"));
+    assert_eq!(ws.file(), before);
+
+    let stored = "redis://127.0.0.1:1/notadb";
+    std::fs::write(
+        ws.path(".postman/connections.yaml"),
+        format!("old:\n  kind: redis\n  url: {stored}\n"),
+    )
+    .expect("a stored mistake");
+    ws.preman(0, &["connections", "edit", "old", "--label", "Queue"]);
+    assert!(ws.file().contains(stored), "{}", ws.file());
 }

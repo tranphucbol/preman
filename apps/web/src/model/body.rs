@@ -36,6 +36,8 @@ pub enum CodeLanguage {
     Xml,
     /// A SQL request's query, with its `{{tokens}}` painted (record 131).
     Sql,
+    /// A Redis request's command, painted the same way (record 138).
+    Redis,
     Shell,
     Text,
 }
@@ -51,6 +53,7 @@ impl CodeLanguage {
             Self::Fql => "fql",
             Self::Xml => "xml",
             Self::Sql => "sql",
+            Self::Redis => "redis",
             Self::Shell => "shell",
             Self::Text => "text",
         }

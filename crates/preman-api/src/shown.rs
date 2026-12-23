@@ -2,12 +2,15 @@
 //! enough: a password's own `/` or `@` changes where the text seems to end, and one variable can
 //! hold a user and its password, or serve as both. So each variable is masked before it is read.
 
-use preman_sql_url::{Database, MASKED_PASSWORD, masked_login, password_tokens, token_names};
+use preman_sql_url::{
+    Database, MASKED_PASSWORD, is_port, masked_login, password_tokens, port_tokens, token_names,
+};
 use preman_vars::store::{Scope, VariableStore};
 
 use crate::variables::scope_holding;
 
 const PASSWORD_FIELD_END: &str = "password";
+const BROKERS_FIELD: &str = "brokers";
 const SCHEME_END: &str = "://";
 const TOKEN_OPEN: &str = "{{";
 const LOGIN_END: char = '@';
@@ -20,11 +23,13 @@ const IPV6_START: char = '[';
 pub(crate) fn shown_store(store: &VariableStore, texts: &[(&str, String)]) -> VariableStore {
     let mut secret: Vec<String> = Vec::new();
     let mut read: Vec<String> = Vec::new();
+    // A broker holds no login, so what stands as its port is never a password.
+    let ports = !texts.iter().any(|(field, _)| *field == BROKERS_FIELD);
     for (field, text) in texts {
         if field.ends_with(PASSWORD_FIELD_END) {
             learn(&mut secret, token_names(text));
         } else {
-            learn(&mut secret, secret_tokens(store, text));
+            learn(&mut secret, secret_tokens(store, text, ports));
         }
         learn(&mut read, token_names(text));
     }
@@ -32,7 +37,7 @@ pub(crate) fn shown_store(store: &VariableStore, texts: &[(&str, String)]) -> Va
     while at < read.len() {
         if let Some(value) = store.get(&read[at]) {
             learn(&mut read, token_names(value));
-            learn(&mut secret, secret_tokens(store, value));
+            learn(&mut secret, secret_tokens(store, value, ports));
         }
         at += 1;
     }
@@ -73,9 +78,17 @@ fn learn(known: &mut Vec<String>, tokens: Vec<String>) {
     }
 }
 
-/// The tokens of `text` that stand for a password, or for a user and its password in one.
-fn secret_tokens(store: &VariableStore, text: &str) -> Vec<String> {
+/// The tokens of `text` that stand for a password, or for a user and its password in one. With
+/// `ports`, also those standing for a port that is no number.
+fn secret_tokens(store: &VariableStore, text: &str, ports: bool) -> Vec<String> {
     let mut tokens = password_tokens(text);
+    if ports {
+        tokens.extend(
+            port_tokens(text)
+                .into_iter()
+                .filter(|token| store.get(token).is_some_and(|value| !is_port(value))),
+        );
+    }
     if let Some(end) = text.rfind(LOGIN_END) {
         tokens.extend(token_names(&text[..end]).into_iter().filter(|token| {
             store
@@ -87,11 +100,10 @@ fn secret_tokens(store: &VariableStore, text: &str) -> Vec<String> {
 }
 
 fn shown_value(value: &str) -> String {
-    let masked = masked_login(value);
-    if masked == value && is_login(value) {
+    if !value.contains(LOGIN_END) && is_login(value) {
         return MASKED_PASSWORD.to_owned();
     }
-    masked
+    masked_login(value)
 }
 
 /// Whether `value` reads as `user:password` rather than as an address or a url.
@@ -155,6 +167,21 @@ mod tests {
             shown("https://key:SEC/ret@registry", &[("url", "{{x}}")]).as_deref(),
             Some("https://key:•••••@registry")
         );
+    }
+
+    #[test]
+    fn given_a_port_from_a_variable_when_shown_then_only_a_databases_that_is_no_number_is_masked() {
+        for (value, field, text, expected) in [
+            ("hunter2", "url", "mysql://app:{{x}}", MASKED_PASSWORD),
+            ("3306", "url", "mysql://db:{{x}}/shop", "3306"),
+            ("hunter2", "brokers", "broker-1:{{x}}", "hunter2"),
+        ] {
+            assert_eq!(
+                shown(value, &[(field, text)]).as_deref(),
+                Some(expected),
+                "{value} in {text}"
+            );
+        }
     }
 
     #[test]

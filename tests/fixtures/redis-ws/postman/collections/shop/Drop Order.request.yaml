@@ -1,0 +1,5 @@
+$kind: redis-request
+name: Drop Order
+connection: cache
+command: DEL order:{{orderId}}
+order: 3000

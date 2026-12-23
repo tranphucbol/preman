@@ -9,7 +9,7 @@ use preman_yaml::check::{Issue, Schema, safe_parse};
 use preman_yaml::{Map, Value};
 
 use super::js;
-use super::schemas::{KAFKA_CONNECTION, SQL_CONNECTION, UNKNOWN_CONNECTION};
+use super::schemas::{KAFKA_CONNECTION, REDIS_CONNECTION, SQL_CONNECTION, UNKNOWN_CONNECTION};
 
 const KIND_KEY: &str = "kind";
 const LABEL_KEY: &str = "label";
@@ -18,6 +18,7 @@ fn schema_of(kind: ConnectionKind) -> &'static Schema {
     match kind {
         ConnectionKind::Sql => &SQL_CONNECTION,
         ConnectionKind::Kafka => &KAFKA_CONNECTION,
+        ConnectionKind::Redis => &REDIS_CONNECTION,
     }
 }
 

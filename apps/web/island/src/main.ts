@@ -42,6 +42,7 @@ import { HIGHLIGHT_STYLE } from "./ui/highlight.js";
 import { fql } from "./ui/fql.js";
 import { scriptJavascript, setScriptContext } from "./ui/script.js";
 import { shellCommand } from "./ui/shell.js";
+import { redisTemplate } from "./ui/redis.js";
 import { sqlTemplate } from "./ui/sql.js";
 import {
   jsonTemplate,
@@ -74,6 +75,7 @@ const LANGUAGE_EXTENSION: Record<Language, (unresolved?: StateField<UnresolvedNa
   fql: () => fql(),
   xml: () => xml(),
   sql: (unresolved) => sqlTemplate(unresolved),
+  redis: (unresolved) => redisTemplate(unresolved),
   shell: () => shellCommand,
   text: () => [],
 };

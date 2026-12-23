@@ -83,6 +83,7 @@ its next call.
   handle; `wait_run` picks up a run that was still going.
 - `run` and `send_tab` run a [SQL request](sql.md) read-only: a statement that changes data is
   refused, even when the request allows writes.
+- Over MCP a [Redis request](redis.md) is always read-only, whatever its settings say.
 - `run` takes an optional `purpose`: one line on why the agent is sending it, shown beside the run in
   the app's [History](history.md).
 - `list_history` lists what was sent in a workspace, newest first, by the user and by agents, and

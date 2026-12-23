@@ -270,6 +270,7 @@ fn CallDetail(request: RequestRun) -> Element {
         Some(SentRequest::Sql { query, params, .. }) => {
             ("Bound values", crate::model::history::sql_params(params), query.clone())
         }
+        Some(SentRequest::Redis { command, .. }) => ("Request headers", HeaderPairs::new(), command.clone()),
         None => ("Request headers", HeaderPairs::new(), String::new()),
     };
     let response_headers = request

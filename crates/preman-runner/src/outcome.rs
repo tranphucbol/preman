@@ -219,6 +219,41 @@ impl SqlRunOutcome {
     }
 }
 
+/// A `redis-request` run (record 138).
+#[derive(Debug, Clone)]
+pub struct RedisRunOutcome {
+    pub report: RunReport,
+    /// The connection's name in `.postman/connections.yaml`.
+    pub connection: String,
+    /// Its url, resolved, with the password masked.
+    pub url: String,
+    /// The command as sent, its tokens placed and any password in it masked.
+    pub command: String,
+    /// The server's reply; `None` when it answered with an error, was not reached, or preman
+    /// refused to send the command.
+    pub result: Option<preman_redis::RedisResult>,
+    pub failure: Option<PremanError>,
+    pub duration_ms: f64,
+}
+
+impl RedisRunOutcome {
+    /// `OK`, or `ERROR` when there is no reply.
+    pub fn status(&self) -> &'static str {
+        if self.result.is_some() {
+            crate::sql::OK_STATUS
+        } else {
+            crate::sql::ERROR_STATUS
+        }
+    }
+
+    /// The reply as `pm.response.json()` gave it; `null` without one.
+    pub fn value(&self) -> Value {
+        self.result
+            .as_ref()
+            .map_or(Value::Null, preman_redis::RedisResult::value)
+    }
+}
+
 /// `RunOutcome`: discriminated on the protocol rather than flattened, because an HTTP run has
 /// no `methodPath`, `schemaSource` or `return_code`.
 #[derive(Debug, Clone)]
@@ -227,6 +262,7 @@ pub enum RunOutcome {
     Http(Box<HttpRunOutcome>),
     Kafka(Box<KafkaRunOutcome>),
     Sql(Box<SqlRunOutcome>),
+    Redis(Box<RedisRunOutcome>),
 }
 
 impl RunOutcome {
@@ -236,6 +272,7 @@ impl RunOutcome {
             Self::Http(outcome) => &outcome.report,
             Self::Kafka(outcome) => &outcome.report,
             Self::Sql(outcome) => &outcome.report,
+            Self::Redis(outcome) => &outcome.report,
         }
     }
 
@@ -243,13 +280,14 @@ impl RunOutcome {
         self.report().exit_code
     }
 
-    /// `"grpc"`, `"http"`, `"kafka"` or `"sql"`.
+    /// `"grpc"`, `"http"`, `"kafka"`, `"sql"` or `"redis"`.
     pub fn protocol(&self) -> &'static str {
         match self {
             Self::Grpc(_) => "grpc",
             Self::Http(_) => "http",
             Self::Kafka(_) => "kafka",
             Self::Sql(_) => "sql",
+            Self::Redis(_) => "redis",
         }
     }
 
@@ -257,7 +295,7 @@ impl RunOutcome {
     pub fn return_code(&self) -> Option<&str> {
         match self {
             Self::Grpc(outcome) => outcome.return_code.as_deref(),
-            Self::Http(_) | Self::Kafka(_) | Self::Sql(_) => None,
+            Self::Http(_) | Self::Kafka(_) | Self::Sql(_) | Self::Redis(_) => None,
         }
     }
 }

@@ -12,6 +12,7 @@
 mod facts;
 mod fields;
 mod kafka;
+mod redis;
 mod sql;
 pub mod url_login;
 
@@ -22,6 +23,7 @@ use serde::{Deserialize, Serialize};
 pub use facts::{ConnectionFacts, FactRow, RegistryFacts};
 pub use fields::{ConnectionFields, TLS_MODES};
 pub use kafka::{KafkaConnection, KafkaSasl, SASL_MECHANISMS, SchemaRegistry};
+pub use redis::RedisConnection;
 pub use sql::SqlConnection;
 
 /// What a connection reaches, as the `kind` of its entry names it. An entry without a `kind` is
@@ -31,16 +33,22 @@ pub use sql::SqlConnection;
 pub enum ConnectionKind {
     Sql,
     Kafka,
+    Redis,
 }
 
 impl ConnectionKind {
-    pub const ALL: [ConnectionKind; 2] = [ConnectionKind::Sql, ConnectionKind::Kafka];
+    pub const ALL: [ConnectionKind; 3] = [
+        ConnectionKind::Sql,
+        ConnectionKind::Kafka,
+        ConnectionKind::Redis,
+    ];
 
     /// As `kind` writes it.
     pub fn name(self) -> &'static str {
         match self {
             ConnectionKind::Sql => "sql",
             ConnectionKind::Kafka => "kafka",
+            ConnectionKind::Redis => "redis",
         }
     }
 
@@ -53,6 +61,7 @@ impl ConnectionKind {
         match self {
             ConnectionKind::Sql => "SQL",
             ConnectionKind::Kafka => "Kafka",
+            ConnectionKind::Redis => "Redis",
         }
     }
 
@@ -61,6 +70,7 @@ impl ConnectionKind {
         match self {
             ConnectionKind::Sql => "sql-request",
             ConnectionKind::Kafka => "kafka-request",
+            ConnectionKind::Redis => "redis-request",
         }
     }
 
@@ -68,7 +78,7 @@ impl ConnectionKind {
     /// know, so there the name sits under `preman` with preman's other additions.
     pub fn request_field(self) -> &'static [&'static str] {
         match self {
-            ConnectionKind::Sql => &["connection"],
+            ConnectionKind::Sql | ConnectionKind::Redis => &["connection"],
             ConnectionKind::Kafka => &["preman", "connection"],
         }
     }
@@ -78,6 +88,7 @@ impl ConnectionKind {
         match self {
             ConnectionKind::Sql => "a url",
             ConnectionKind::Kafka => "kind: kafka and its brokers",
+            ConnectionKind::Redis => "kind: redis and a url",
         }
     }
 }
@@ -89,6 +100,7 @@ impl ConnectionKind {
 pub enum ConnectionSpec {
     Sql(SqlConnection),
     Kafka(KafkaConnection),
+    Redis(RedisConnection),
     /// A `kind` this preman does not know. It is listed and can be deleted; nothing else, since
     /// what it holds is not known either.
     Unknown {
@@ -101,11 +113,16 @@ impl ConnectionSpec {
         ConnectionSpec::Sql(SqlConnection { url: url.into() })
     }
 
+    pub fn redis(url: impl Into<String>) -> Self {
+        ConnectionSpec::Redis(RedisConnection { url: url.into() })
+    }
+
     /// `None` for a kind this preman does not know.
     pub fn kind(&self) -> Option<ConnectionKind> {
         match self {
             ConnectionSpec::Sql(_) => Some(ConnectionKind::Sql),
             ConnectionSpec::Kafka(_) => Some(ConnectionKind::Kafka),
+            ConnectionSpec::Redis(_) => Some(ConnectionKind::Redis),
             ConnectionSpec::Unknown { .. } => None,
         }
     }
@@ -132,11 +149,19 @@ impl ConnectionSpec {
         }
     }
 
+    pub fn as_redis(&self) -> Option<&RedisConnection> {
+        match self {
+            ConnectionSpec::Redis(redis) => Some(redis),
+            _ => None,
+        }
+    }
+
     /// Every text a `{{variable}}` may stand in, under the field it is written in.
     fn texts_mut(&mut self) -> Vec<(&'static str, &mut String)> {
         match self {
             ConnectionSpec::Sql(sql) => sql.texts_mut(),
             ConnectionSpec::Kafka(kafka) => kafka.texts_mut(),
+            ConnectionSpec::Redis(redis) => redis.texts_mut(),
             ConnectionSpec::Unknown { .. } => Vec::new(),
         }
     }
@@ -185,6 +210,7 @@ impl ConnectionSpec {
                 .password()
                 .filter(|password| is_literal(password))
                 .map(str::to_owned),
+            ConnectionSpec::Redis(redis) => redis.literal_password(),
             ConnectionSpec::Unknown { .. } => None,
         }
     }
@@ -198,6 +224,7 @@ impl ConnectionSpec {
                     value.clone_into(password);
                 }
             }
+            ConnectionSpec::Redis(redis) => redis.set_password(value),
             ConnectionSpec::Unknown { .. } => {}
         }
     }
@@ -208,6 +235,7 @@ impl ConnectionSpec {
         match &mut shown {
             ConnectionSpec::Sql(sql) => sql.url = masked(&sql.url),
             ConnectionSpec::Kafka(kafka) => kafka.mask(),
+            ConnectionSpec::Redis(redis) => redis.url = redis.masked_url(),
             ConnectionSpec::Unknown { .. } => {}
         }
         shown
@@ -217,6 +245,7 @@ impl ConnectionSpec {
     pub fn rows(&self) -> Vec<(&'static str, String)> {
         match self.masked() {
             ConnectionSpec::Sql(sql) => vec![("URL", sql.url)],
+            ConnectionSpec::Redis(redis) => vec![("URL", redis.url)],
             ConnectionSpec::Kafka(kafka) => kafka.rows(),
             ConnectionSpec::Unknown { .. } => Vec::new(),
         }
@@ -240,6 +269,7 @@ impl ConnectionSpec {
         match self {
             ConnectionSpec::Sql(_) => Ok(()),
             ConnectionSpec::Kafka(kafka) => kafka.check(),
+            ConnectionSpec::Redis(redis) => redis.check(),
             ConnectionSpec::Unknown { name } => Err(PremanError::new(format!(
                 "preman does not know \"{name}\" connections"
             ))
@@ -248,7 +278,7 @@ impl ConnectionSpec {
     }
 }
 
-/// `kinds: sql, kafka`, for an error about another one.
+/// `kinds: sql, kafka, redis`, for an error about another one.
 pub fn known_kinds() -> String {
     let names: Vec<&str> = ConnectionKind::ALL.iter().map(|kind| kind.name()).collect();
     format!("kinds: {}", names.join(", "))
@@ -302,7 +332,12 @@ mod tests {
         let unknown = ConnectionSpec::Unknown {
             name: "carrier-pigeon".into(),
         };
-        for spec in [ConnectionSpec::sql("sqlite:a.db"), cluster(), unknown] {
+        for spec in [
+            ConnectionSpec::sql("sqlite:a.db"),
+            cluster(),
+            ConnectionSpec::redis("redis://localhost:6379/0"),
+            unknown,
+        ] {
             let json = serde_json::to_string(&spec).unwrap();
             assert_eq!(
                 serde_json::from_str::<ConnectionSpec>(&json).unwrap(),
@@ -336,7 +371,8 @@ mod tests {
     #[test]
     fn given_each_kind_when_printed_for_debugging_then_no_literal_password_shows() {
         let sql = ConnectionSpec::sql("mysql://app:s3cret@db:3306/orders");
-        for spec in [sql, cluster()] {
+        let redis = ConnectionSpec::redis("redis://:s3cret@cache:6379");
+        for spec in [sql, cluster(), redis] {
             assert!(!format!("{spec:?}").contains("s3cret"));
         }
     }
@@ -374,6 +410,15 @@ mod tests {
             sql,
             ConnectionSpec::sql("mysql://app:{{ordersPw}}@db/orders")
         );
+
+        let mut redis = ConnectionSpec::redis("rediss://:a/b@cache:6380/2");
+        assert_eq!(redis.literal_password().as_deref(), Some("a/b"));
+        redis.set_password("{{cachePw}}");
+        assert_eq!(redis.literal_password(), None);
+        assert_eq!(
+            redis,
+            ConnectionSpec::redis("rediss://:{{cachePw}}@cache:6380/2")
+        );
     }
 
     #[test]
@@ -381,6 +426,7 @@ mod tests {
         for spec in [
             ConnectionSpec::sql("mysql://app:s3cret@db/orders"),
             cluster(),
+            ConnectionSpec::redis("redis://app:s3cret@cache/1"),
         ] {
             assert_eq!(spec.check(), Ok(()));
             let error = spec.masked().check().unwrap_err();

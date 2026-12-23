@@ -416,3 +416,138 @@ fn given_a_consumer_topic_that_is_a_pattern_when_linted_then_it_is_an_error() {
         "topic \"^orders-.*\" is a pattern; preman reads named topics only, so running it fails"
     );
 }
+
+const CACHE: &str = "cache:\n  kind: redis\n  url: redis://localhost:6379\n";
+
+/// The http fixture with one Redis request, and the connection it names.
+fn redis_with(request: &str) -> support::Clone {
+    redis_beside(request, CACHE)
+}
+
+fn redis_beside(request: &str, connections: &str) -> support::Clone {
+    let ws = http_with("Orders", request);
+    let postman = format!("{}/.postman", ws.root);
+    std::fs::create_dir_all(&postman).unwrap();
+    std::fs::write(format!("{postman}/connections.yaml"), connections).unwrap();
+    ws
+}
+
+fn redis_request(command: &str, settings: &str) -> String {
+    let command: String = command.lines().map(|line| format!("  {line}\n")).collect();
+    format!(
+        "$kind: redis-request\nname: Orders\nconnection: cache\ncommand: |-\n{command}{settings}order: 2000\n"
+    )
+}
+
+const WRITES_ON: &str = "settings:\n  mutationsEnabled: true\n";
+
+#[test]
+fn given_a_redis_request_that_only_reads_when_linted_then_it_has_no_findings() {
+    for command in [
+        "# what the queue holds\nGET {{key}}",
+        "HGETALL \"order\n  1\"",
+        "{{command}} x",
+        "CONFIG {{word}} x",
+    ] {
+        let ws = redis_with(&redis_request(command, ""));
+        assert_eq!(rules_of(&findings_of(&ws.root, "Orders")), [], "{command}");
+    }
+}
+
+#[test]
+fn given_a_redis_write_when_linted_then_it_is_an_error_only_while_mutations_are_off() {
+    let ws = redis_with(&redis_request("# lock\nSET {{key}} 1", ""));
+    let findings = findings_of(&ws.root, "Orders");
+    assert_eq!(rules_of(&findings), [("redis-read-only", Some("command"))]);
+    assert_eq!(findings[0].severity, LintSeverity::Error);
+    assert_eq!(
+        findings[0].message,
+        "SET changes data, and this request is read-only"
+    );
+    assert_eq!(findings[0].at, Some(LintAt { line: 2, column: 1 }));
+
+    let ws = redis_with(&redis_request("SET {{key}} 1", WRITES_ON));
+    assert_eq!(rules_of(&findings_of(&ws.root, "Orders")), []);
+}
+
+#[test]
+fn given_a_redis_text_that_cannot_run_when_linted_then_the_place_is_named() {
+    for (command, rule, line, column) in [
+        ("SUBSCRIBE orders", "redis-stream-command", 1, 1),
+        ("GET a\nGET b", "redis-multiple-commands", 2, 1),
+        ("GET \"😀\"x", "redis-syntax", 1, 9),
+        ("# nothing yet", "redis-no-command", 1, 1),
+    ] {
+        let ws = redis_with(&redis_request(command, WRITES_ON));
+        let findings = findings_of(&ws.root, "Orders");
+        assert_eq!(rules_of(&findings), [(rule, Some("command"))]);
+        assert_eq!(findings[0].at, Some(LintAt { line, column }), "{command}");
+    }
+}
+
+#[test]
+fn given_a_redis_connection_that_is_not_there_when_linted_then_it_is_an_error() {
+    let ws = redis_beside(
+        &redis_request("GET a", ""),
+        "shop:\n  url: sqlite:shop.db\ncache:\n  url: sqlite:cache.db\n",
+    );
+    let findings = findings_of(&ws.root, "Orders");
+    assert_eq!(
+        rules_of(&findings),
+        [("redis-connection-unknown", Some("connection"))]
+    );
+    assert_eq!(
+        findings[0].message,
+        "\"cache\" is a SQL connection, not a Redis one"
+    );
+}
+
+#[test]
+fn given_a_setting_that_is_no_count_when_linted_then_it_warns_for_redis_and_sql_alike() {
+    let sql = |name: &str, number: &str| {
+        format!(
+            "$kind: sql-request\nname: Orders\nconnection: shop\nquery: SELECT 1\nsettings:\n  {name}: {number}\norder: 2000\n"
+        )
+    };
+    let redis =
+        |number: &str| redis_request("GET a", &format!("settings:\n  timeoutMs: {number}\n"));
+    let connections = format!("{CACHE}shop:\n  url: sqlite://shop.db\n");
+    let rules = |request: &str| {
+        let ws = redis_beside(request, &connections);
+        rules_of(&findings_of(&ws.root, "Orders"))
+            .into_iter()
+            .map(|(rule, _)| rule.to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    for number in ["-5", "1.5", "1e30"] {
+        for request in [
+            redis(number),
+            sql("queryTimeoutMs", number),
+            sql("rowLimit", number),
+        ] {
+            assert_eq!(rules(&request), ["setting-number-invalid"], "{request}");
+        }
+    }
+    for number in ["0", "5000"] {
+        assert!(rules(&redis(number)).is_empty(), "{number}");
+        assert!(rules(&sql("queryTimeoutMs", number)).is_empty(), "{number}");
+    }
+}
+
+#[test]
+fn given_a_key_a_redis_request_does_not_have_when_linted_then_it_warns() {
+    for (extra, count) in [
+        ("url: redis://cache.test\nbody: GET a\n", 2),
+        ("settings:\n  queryTimeoutMs: 5\n", 1),
+        (
+            "description: what the queue holds\nsettings:\n  timeoutMs: 5\n",
+            0,
+        ),
+    ] {
+        let ws = redis_with(&redis_request("GET a", extra));
+        let findings = findings_of(&ws.root, "Orders");
+        let rules: Vec<&str> = rules_of(&findings).iter().map(|(rule, _)| *rule).collect();
+        assert_eq!(rules, vec!["redis-unknown-key"; count], "{extra}");
+    }
+}

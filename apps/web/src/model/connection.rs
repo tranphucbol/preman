@@ -2,15 +2,18 @@
 //! form shows, and every sentence the tab writes about it.
 //!
 //! A database is one url: a field edit rewrites the url, and the fields are read from it. A Kafka
-//! cluster is several values, and each field of its form is one of them.
+//! cluster is several values, and each field of its form is one of them. A Redis server is one url
+//! too, split its own way in `redis_url`.
 
 use protocol::connection::url::{self, Database, MASKED_PASSWORD, Tls, UrlParts};
 use protocol::connection::{
     ConnectionKind, ConnectionPlace, ConnectionSpec, ConnectionTest, ConnectionUse, KafkaConnection, KafkaSasl,
-    SchemaRegistry, VariableSource,
+    RedisConnection, SchemaRegistry, VariableSource,
 };
 use protocol::{DocumentKind, FieldEdit, NodeDocument, PathStep};
 use serde_json::{Value, json};
+
+use super::redis_url;
 
 /// A saved connection's tab: the prefix, then its name.
 const TAB_PREFIX: &str = "connection:";
@@ -36,6 +39,8 @@ const BROKERS_JOIN: &str = ", ";
 pub const TLS_OFF: &str = "off";
 pub const TLS_ENCRYPT: &str = "encrypt";
 pub const TLS_VERIFY: &str = "verify";
+/// The port a Redis server listens on by default.
+pub const REDIS_PORT: &str = "6379";
 /// TLS off in a file that also says `strictSSL: false`, which a save must leave there.
 const TLS_OFF_UNCHECKED: &str = "off-unchecked";
 const TLS_WRITTEN_PREFIX: &str = "written:";
@@ -134,6 +139,9 @@ impl Draft {
             url: url_of(spec),
             ..Self::default()
         };
+        if spec.as_redis().is_some() {
+            draft.kind = ConnectionKind::Redis;
+        }
         if let Some(kafka) = spec.as_kafka() {
             draft.kind = ConnectionKind::Kafka;
             draft.brokers = kafka.brokers.join(BROKERS_JOIN);
@@ -160,6 +168,7 @@ impl Draft {
     pub fn spec(&self) -> ConnectionSpec {
         match self.kind {
             ConnectionKind::Sql => ConnectionSpec::sql(self.url.clone()),
+            ConnectionKind::Redis => ConnectionSpec::redis(self.url.clone()),
             ConnectionKind::Kafka => {
                 let brokers = self.brokers.split(BROKERS_JOIN).filter(|broker| !broker.is_empty());
                 let mut kafka = KafkaConnection::with_brokers(brokers.map(str::to_owned));
@@ -183,13 +192,18 @@ impl Draft {
         match self.kind {
             ConnectionKind::Sql => self.url.trim().is_empty(),
             ConnectionKind::Kafka => self.brokers.trim().is_empty(),
+            // A url without its host is what a half filled form holds. Any other text is the
+            // engine's to refuse.
+            ConnectionKind::Redis => {
+                self.url.trim().is_empty() || redis_url::parts(&self.url).is_some_and(|parts| parts.host.is_empty())
+            }
         }
     }
 
     /// The edit that puts the password of `self` into a tab.
     pub fn password_edit(&self) -> FieldEdit {
         match self.kind {
-            ConnectionKind::Sql => edit(URL, &self.url),
+            ConnectionKind::Sql | ConnectionKind::Redis => edit(URL, &self.url),
             ConnectionKind::Kafka => edit(PASSWORD, &self.password),
         }
     }
@@ -205,7 +219,10 @@ impl Draft {
 
     /// The url's fields, `None` too when one of them would show a piece of a password.
     pub fn parts(&self) -> Option<UrlParts> {
-        url::shown_parts(&self.url)
+        match self.kind {
+            ConnectionKind::Redis => redis_url::parts(&self.url),
+            _ => url::shown_parts(&self.url),
+        }
     }
 
     pub fn database(&self) -> Option<Database> {
@@ -223,9 +240,33 @@ pub fn typed_brokers(typed: &str) -> String {
         .join(BROKERS_JOIN)
 }
 
-/// The url of a database, empty for every other kind.
+/// The url of a database or a Redis server, empty for every other kind.
 pub fn url_of(spec: &ConnectionSpec) -> String {
-    spec.as_sql().map(|sql| sql.url.clone()).unwrap_or_default()
+    let database = spec.as_sql().map(|sql| &sql.url);
+    database
+        .or_else(|| spec.as_redis().map(|redis| &redis.url))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The kind a url names with its scheme; `kind` when it names none.
+pub fn kind_of_url(text: &str, kind: ConnectionKind) -> ConnectionKind {
+    if redis_url::owns(text) {
+        ConnectionKind::Redis
+    } else if url::parse(text).is_some_and(|parts| parts.database.is_some()) {
+        ConnectionKind::Sql
+    } else {
+        kind
+    }
+}
+
+/// The fields of a url of either kind.
+fn split(text: &str) -> Option<UrlParts> {
+    if redis_url::owns(text) {
+        redis_url::parts(text)
+    } else {
+        url::parse(text)
+    }
 }
 
 pub fn edit(key: &str, value: &str) -> FieldEdit {
@@ -262,6 +303,10 @@ pub fn yaml_of(draft: &Draft) -> String {
     let mut text = format!("{name}:\n");
     match draft.spec() {
         ConnectionSpec::Kafka(kafka) => kafka_yaml(&mut text, &kafka),
+        ConnectionSpec::Redis(redis) => {
+            line(&mut text, 1, KIND, ConnectionKind::Redis.name());
+            line(&mut text, 1, URL, &scalar(&redis.url));
+        }
         _ => line(&mut text, 1, URL, &scalar(&draft.url)),
     }
     if !draft.label.trim().is_empty() {
@@ -306,12 +351,27 @@ pub fn is_literal(password: &str) -> bool {
 
 /// The url as the bar shows it: its passwords masked.
 pub fn shown_url(text: &str) -> String {
+    if redis_url::owns(text) {
+        return RedisConnection { url: text.to_owned() }.masked_url();
+    }
     url::masked(text)
 }
 
 /// What the bar's field committed, the literal password the mask stood for put back.
 pub fn typed_url(typed: &str, current: &str) -> String {
-    url::unmasked(typed, current)
+    let restored = url::unmasked(typed, current);
+    if !redis_url::owns(typed) || !restored.contains(MASKED_PASSWORD) {
+        return restored;
+    }
+    // A Redis password that stands alone before the `@`, which the shared split takes for a user.
+    let (Some(mut parts), Some(before)) = (split(typed), split(current)) else {
+        return restored;
+    };
+    if parts.password != MASKED_PASSWORD {
+        return restored;
+    }
+    parts.password = before.password;
+    parts.compose()
 }
 
 /// One field of the form that is a span of the url.
@@ -374,6 +434,17 @@ impl Part {
         }
     }
 
+    /// What a Redis server's form shows in the field while it is empty.
+    pub fn redis_example(self) -> &'static str {
+        match self {
+            Part::Host => "localhost",
+            Part::Port => REDIS_PORT,
+            Part::User => "default",
+            Part::Database => "0",
+            _ => "",
+        }
+    }
+
     pub fn get(self, parts: &UrlParts) -> String {
         match self {
             Part::Host => parts.host.clone(),
@@ -386,7 +457,7 @@ impl Part {
         }
     }
 
-    fn set(self, parts: &mut UrlParts, value: &str) {
+    pub(super) fn set(self, parts: &mut UrlParts, value: &str) {
         let value = value.to_owned();
         match self {
             Part::Host => parts.host = value,
@@ -405,24 +476,46 @@ impl Part {
 
 /// The url with one field set; `None` when the url has no fields to set.
 pub fn with_part(text: &str, part: Part, value: &str) -> Option<String> {
-    let mut parts = url::parse(text)?;
     if part == Part::Password && value == MASKED_PASSWORD {
         return Some(text.to_owned());
     }
+    if redis_url::owns(text) {
+        return redis_url::with_part(text, part, value);
+    }
+    let mut parts = url::parse(text)?;
     part.set(&mut parts, value);
     Some(parts.compose())
 }
 
 /// The url for another database: the scheme rewritten and the default port set. An empty or
-/// unreadable url starts afresh.
+/// unreadable url starts afresh, and so does a Redis server's.
 pub fn with_database(text: &str, database: Database) -> String {
-    match url::parse(text) {
+    match url::parse(text).filter(|_| !redis_url::owns(text)) {
+        // A password stands where the host, the port or the name should: composing the parts would
+        // escape a piece of it.
+        Some(parts) if !database.is_file() && parts.file.is_empty() && url::shown_parts(text).is_none() => {
+            format!("{}{}", database.scheme(), &text[parts.scheme.len()..])
+        }
         Some(mut parts) => {
             parts.set_database(database);
             parts.compose()
         }
         None => UrlParts::for_database(database).compose(),
     }
+}
+
+/// The url a connection starts from once Redis is its type: a Redis one stays, and so does a
+/// variable that may hold one.
+pub fn with_redis(text: &str) -> String {
+    if redis_url::owns(text) || url::token_name(text.trim()).is_some() {
+        text.to_owned()
+    } else {
+        String::new()
+    }
+}
+
+pub fn tls_of(parts: &UrlParts) -> Tls {
+    redis_url::tls(parts).unwrap_or_else(|| parts.tls())
 }
 
 /// The TLS select's value for what the url says.
@@ -435,8 +528,11 @@ pub fn tls_value(tls: &Tls) -> String {
     }
 }
 
-/// The url with the select's choice written as `ssl-mode=` or `sslmode=`.
+/// The url with the select's choice written as `ssl-mode=` or `sslmode=`, or as the scheme for Redis.
 pub fn with_tls(text: &str, value: &str) -> Option<String> {
+    if redis_url::owns(text) {
+        return redis_url::with_tls(text, value);
+    }
     let tls = match value {
         TLS_OFF => Tls::Off,
         TLS_ENCRYPT => Tls::Encrypt,
@@ -485,13 +581,13 @@ pub fn changed_since(tested: &ConnectionSpec, current: &ConnectionSpec) -> Optio
 }
 
 fn url_change(tested: &str, current: &str) -> Option<&'static str> {
-    let (Some(before), Some(after)) = (url::parse(tested), url::parse(current)) else {
+    let (Some(before), Some(after)) = (split(tested), split(current)) else {
         return Some("connection string");
     };
     if before.database != after.database {
         return Some("database");
     }
-    if before.tls() != after.tls() {
+    if tls_of(&before) != tls_of(&after) {
         return Some("TLS");
     }
     Some(
@@ -656,6 +752,24 @@ mod tests {
     }
 
     #[test]
+    fn given_a_url_without_its_host_when_shown_and_edited_then_its_text_is_hidden_and_kept() {
+        let written = "mysql://app:s/3%c";
+        let shown = shown_url(written);
+        assert_eq!(shown, "mysql://app:•••••");
+        assert_eq!(typed_url(&shown, written), written);
+        assert_eq!(
+            typed_url("mysql://app:•••••@db:3306/shop", written),
+            "mysql://app:s/3%c@db:3306/shop"
+        );
+        assert_eq!(with_database(written, Database::Tidb), "tidb://app:s/3%c");
+        let draft = Draft {
+            url: written.to_owned(),
+            ..Draft::default()
+        };
+        assert!(draft.parts().is_none());
+    }
+
+    #[test]
     fn given_a_field_edit_when_applied_then_only_its_span_of_the_url_changes() {
         let edited = with_part(ORDERS, Part::Host, "orders-perf.db.internal").unwrap_or_default();
         assert_eq!(edited, ORDERS.replace("orders-qc", "orders-perf"));
@@ -801,6 +915,55 @@ mod tests {
              username: app\n    password: \"{{ordersEventsPw}}\"\n  schemaRegistry:\n    \
              url: http://localhost:8081\n  label: Order events\n"
         );
+    }
+
+    fn sessions(url: &str) -> Draft {
+        Draft {
+            name: "sessions".to_owned(),
+            label: "Sessions".to_owned(),
+            kind: ConnectionKind::Redis,
+            url: url.to_owned(),
+            ..Draft::default()
+        }
+    }
+
+    #[test]
+    fn given_a_redis_draft_when_read_back_then_the_tab_and_the_file_keep_it() {
+        let draft = sessions("redis://app:{{pw}}@localhost:6379/0");
+        assert_eq!(Draft::of(&document("x", &draft).data), draft);
+        assert_eq!(
+            Draft::from_spec(draft.name.clone(), Some(draft.label.clone()), &draft.spec()),
+            draft
+        );
+        assert_eq!(
+            yaml_of(&draft),
+            "sessions:\n  kind: redis\n  url: redis://app:{{pw}}@localhost:6379/0\n  label: Sessions\n"
+        );
+        assert!(!draft.reaches_nothing());
+        assert!(!sessions("{{cacheUrl}}").reaches_nothing());
+        assert!(sessions("").reaches_nothing());
+        assert!(sessions("rediss://:6379").reaches_nothing());
+    }
+
+    #[test]
+    fn given_a_redis_url_edited_after_a_test_when_compared_then_the_changed_field_is_named() {
+        let tested = sessions("redis://app:one@h:6379/0").spec();
+        let since = |url: &str| changed_since(&tested, &sessions(url).spec());
+        assert_eq!(since("redis://app:two@h:6379/0"), Some("password"));
+        assert_eq!(since("rediss://app:one@h:6379/0"), Some("TLS"));
+        assert_eq!(since("redis://app:one@h:6379/1"), Some("database"));
+        assert_eq!(changed_since(&tested, &ConnectionSpec::sql(ORDERS)), Some("type"));
+    }
+
+    #[test]
+    fn given_a_url_when_its_kind_is_read_then_the_scheme_decides() {
+        let kind = ConnectionKind::Kafka;
+        assert_eq!(kind_of_url("rediss://h", kind), ConnectionKind::Redis);
+        assert_eq!(kind_of_url(ORDERS, kind), ConnectionKind::Sql);
+        assert_eq!(kind_of_url("{{anyUrl}}", kind), kind);
+        assert_eq!(with_database("redis://h:6379/0", Database::Tidb), "tidb://:4000");
+        assert_eq!(with_redis(ORDERS), "");
+        assert_eq!(with_redis("{{cacheUrl}}"), "{{cacheUrl}}");
     }
 
     #[test]

@@ -17,16 +17,19 @@ use crate::model::mock::parse_status;
 use crate::session::{Ask, CreateTarget, SessionStore};
 
 const OVERLAY: &str = "scrim-enter fixed inset-0 z-menu bg-black/50";
-const CONTENT: &str = "modal-enter fixed left-1/2 top-1/3 z-menu w-96 -translate-x-1/2 -translate-y-1/2 rounded-dialog border border-line-strong bg-panel p-4 shadow-dialog outline-none";
+// Centred on a third of the window, but never above its top edge: the six request types are taller
+// than that leaves room for in the smallest window.
+const CONTENT: &str = "modal-enter fixed left-1/2 top-1/3 z-menu w-96 -translate-x-1/2 translate-y-[max(-50%,calc(1rem-33.333vh))] rounded-dialog border border-line-strong bg-panel p-4 shadow-dialog outline-none";
 const NAME_LABEL: &str = "mb-1 block text-2xs font-medium tracking-wide text-ink-dim uppercase";
 const NAME_FIELD: &str = "h-control-lg w-full min-w-0 border text-xs px-2 rounded-sm border-line-strong transition-[color,background-color,border-color] duration-(--duration-press) ease-out placeholder:text-ink-faint disabled:text-ink-faint text-ink rounded-sm bg-control";
 const CHOICE: &str = "flex h-row cursor-default items-center gap-2 rounded-sm px-2 text-xs text-ink select-none has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-accent";
-const TARGET_CHOICES: [(RequestKind, &str); 5] = [
+const TARGET_CHOICES: [(RequestKind, &str); 6] = [
     (RequestKind::HttpRequest, "HTTP request"),
     (RequestKind::GrpcRequest, "gRPC request"),
     (RequestKind::KafkaProducer, "Kafka producer"),
     (RequestKind::KafkaConsumer, "Kafka consumer"),
     (RequestKind::SqlRequest, "SQL request"),
+    (RequestKind::RedisRequest, "Redis request"),
 ];
 const GROUP_SUBMIT: &str = "New folder";
 const ROOT_GROUP_SUBMIT: &str = "New collection";

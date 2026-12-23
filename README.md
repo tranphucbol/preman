@@ -6,7 +6,7 @@
 
 **A lightweight API client that keeps your requests in Git**
 
-Send gRPC, HTTP, Kafka and SQL requests from a desktop app or the terminal. Requests, environments
+Send gRPC, HTTP, Kafka, SQL and Redis requests from a desktop app or the terminal. Requests, environments
 and tests are plain files in your repository, so you share them with a commit and review them in a
 pull request. It needs no server and no account.
 
@@ -36,8 +36,8 @@ does the rest: history, branches and review. There is nothing to host and nothin
 
 - [gRPC](docs/guide/protos.md), unary and streaming, from a `.proto` or server reflection
 - [HTTP](docs/guide/cli.md#what-runs), Kafka, and [SQL](docs/guide/sql.md) on MySQL, TiDB,
-  Postgres and SQLite
-- [Saved connections](docs/guide/connections.md) for databases and Kafka clusters, shared by the
+  Postgres and SQLite, and [Redis](docs/guide/redis.md)
+- [Saved connections](docs/guide/connections.md) for databases, Kafka clusters and Redis servers, shared by the
   requests that name them
 - [Scripts and tests](docs/reference.md#scripts) in JavaScript, with the `pm` API
 - [CI reports](docs/guide/cli.md#in-ci) in JSON and JUnit, and exit codes that tell a network error
@@ -127,8 +127,9 @@ changes only the value you touched, so comments and formatting in the YAML stay 
 - [Migrating from Postman cloud](docs/guide/migrate.md): a cloud workspace onto disk.
 - [Flows](docs/guide/flows.md): building, running and reading back flows.
 - [Mock server](docs/guide/mock.md): saved examples, webhooks, and checking a call arrived.
-- [Saved connections](docs/guide/connections.md): databases and Kafka clusters, and testing them.
+- [Saved connections](docs/guide/connections.md): databases, Kafka clusters and Redis servers, and testing them.
 - [Querying a database](docs/guide/sql.md): connections, SQL requests and transactions.
+- [Sending a Redis command](docs/guide/redis.md): one command, its reply, and allowing writes.
 
 **The desktop app**
 

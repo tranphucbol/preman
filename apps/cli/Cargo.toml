@@ -28,6 +28,7 @@ preman-mock.workspace = true
 preman-mock-js.workspace = true
 preman-postman.workspace = true
 preman-protobuf.workspace = true
+preman-redis.workspace = true
 preman-report.workspace = true
 preman-runner.workspace = true
 preman-scripts.workspace = true
@@ -45,6 +46,7 @@ url.workspace = true
 [dev-dependencies]
 preman-grpc-fake.workspace = true
 preman-kafka-fake.workspace = true
+preman-redis-fake.workspace = true
 tempfile.workspace = true
 trycmd = "1.2.1"
 

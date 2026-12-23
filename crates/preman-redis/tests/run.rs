@@ -1,0 +1,445 @@
+//! Requests run against the in-process fake server: what is sent, what comes back, and what stops a
+//! run.
+
+use std::future::pending;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use preman_errors::{Exit, PremanError};
+use preman_redis::{
+    Cancel, ProbeOutcome, RedisResult, Reply, Request, ResolvedUrl, Settings, Tls, parse, probe,
+    run,
+};
+use preman_redis_fake::{FakeRedis, FakeRedisOptions};
+use preman_tls::certs::TlsCertOptions;
+use serde_json::json;
+
+const MIB: usize = 1024 * 1024;
+const WRITES: Settings = Settings {
+    timeout_ms: 5_000,
+    mutations_enabled: true,
+};
+
+fn block_on<T>(work: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(work)
+}
+
+fn never() -> Cancel<'static> {
+    Box::pin(pending())
+}
+
+fn request(url: &str, text: &str, settings: Settings) -> Request {
+    Request {
+        url: ResolvedUrl::literal(url),
+        command: parse(text).unwrap().as_written(),
+        settings,
+        tls: TlsCertOptions::default(),
+    }
+}
+
+fn send(url: &str, text: &str, settings: Settings) -> Result<RedisResult, PremanError> {
+    block_on(run(&request(url, text, settings), never()))
+}
+
+fn fake(options: FakeRedisOptions) -> (FakeRedis, String) {
+    let server = FakeRedis::start(options).unwrap();
+    let url = format!("redis://{}", server.address());
+    (server, url)
+}
+
+fn certificate(name: &str) -> Vec<u8> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ssl");
+    std::fs::read(folder.join(name)).unwrap()
+}
+
+fn secure_fake(name: &str) -> (FakeRedis, String) {
+    let server = FakeRedis::start(FakeRedisOptions {
+        tls: Some((
+            certificate(&format!("{name}.crt")),
+            certificate(&format!("{name}.key")),
+        )),
+        ..FakeRedisOptions::default()
+    })
+    .unwrap();
+    let url = format!("rediss://localhost:{}", server.port());
+    (server, url)
+}
+
+fn trusting() -> TlsCertOptions {
+    TlsCertOptions {
+        extra_ca_certs: Some(certificate("ca.crt")),
+        ..TlsCertOptions::default()
+    }
+}
+
+fn check(url: &str, tls: &TlsCertOptions) -> ProbeOutcome {
+    block_on(probe(&ResolvedUrl::literal(url), tls, 5_000, never()))
+}
+
+#[test]
+fn given_a_server_that_speaks_resp3_when_run_then_every_reply_keeps_its_kind() {
+    let (_server, url) = fake(FakeRedisOptions::default());
+    for (command, value, typed) in [
+        (
+            "SET order:1 \"two words\"",
+            json!("OK"),
+            json!({"type": "status", "value": "OK"}),
+        ),
+        ("GET order:1", json!("two words"), json!("two words")),
+        ("GET order:2", json!(null), json!(null)),
+        ("INCR orders", json!(1), json!(1)),
+        ("HSET customer:1 name Ann city Hue", json!(2), json!(2)),
+        (
+            "HGETALL customer:1",
+            json!({"city": "Hue", "name": "Ann"}),
+            json!({"type": "map", "value": [["city", "Hue"], ["name", "Ann"]]}),
+        ),
+        ("RPUSH queue a b", json!(2), json!(2)),
+        ("LRANGE queue 0 -1", json!(["a", "b"]), json!(["a", "b"])),
+        ("SADD tags new", json!(1), json!(1)),
+        (
+            "SMEMBERS tags",
+            json!(["new"]),
+            json!({"type": "set", "value": ["new"]}),
+        ),
+    ] {
+        let result = send(&url, command, WRITES).unwrap();
+        assert!(result.failure().is_none(), "{command}");
+        assert_eq!(result.value(), value, "{command}");
+        assert_eq!(
+            result.body(),
+            json!({
+                "server": "Redis 7.4.1",
+                "protocol": 3,
+                "command": command,
+                "reply": typed,
+                "truncated": false,
+            })
+        );
+    }
+}
+
+#[test]
+fn given_a_server_without_hello_when_run_then_it_is_spoken_to_in_resp2() {
+    let (server, url) = fake(FakeRedisOptions {
+        resp2_only: true,
+        login: Some(("default".into(), "secret".into())),
+        ..FakeRedisOptions::default()
+    });
+    let url = url.replace("redis://", "redis://:secret@");
+    send(&url, "HSET h a 1", WRITES).unwrap();
+    let result = send(&url, "HGETALL h", WRITES).unwrap();
+    assert_eq!(result.protocol, 2);
+    assert_eq!(result.server, "Redis");
+    assert_eq!(result.value(), json!(["a", "1"]));
+    assert_eq!(server.received()[1], "AUTH secret");
+}
+
+#[test]
+fn given_a_login_when_it_is_right_wrong_or_missing_then_the_server_decides() {
+    let (server, plain) = fake(FakeRedisOptions {
+        login: Some(("reader".into(), "s3cret".into())),
+        ..FakeRedisOptions::default()
+    });
+    let with = |login: &str| plain.replace("redis://", &format!("redis://{login}@"));
+
+    let result = send(&with("reader:s3cret"), "PING", Settings::default()).unwrap();
+    assert_eq!(result.reply, Reply::Status("PONG".into()));
+    assert_eq!(server.received()[0], "HELLO 3 AUTH reader s3cret");
+
+    let refused = format!("the Redis server at {} refused the login", server.address());
+    let wrong = send(&with("reader:nope"), "PING", Settings::default()).unwrap_err();
+    assert_eq!(wrong.exit_code, Exit::Business);
+    assert_eq!(wrong.message, refused);
+    assert!(wrong.details[0].starts_with("WRONGPASS"));
+    assert!(!format!("{wrong:?}").contains("nope"));
+
+    let missing = send(&plain, "PING", Settings::default()).unwrap_err();
+    assert_eq!(missing.exit_code, Exit::Business);
+    assert_eq!(missing.message, refused);
+    assert!(missing.details[0].starts_with("NOAUTH"));
+    assert!(missing.details.iter().any(|line| line.contains("redis://")));
+}
+
+#[test]
+fn given_a_database_in_the_url_when_connected_then_it_is_selected_first() {
+    let (server, url) = fake(FakeRedisOptions::default());
+    send(&format!("{url}/3"), "GET k", Settings::default()).unwrap();
+    assert_eq!(server.received(), ["HELLO 3", "SELECT 3", "GET k"]);
+
+    let error = send(&format!("{url}/99"), "GET k", Settings::default()).unwrap_err();
+    assert_eq!(error.exit_code, Exit::Business);
+    assert_eq!(error.message, "ERR DB index is out of range");
+    assert!(error.details[0].contains("database 99"));
+}
+
+#[test]
+fn given_a_command_that_writes_when_writes_are_off_then_nothing_is_sent() {
+    let (server, url) = fake(FakeRedisOptions::default());
+    let error = send(&url, "SET k 1", Settings::default()).unwrap_err();
+    assert_eq!(error.exit_code, Exit::Business);
+    assert_eq!(
+        error.message,
+        "SET changes data, and this request is read-only"
+    );
+    assert!(server.received().is_empty());
+
+    let error = send(&url, "SUBSCRIBE news", WRITES).unwrap_err();
+    assert_eq!(error.exit_code, Exit::Cli);
+    assert!(server.received().is_empty());
+}
+
+#[test]
+fn given_an_error_reply_when_run_then_it_is_the_result_and_the_failure() {
+    let (_server, url) = fake(FakeRedisOptions::default());
+    send(&url, "SET k text", WRITES).unwrap();
+    let result = send(&url, "INCR k", WRITES).unwrap();
+    let words = "ERR value is not an integer or out of range";
+    assert_eq!(result.reply, Reply::Error(words.into()));
+    let failure = result.failure().unwrap();
+    assert_eq!(failure.exit_code, Exit::Business);
+    assert_eq!(failure.message, words);
+    assert!(failure.details.is_empty());
+}
+
+#[test]
+fn given_an_error_inside_a_list_when_run_then_it_is_a_value_and_no_failure() {
+    let (_server, url) = fake(FakeRedisOptions {
+        canned: vec![("LRANGE k 0 1".into(), b"*2\r\n:1\r\n-ERR one\r\n".to_vec())],
+        ..FakeRedisOptions::default()
+    });
+    let result = send(&url, "LRANGE k 0 1", Settings::default()).unwrap();
+    assert!(result.failure().is_none());
+    assert_eq!(result.value(), json!([1, {"error": "ERR one"}]));
+}
+
+#[test]
+fn given_a_key_on_another_cluster_node_when_run_then_the_error_says_what_preman_speaks_to() {
+    let (_server, url) = fake(FakeRedisOptions {
+        canned: vec![("GET k".into(), b"-MOVED 7629 localhost:6380\r\n".to_vec())],
+        ..FakeRedisOptions::default()
+    });
+    let result = send(&url, "GET k", Settings::default()).unwrap();
+    let failure = result.failure().unwrap();
+    assert_eq!(failure.message, "MOVED 7629 localhost:6380");
+    assert!(failure.details.iter().any(|line| line.contains("Cluster")));
+}
+
+#[test]
+fn given_a_reply_past_the_limit_when_run_then_its_start_is_kept_without_waiting_for_the_rest() {
+    // The server says 1 GiB and sends 12 MiB of it: a client that waits for the end times out.
+    let mut raw = format!("${}\r\n", 1024 * MIB).into_bytes();
+    raw.resize(raw.len() + 12 * MIB, b'x');
+    let (_server, url) = fake(FakeRedisOptions {
+        canned: vec![("GET big".into(), raw)],
+        ..FakeRedisOptions::default()
+    });
+    let result = send(&url, "GET big", WRITES).unwrap();
+    let Reply::Bulk(kept) = &result.reply else {
+        panic!("not text");
+    };
+    assert!(result.truncated);
+    assert!(kept.len() <= preman_redis::MAX_REPLY_BYTES);
+    assert!(kept.len() > preman_redis::MAX_REPLY_BYTES - 1024);
+}
+
+#[test]
+fn given_a_command_that_is_not_answered_when_the_timeout_passes_then_the_error_names_it() {
+    let (_server, url) = fake(FakeRedisOptions {
+        stalled: vec!["KEYS".into()],
+        ..FakeRedisOptions::default()
+    });
+    let settings = Settings {
+        timeout_ms: 300,
+        ..Settings::default()
+    };
+    let error = send(&url, "KEYS *", settings).unwrap_err();
+    assert_eq!(error.exit_code, Exit::Transport);
+    assert_eq!(error.message, "the request ran past its 300 ms timeout");
+    assert_eq!(
+        error.details[0],
+        "the command was sent and may have run: KEYS *"
+    );
+}
+
+#[test]
+fn given_a_run_when_it_is_cancelled_then_it_ends_with_the_reason_given() {
+    let (_server, url) = fake(FakeRedisOptions {
+        stalled: vec!["KEYS".into()],
+        ..FakeRedisOptions::default()
+    });
+    let started = Instant::now();
+    let error = block_on(run(
+        &request(&url, "KEYS *", Settings::default()),
+        Box::pin(async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            PremanError::new("stopped")
+        }),
+    ))
+    .unwrap_err();
+    assert_eq!(error.message, "stopped");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn given_a_server_that_hangs_up_when_run_then_the_error_names_the_command() {
+    let (server, url) = fake(FakeRedisOptions {
+        // Half a reply, then the end: the fake closes after an answer to QUIT.
+        canned: vec![("QUIT".into(), b"$9\r\nhal".to_vec())],
+        ..FakeRedisOptions::default()
+    });
+    let error = send(&url, "QUIT", Settings::default()).unwrap_err();
+    assert_eq!(error.exit_code, Exit::Transport);
+    assert_eq!(
+        error.message,
+        format!("lost the connection to Redis 7.4.1 at {}", server.address())
+    );
+    assert!(error.details.last().unwrap().contains("QUIT"));
+}
+
+#[test]
+fn given_nothing_listening_when_run_then_it_is_unreachable_and_the_password_is_hidden() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let url = format!("redis://:s3cret@127.0.0.1:{port}");
+    let error = send(&url, "PING", Settings::default()).unwrap_err();
+    assert_eq!(error.exit_code, Exit::Transport);
+    assert_eq!(
+        error.message,
+        format!("could not connect to Redis at 127.0.0.1:{port}")
+    );
+}
+
+#[test]
+fn given_a_tls_server_when_its_certificate_is_trusted_then_commands_run_over_it() {
+    let (_server, url) = secure_fake("server");
+    let mut request = request(&url, "PING", Settings::default());
+    request.tls = trusting();
+    let result = block_on(run(&request, never())).unwrap();
+    assert_eq!(result.value(), json!("PONG"));
+
+    let found = check(&url, &trusting()).result.unwrap();
+    assert_eq!(found.server, "Redis 7.4.1");
+    assert_eq!(
+        found.tls,
+        Some(Tls {
+            version: Some("TLS 1.3".into()),
+            verified_host: Some("localhost".into()),
+        })
+    );
+}
+
+#[test]
+fn given_a_tls_server_when_its_certificate_is_not_trusted_then_only_insecure_reaches_it() {
+    let (_server, url) = secure_fake("server");
+    let error = check(&url, &TlsCertOptions::default()).result.unwrap_err();
+    assert_eq!(error.exit_code, Exit::Transport);
+    assert!(
+        error.details.iter().any(|line| line.contains("--ssl")),
+        "{:?}",
+        error.details
+    );
+
+    let insecure = TlsCertOptions {
+        insecure: true,
+        ..TlsCertOptions::default()
+    };
+    let found = check(&url, &insecure).result.unwrap();
+    assert_eq!(found.tls.unwrap().verified_host, None);
+}
+
+#[test]
+fn given_a_certificate_for_another_host_when_connected_then_it_is_refused() {
+    let (_server, url) = secure_fake("wrong-host");
+    let error = check(&url, &trusting()).result.unwrap_err();
+    assert_eq!(error.exit_code, Exit::Transport);
+}
+
+#[test]
+fn given_tls_and_plain_mixed_up_when_connected_then_the_error_names_the_other_scheme() {
+    let (_secure, url) = secure_fake("server");
+    let error = check(&url.replace("rediss://", "redis://"), &trusting())
+        .result
+        .unwrap_err();
+    assert!(
+        error.details.iter().any(|line| line.contains("rediss://")),
+        "{:?}",
+        error.details
+    );
+
+    let (_plain, url) = fake(FakeRedisOptions::default());
+    let error = check(&url.replace("redis://", "rediss://"), &trusting())
+        .result
+        .unwrap_err();
+    assert!(
+        error.details.iter().any(|line| line.contains("redis://")),
+        "{:?}",
+        error.details
+    );
+}
+
+#[test]
+fn given_an_old_server_when_probed_then_its_version_comes_from_info() {
+    let (server, url) = fake(FakeRedisOptions {
+        resp2_only: true,
+        ..FakeRedisOptions::default()
+    });
+    let found = check(&url, &TlsCertOptions::default()).result.unwrap();
+    assert_eq!(found.server, "Redis 7.4.1");
+    assert_eq!(found.protocol, 2);
+    assert_eq!(found.tls, None);
+    assert_eq!(server.received(), ["HELLO 3", "INFO server"]);
+}
+
+#[test]
+fn given_a_server_that_repeats_a_password_when_it_refuses_then_no_answer_holds_it() {
+    const RULE: &str = "ACL SETUSER app >hunter2";
+    let (_server, url) = fake(FakeRedisOptions {
+        canned: vec![(
+            RULE.into(),
+            b"-ERR Error in ACL SETUSER modifier '>hunter2': Syntax error\r\n".to_vec(),
+        )],
+        ..FakeRedisOptions::default()
+    });
+    let result = send(&url, RULE, WRITES).unwrap();
+    assert_eq!(
+        result.failure().unwrap().message,
+        "ERR Error in ACL SETUSER modifier '•••••': Syntax error"
+    );
+    assert!(!result.body().to_string().contains("hunter2"));
+    assert!(!result.value().to_string().contains("hunter2"));
+}
+
+#[test]
+fn given_a_server_that_repeats_the_login_when_it_refuses_then_the_error_masks_it() {
+    let hello = "HELLO 3 AUTH app hunter2".to_owned();
+    let echo = |code: &str| format!("-{code} refused `AUTH`, `app`, `hunter2`\r\n").into_bytes();
+    for canned in [
+        vec![(hello.clone(), echo("WRONGPASS"))],
+        vec![(hello.clone(), echo("LOADING"))],
+        vec![
+            (hello.clone(), echo("ERR")),
+            ("AUTH app hunter2".to_owned(), echo("WRONGPASS")),
+        ],
+    ] {
+        let (server, _) = fake(FakeRedisOptions {
+            canned,
+            ..FakeRedisOptions::default()
+        });
+        let url = format!("redis://app:hunter2@{}", server.address());
+        let error = send(&url, "PING", Settings::default()).unwrap_err();
+        assert_eq!(error.exit_code, Exit::Business);
+        let shown = format!("{error:?}");
+        assert!(
+            shown.contains("•••••") && !shown.contains("hunter2"),
+            "{shown}"
+        );
+    }
+}

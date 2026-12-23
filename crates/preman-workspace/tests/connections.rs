@@ -7,7 +7,7 @@ use preman_connection::{
 use preman_workspace::connections::{
     Connection, delete_connection, duplicate_connection, load_connections, save_connection,
 };
-use preman_workspace::request_file::{KAFKA_KIND, SQL_KIND};
+use preman_workspace::request_file::{KAFKA_KIND, REDIS_KIND, SQL_KIND};
 
 type Change = fn(&mut KafkaConnection);
 
@@ -376,6 +376,46 @@ fn given_a_kind_preman_does_not_know_when_used_then_it_can_be_deleted_and_nothin
 fn given_each_kind_when_its_requests_are_looked_for_then_the_request_kind_is_the_files() {
     assert_eq!(ConnectionKind::Sql.request_kind(), SQL_KIND);
     assert_eq!(ConnectionKind::Kafka.request_kind(), KAFKA_KIND);
+    assert_eq!(ConnectionKind::Redis.request_kind(), REDIS_KIND);
+}
+
+#[test]
+fn given_a_redis_connection_when_edited_then_only_its_url_changes() {
+    let text = "cache: # sessions\n  kind: redis # one server\n  url: \"rediss://app:{{cachePw}}@localhost:6380/1\" # TLS\n  label: Sessions\n";
+    let ws = Workspace::new(text);
+    let mut connection = ws.connection("cache");
+    assert_eq!(connection.label.as_deref(), Some("Sessions"));
+    assert_eq!(
+        load_connections(&ws.root)
+            .unwrap()
+            .redis("cache")
+            .unwrap()
+            .url,
+        "rediss://app:{{cachePw}}@localhost:6380/1"
+    );
+    connection.spec = ConnectionSpec::redis("rediss://app:{{cachePw}}@localhost:6380/2");
+    save_connection(&ws.root, Some("cache"), &connection).unwrap();
+    assert_eq!(ws.text(), text.replace("6380/1", "6380/2"));
+}
+
+#[test]
+fn given_a_redis_url_written_as_a_block_when_edited_then_the_next_connection_stays() {
+    for style in ["|", "|-", "|+", ">", ">-"] {
+        let text = format!(
+            "cache:\n  kind: redis\n  url: {style}\n    redis://app@localhost:6379/1\nsessions:\n  kind: redis\n  url: redis://localhost:6379/2 # kept\n"
+        )
+        .replace("app@", "app:{{cachePw}}@");
+        let ws = Workspace::new(&text);
+        let mut cache = ws.connection("cache");
+        let ConnectionSpec::Redis(redis) = &mut cache.spec else {
+            panic!("a Redis connection");
+        };
+        redis.url = redis.url.replace("6379/1", "6380/3");
+        save_connection(&ws.root, Some("cache"), &cache).expect(style);
+        assert_eq!(ws.connection("cache").spec, cache.spec, "{style}");
+        let sessions = text.find("sessions:").expect("the next connection");
+        assert!(ws.text().ends_with(&text[sessions..]), "{}", ws.text());
+    }
 }
 
 const BLOCK_SCALARS: &str = "orders_db:

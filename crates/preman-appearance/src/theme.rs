@@ -60,10 +60,10 @@ pub const FLOW_TOKENS: [&str; 11] = [
     "wire",
 ];
 
-/// The verb colours that came after the TypeScript: Kafka's PRODUCE and CONSUME, and SQL (record
-/// 131). A list of their own for the reason `FLOW_TOKENS` is, and held apart from the six in
+/// The verb colours that came after the TypeScript: Kafka's PRODUCE and CONSUME, SQL (record
+/// 131) and Redis (record 138). A list of their own for the reason `FLOW_TOKENS` is, and held apart from the six in
 /// `COLOR_TOKENS` and from each other by the same audit.
-pub const VERB_TOKENS: [&str; 2] = ["method-kafka", "method-sql"];
+pub const VERB_TOKENS: [&str; 3] = ["method-kafka", "method-sql", "method-redis"];
 
 /// The databases a SQL request can reach, in each product's own colour fitted to the theme (record
 /// 133). A list of their own because they are not verbs: they are held to the 3:1 of a glyph on

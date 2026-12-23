@@ -11,6 +11,7 @@ pub enum Protocol {
     Http,
     Kafka,
     Sql,
+    Redis,
 }
 
 impl Protocol {
@@ -20,6 +21,7 @@ impl Protocol {
             Self::Http => "http",
             Self::Kafka => "kafka",
             Self::Sql => "sql",
+            Self::Redis => "redis",
         }
     }
 }
@@ -72,8 +74,8 @@ pub const KAFKA_CONSUME_POST_SCRIPT_TYPES: [&str; 5] = [
 pub const KAFKA_MESSAGE_SCRIPT_TYPE: &str = "onincomingmessage";
 
 const SCRIPT_SCOPE_SEPARATOR: char = ':';
-/// The prefixes the unrecognised-prefix warning lists. `kafka` and `sql` are accepted beside them
-/// but left out of that text, which predates it and stays byte for byte (record 065).
+/// The prefixes the unrecognised-prefix warning lists. `kafka`, `sql` and `redis` are accepted
+/// beside them but left out of that text, which predates them and stays byte for byte (record 065).
 const SCRIPT_PROTOCOL_PREFIXES: [Protocol; 2] = [Protocol::Grpc, Protocol::Http];
 
 /// `KNOWN_SCRIPT_TYPES`, in the order the TypeScript set iterates.
@@ -208,6 +210,7 @@ fn classify(
     };
     if prefix != Protocol::Kafka.as_str()
         && prefix != Protocol::Sql.as_str()
+        && prefix != Protocol::Redis.as_str()
         && !SCRIPT_PROTOCOL_PREFIXES
             .iter()
             .any(|p| p.as_str() == prefix)
@@ -415,6 +418,21 @@ mod tests {
             result.scripts[0].origin,
             ScriptOrigin::of(GroupKind::Folder, "ZAS")
         );
+    }
+
+    #[test]
+    fn given_redis_prefixed_script_when_resolved_then_only_a_redis_request_runs_it() {
+        let groups = [group(
+            GroupKind::Folder,
+            "Cache",
+            vec![typed("redis:afterResponse")],
+        )];
+
+        let redis = resolve_script_chain(&groups, None, Protocol::Redis);
+        let sql = resolve_script_chain(&groups, None, Protocol::Sql);
+
+        assert_eq!(redis.scripts[0].event, "afterresponse");
+        assert!(sql.scripts.is_empty() && sql.warnings.is_empty());
     }
 
     #[test]

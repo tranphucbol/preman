@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionFacts {
-    /// `MySQL 8.4.13`, `TiDB v8.5.1`, `Postgres 16.4`.
+    /// `MySQL 8.4.13`, `TiDB v8.5.1`, `Postgres 16.4`, `Redis 7.4.1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
     /// The resolved url with its password masked, or the `host:port` of the broker that answered.

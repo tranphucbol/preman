@@ -19,6 +19,9 @@ const EVENTS: &str = r#"orders_events:
   label: Order events
 orders_db:
   url: mysql://localhost:3306/orders
+sessions:
+  kind: redis
+  url: redis://app:{{ordersEventsPw}}@localhost:6379/0
 "#;
 const ENVIRONMENT: &str = "name: QC
 values:
@@ -194,4 +197,29 @@ fn given_a_password_built_from_an_unset_variable_when_shown_then_that_variable_i
     .expect("target");
 
     assert_eq!(shown.missing, ["vaultPw"]);
+}
+
+#[test]
+fn given_a_redis_connection_when_read_then_its_url_is_resolved_and_masked() {
+    let clone = workspace();
+    let target = connections::target(
+        &clone.root,
+        ConnectionKind::Redis,
+        "sessions",
+        Some("QC"),
+        None,
+    )
+    .expect("target");
+
+    let spec = target.spec.as_ref().expect("spec");
+    let url = &spec.as_redis().expect("redis").url;
+    assert_eq!(
+        *url,
+        format!(
+            "redis://app:{}@localhost:6379/0",
+            preman_sql::MASKED_PASSWORD
+        )
+    );
+    assert_eq!(target.problem, None);
+    assert!(!format!("{target:?}").contains("s3cr@t"));
 }

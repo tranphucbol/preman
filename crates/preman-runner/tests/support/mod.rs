@@ -244,6 +244,12 @@ pub fn digest_outcome(outcome: Option<&RunOutcome>) -> Value {
             "rows": sql.records(),
             "failure": sql.failure.as_ref().map(|failure| failure.message.clone()),
         }),
+        RunOutcome::Redis(redis) => json!({
+            "connection": redis.connection,
+            "status": redis.status(),
+            "reply": redis.value(),
+            "failure": redis.failure.as_ref().map(|failure| failure.message.clone()),
+        }),
     };
     if let (Some(base), Value::Object(extra)) = (base.as_object_mut(), extra) {
         base.extend(extra);

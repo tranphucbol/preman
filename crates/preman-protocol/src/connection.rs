@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub use preman_connection::{
     ConnectionFacts, ConnectionFields, ConnectionKind, ConnectionSpec, FactRow, KafkaConnection, KafkaSasl,
-    RegistryFacts, SASL_MECHANISMS, SchemaRegistry, SqlConnection,
+    RedisConnection, RegistryFacts, SASL_MECHANISMS, SchemaRegistry, SqlConnection,
 };
 pub use preman_sql_url as url;
 

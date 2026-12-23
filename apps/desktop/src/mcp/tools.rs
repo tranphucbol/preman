@@ -1324,6 +1324,8 @@ impl Server {
             request.scenario = args.scenario;
             request.timeout_ms = budget(args.timeout_seconds)?;
             request.until_output = args.until_output.unwrap_or(false);
+            // Over MCP a Redis request is always read-only (record 138).
+            request.redis_read_only = true;
             let pending = shared.runs.begin();
             let acknowledged = engine(shared, &root, EngineCall::FlowRun { args: request })?;
             let run_id = acknowledged["runId"]
@@ -1598,7 +1600,7 @@ impl Server {
 #[tool_handler(
     router = self.tool_router,
     name = "preman",
-    instructions = "preman runs the HTTP, gRPC, Kafka and SQL requests of Postman workspaces saved as files. Start with list_workspaces and list_requests; name a request by the id list_requests gives. For flows, start with list_flows, list_flow_kinds, read_flow and lint_flow; create_flow and edit_flow write workspace files and are offered only when editing is allowed. SQL and Kafka requests can run on the saved connections list_connections gives. run sends a request as the window would and shows it there. A SQL request runs read-only here: a statement that changes data is refused."
+    instructions = "preman runs the HTTP, gRPC, Kafka, SQL and Redis requests of Postman workspaces saved as files. Start with list_workspaces and list_requests; name a request by the id list_requests gives. For flows, start with list_flows, list_flow_kinds, read_flow and lint_flow; create_flow and edit_flow write workspace files and are offered only when editing is allowed. SQL, Kafka and Redis requests run on the saved connections list_connections gives. run sends a request as the window would and shows it there. A SQL or Redis request runs read-only here: a statement or command that changes data is refused."
 )]
 impl ServerHandler for Server {}
 

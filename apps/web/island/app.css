@@ -236,6 +236,7 @@
   --color-method-grpc: #5ccfe0;
   --color-method-kafka: #f2a56b;
   --color-method-sql: #b8d86b;
+  --color-method-redis: #ec7fc0;
 
   /* Each database's own colour, moved toward ink until its logo holds 3:1 on every surface. */
   --color-brand-mysql: #4479a1;

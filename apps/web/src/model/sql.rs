@@ -116,6 +116,10 @@ impl Cell {
             Value::String(text) => (CellKind::Text, text.clone()),
             Value::Array(_) | Value::Object(_) => (CellKind::Json, value.to_string()),
         };
+        Self::new(kind, full)
+    }
+
+    pub fn new(kind: CellKind, full: String) -> Self {
         Self {
             shown: cut(&full),
             kind,
@@ -150,6 +154,18 @@ pub struct GridColumn {
     pub type_name: String,
     /// Every cell of the column is a figure or NULL, so the column aligns right.
     pub numeric: bool,
+}
+
+impl GridColumn {
+    pub fn of(name: String, type_name: String, rows: &[Vec<Cell>], at: usize) -> Self {
+        let kinds = || rows.iter().filter_map(|row| row.get(at)).map(|cell| &cell.kind);
+        Self {
+            name,
+            type_name,
+            numeric: kinds().all(|kind| matches!(kind, CellKind::Number | CellKind::Null))
+                && kinds().any(|kind| *kind == CellKind::Number),
+        }
+    }
 }
 
 /// A SQL result body, read for the grid.
@@ -190,18 +206,7 @@ impl SqlGrid {
         let columns = columns
             .iter()
             .enumerate()
-            .map(|(at, column)| GridColumn {
-                name: text(column.get("name")),
-                type_name: text(column.get("type")),
-                numeric: !rows.is_empty()
-                    && rows.iter().all(|row| {
-                        row.get(at)
-                            .is_none_or(|cell| matches!(cell.kind, CellKind::Number | CellKind::Null))
-                    })
-                    && rows
-                        .iter()
-                        .any(|row| row.get(at).is_some_and(|cell| cell.kind == CellKind::Number)),
-            })
+            .map(|(at, column)| GridColumn::of(text(column.get("name")), text(column.get("type")), &rows, at))
             .collect();
         let hold = object.get("holdId").and_then(Value::as_u64).map(|id| Hold {
             id,

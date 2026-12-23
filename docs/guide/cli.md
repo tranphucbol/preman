@@ -199,6 +199,8 @@ descriptor` when it fell back to the embedded descriptor, or `schema reflection`
 - SQL requests on MySQL, TiDB, Postgres and SQLite, one statement each, through the connections in
   `.postman/connections.yaml`. A table of the rows is printed; a request with `mutationsEnabled`
   rolls back unless `--commit` is passed. See [Querying a database](sql.md)
+- [Redis requests](redis.md), one command each, on a [saved connection](connections.md#redis). A request with
+  `mutationsEnabled` may change data, and there is no rollback: `--commit` does not apply
 - Collections and folders in Postman order
 - Repeated collection runs with JSON or CSV iteration data
 - Postman environments, globals, collection variables, and the
@@ -212,8 +214,8 @@ descriptor` when it fell back to the embedded descriptor, or `schema reflection`
 - Environment writeback and JSON output for CI
 - JUnit reports for GitLab, Jenkins, and other CI test-report consumers
 
-Request kinds other than gRPC, HTTP, Kafka and SQL are not supported. Unsupported items in a collection
-run are reported instead of being executed.
+Request kinds other than gRPC, HTTP, Kafka, SQL and Redis are not supported. Unsupported items in a
+collection run are reported instead of being executed.
 
 See [the reference](../reference.md) for selection rules, variable precedence, protocol behavior,
 scripts, assertions, exit codes, and schema resolution.

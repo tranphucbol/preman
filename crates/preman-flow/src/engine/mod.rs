@@ -196,6 +196,9 @@ pub struct FlowRunArgs {
     /// Off with `--no-save`: no request block writes the environment file, whatever its
     /// "Allow scripts to update environment variables" says (record 114).
     pub save: bool,
+    /// Every Redis request the flow runs, a module's included, is refused its write: an agent's run
+    /// (record 138).
+    pub redis_read_only: bool,
 }
 
 impl Default for FlowRunArgs {
@@ -212,6 +215,7 @@ impl Default for FlowRunArgs {
             script_timeout_ms: DEFAULT_SCRIPT_TIMEOUT_MS,
             max_loop: DEFAULT_MAX_LOOP,
             save: true,
+            redis_read_only: false,
         }
     }
 }

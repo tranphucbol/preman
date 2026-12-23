@@ -8,7 +8,8 @@
 use preman_connection::{ConnectionSpec, KafkaConnection};
 use preman_errors::PremanError;
 use preman_sql_url::{
-    Database, UrlParts, masked, parse, password_variable, shown_parts, token_names,
+    Database, ResolvedUrl, UrlParts, masked_broker, parse, password_variable, shown_parts,
+    token_names,
 };
 use preman_vars::interpolate::interpolate;
 use preman_vars::store::{Scope, VariableStore};
@@ -176,13 +177,14 @@ fn place_of(spec: &ConnectionSpec) -> (Option<&'static str>, Option<String>) {
             )
         }
         ConnectionSpec::Kafka(kafka) => (None, cluster_place(kafka)),
+        ConnectionSpec::Redis(redis) => (None, redis.place().map(str::to_owned)),
         ConnectionSpec::Unknown { .. } => (None, None),
     }
 }
 
 fn cluster_place(kafka: &KafkaConnection) -> Option<String> {
     let brokers = kafka.broker_list();
-    let first = masked(brokers.first()?);
+    let first = masked_broker(brokers.first()?);
     Some(match brokers.len() - 1 {
         0 => first,
         more => format!("{first} +{more}"),
@@ -261,6 +263,7 @@ pub fn save(
     spec: &ConnectionSpec,
     label: Option<&str>,
 ) -> Result<(), PremanError> {
+    check_written(spec, stored_spec(root, previous).as_ref())?;
     file::save_connection(
         root,
         previous,
@@ -273,6 +276,28 @@ pub fn save(
             spec: spec.clone(),
         },
     )
+}
+
+/// What the connection `name` holds in the file now, when it is there.
+fn stored_spec(root: &str, name: Option<&str>) -> Option<ConnectionSpec> {
+    let all = load_connections(root).ok()?;
+    Some(all.named(name?).ok()?.spec.clone())
+}
+
+/// A url with a variable in it is only known at run time; any other is read when it is written,
+/// so a mistake is told where it is made, in the words a run would use. One that `stored` already
+/// holds does not stand in the way of a new name or label.
+pub(crate) fn check_written(
+    spec: &ConnectionSpec,
+    stored: Option<&ConnectionSpec>,
+) -> Result<(), PremanError> {
+    if let Some(redis) = spec.as_redis()
+        && !redis.url.contains("{{")
+        && stored != Some(spec)
+    {
+        preman_redis::Address::parse(&ResolvedUrl::literal(&redis.url))?;
+    }
+    Ok(())
 }
 
 /// A copy of `name` under a free name, which is the answer.

@@ -5,6 +5,7 @@ mod support;
 use preman_api::connections::{self, VariableSource};
 use preman_connection::{ConnectionFields, ConnectionSpec};
 use preman_errors::Exit;
+use preman_redis_fake::{FakeRedis, FakeRedisOptions};
 use preman_workspace::paths::personal_environments_dir_for;
 
 const FIXTURE_SQL_WS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/sql-ws");
@@ -423,4 +424,177 @@ fn given_edits_of_different_fields_at_once_when_written_then_every_one_lasts() {
         assert_eq!(saved.spec, ConnectionSpec::sql(url), "round {round}");
         assert_eq!(saved.label, Some(label), "round {round}");
     }
+}
+
+const FIXTURE_CERTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/ssl");
+
+fn redis_entry(url: &str) -> String {
+    format!("cache:\n  kind: redis\n  url: \"{url}\"\n")
+}
+
+fn test_cache(root: &str) -> connections::ConnectionTest {
+    let spec = connections::read(root, "cache", Some("qc"))
+        .expect("read")
+        .spec;
+    connections::test(root, &spec, Some("qc"), None).expect("tested")
+}
+
+#[test]
+fn given_a_redis_connection_when_tested_then_the_server_names_itself_and_the_password_stays_hidden()
+{
+    let server = FakeRedis::start(FakeRedisOptions {
+        login: Some(("app".to_owned(), "s3cret".to_owned())),
+        ..FakeRedisOptions::default()
+    })
+    .expect("fake");
+    let clone = support::clone_of(FIXTURE_SQL_WS);
+    write_connections(
+        &clone.root,
+        &redis_entry(&format!(
+            "redis://app:{{{{cachePw}}}}@{}/1",
+            server.address()
+        )),
+    );
+    personal_environment(&clone.root, "qc", "  - key: cachePw\n    value: s3cret\n");
+    let test = test_cache(&clone.root);
+    assert!(test.ok, "{:?} {:?}", test.message, test.detail);
+    assert_eq!(test.facts.server.as_deref(), Some("Redis 7.4.1"));
+    assert_eq!(test.facts.tls.as_deref(), Some("Off"));
+    assert_eq!(test.facts.reached, Some(server.address()));
+    let places = connections::places(&clone.root, Some("qc")).expect("places");
+    assert_eq!(places[0].place.as_deref(), Some(&*server.address()));
+    assert_eq!(places[0].database, None);
+
+    personal_environment(&clone.root, "qc", "  - key: cachePw\n    value: wrong\n");
+    let test = test_cache(&clone.root);
+    assert!(!test.ok);
+    assert_eq!(
+        test.message,
+        Some(format!(
+            "the Redis server at {} refused the login",
+            server.address()
+        ))
+    );
+    assert!(test.detail.expect("detail").starts_with("WRONGPASS"));
+    assert_eq!(test.field, Some("password"));
+    assert_eq!(test.variable.expect("variable").token, "cachePw");
+}
+
+#[test]
+fn given_a_redis_server_that_is_not_trusted_or_not_there_when_tested_then_the_reason_shows() {
+    let pem = |name: &str| std::fs::read(format!("{FIXTURE_CERTS}/{name}")).expect("pem");
+    let server = FakeRedis::start(FakeRedisOptions {
+        tls: Some((pem("server.crt"), pem("server.key"))),
+        ..FakeRedisOptions::default()
+    })
+    .expect("fake");
+    let clone = support::clone_of(FIXTURE_SQL_WS);
+    let secure = format!("rediss://{}", server.address());
+    write_connections(&clone.root, &redis_entry(&secure));
+    personal_environment(&clone.root, "qc", "  - key: cachePw\n    value: s3cret\n");
+    let place = server.address();
+    let test = test_cache(&clone.root);
+    assert!(!test.ok);
+    let unreachable = Some(format!("could not connect to Redis at {place}"));
+    assert_eq!(test.message, unreachable);
+    drop(server);
+    let test = test_cache(&clone.root);
+    assert_eq!(test.message, unreachable);
+    assert_eq!(test.field, None);
+}
+
+#[test]
+fn given_a_redis_url_no_run_can_read_when_saved_then_the_runs_own_error_is_given() {
+    let clone = support::clone_of(FIXTURE_SQL_WS);
+    let file = format!("{}/.postman/connections.yaml", clone.root);
+    let before = std::fs::read_to_string(&file).unwrap();
+    for url in [
+        "redis://localhost/99999999999",
+        "redis://localhost:99999/0",
+        "redis://localhost/0?protocol=3",
+    ] {
+        let error = connections::save(&clone.root, None, "q", &ConnectionSpec::redis(url), None)
+            .unwrap_err();
+        let run =
+            preman_redis::Address::parse(&preman_redis::ResolvedUrl::literal(url)).unwrap_err();
+        assert_eq!(error.message, run.message);
+        assert_eq!(error.details, run.details);
+        assert_eq!(error.exit_code, run.exit_code);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "{url}");
+    }
+
+    // What a variable holds is only known when a run resolves it.
+    let templated = ConnectionSpec::redis("redis://localhost/{{number}}");
+    connections::save(&clone.root, None, "q", &templated, None).unwrap();
+}
+
+#[test]
+fn given_a_stored_redis_url_no_run_can_read_when_only_its_name_or_label_changes_then_it_is_saved() {
+    let clone = support::clone_of(FIXTURE_SQL_WS);
+    let wrong = "redis://localhost/99999999999";
+    write_connections(&clone.root, &format!("q:\n  kind: redis\n  url: {wrong}\n"));
+    let stored = ConnectionSpec::redis(wrong);
+    connections::save(&clone.root, Some("q"), "q", &stored, Some("Queue")).unwrap();
+    connections::rename(&clone.root, "q", "queue", None).unwrap();
+    let copy = connections::duplicate(&clone.root, "queue").unwrap();
+    for name in ["queue", &copy] {
+        let saved = connections::read(&clone.root, name, None).unwrap();
+        assert_eq!(saved.spec, stored, "{name}");
+    }
+
+    let also_wrong = ConnectionSpec::redis("redis://localhost:99999/0");
+    connections::save(&clone.root, Some("queue"), "queue", &also_wrong, None).unwrap_err();
+    connections::save(&clone.root, None, "new", &stored, None).unwrap_err();
+}
+
+#[test]
+fn given_a_redis_url_no_run_can_read_when_a_connection_is_edited_then_it_is_refused_and_the_file_stays()
+ {
+    let clone = support::clone_of(FIXTURE_SQL_WS);
+    write_connections(
+        &clone.root,
+        "good:\n  kind: redis\n  url: redis://localhost/0\n",
+    );
+    let file = format!("{}/.postman/connections.yaml", clone.root);
+    let before = std::fs::read_to_string(&file).unwrap();
+    for url in ["redis://localhost/notadb", "redis://localhost:99999/0"] {
+        let fields = ConnectionFields {
+            url: Some(url.to_owned()),
+            ..ConnectionFields::default()
+        };
+        let error = connections::edit(&clone.root, "good", &fields, None).unwrap_err();
+        let run =
+            preman_redis::Address::parse(&preman_redis::ResolvedUrl::literal(url)).unwrap_err();
+        assert_eq!(error.message, run.message);
+        assert_eq!(error.exit_code, run.exit_code);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "{url}");
+    }
+
+    let templated = ConnectionFields {
+        url: Some("redis://localhost/{{number}}".to_owned()),
+        ..ConnectionFields::default()
+    };
+    connections::edit(&clone.root, "good", &templated, None).unwrap();
+}
+
+#[test]
+fn given_a_stored_redis_url_no_run_can_read_when_only_its_label_is_edited_then_it_is_saved() {
+    let clone = support::clone_of(FIXTURE_SQL_WS);
+    let wrong = "redis://localhost/99999999999";
+    write_connections(&clone.root, &format!("q:\n  kind: redis\n  url: {wrong}\n"));
+    connections::edit(
+        &clone.root,
+        "q",
+        &ConnectionFields::default(),
+        Some("Queue"),
+    )
+    .unwrap();
+    let same = ConnectionFields {
+        url: Some(wrong.to_owned()),
+        ..ConnectionFields::default()
+    };
+    connections::edit(&clone.root, "q", &same, Some("Jobs")).unwrap();
+    let saved = connections::read(&clone.root, "q", None).unwrap();
+    assert_eq!(saved.spec, ConnectionSpec::redis(wrong));
+    assert_eq!(saved.label.as_deref(), Some("Jobs"));
 }

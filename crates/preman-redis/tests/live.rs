@@ -1,0 +1,146 @@
+//! Checks against a real server, ignored by default (record 138). The url comes from the
+//! environment and the tests are skipped when it is unset. They write only keys under
+//! `preman:live:`, and remove them:
+//!
+//! ```text
+//! PREMAN_REDIS_URL=redis://127.0.0.1:6379
+//! cargo test -p preman-redis --test live -- --ignored
+//! ```
+
+use std::collections::BTreeMap;
+use std::future::pending;
+
+use preman_redis::{
+    Access, Command, RedisResult, Request, ResolvedUrl, Settings, classify, parse, probe, run,
+};
+use preman_tls::certs::TlsCertOptions;
+use serde_json::{Value, json};
+
+/// Commands the server keeps for administrators that only report: preman calls them reads.
+const ADMIN_READS: [&str; 13] = [
+    "module|list",
+    "client|list",
+    "cluster|replicas",
+    "cluster|slaves",
+    "cluster|count-failure-reports",
+    "latency|doctor",
+    "latency|histogram",
+    "latency|history",
+    "latency|graph",
+    "latency|latest",
+    "acl|dryrun",
+    "slowlog|get",
+    "slowlog|len",
+];
+
+const URL: &str = "PREMAN_REDIS_URL";
+/// Flagged as writes for the `STORE` option they may take; without it preman calls them reads.
+const WRITES_WITH_STORE: [&str; 3] = ["sort", "georadius", "georadiusbymember"];
+
+fn block_on<T>(work: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(work)
+}
+
+fn command(text: &str) -> Command {
+    parse(text).unwrap().as_written()
+}
+
+fn send(url: &str, text: &str) -> RedisResult {
+    let request = Request {
+        url: ResolvedUrl::literal(url),
+        command: command(text),
+        settings: Settings {
+            mutations_enabled: true,
+            ..Settings::default()
+        },
+        tls: TlsCertOptions::default(),
+    };
+    block_on(run(&request, Box::pin(pending()))).unwrap_or_else(|error| panic!("{text}: {error:?}"))
+}
+
+#[test]
+#[ignore = "needs a server: see the module"]
+fn given_a_live_server_when_every_kind_is_read_then_it_reads_as_written() {
+    let Ok(url) = std::env::var(URL) else { return };
+    let found = block_on(probe(
+        &ResolvedUrl::literal(&url),
+        &TlsCertOptions::default(),
+        0,
+        Box::pin(pending()),
+    ));
+    println!("{:?}", found.result.unwrap());
+
+    let hash = |protocol| {
+        if protocol == 3 {
+            json!({"a": "1"})
+        } else {
+            json!(["a", "1"])
+        }
+    };
+    const CLEAN: &str = "DEL preman:live:s preman:live:h preman:live:l";
+    send(&url, CLEAN);
+    for (text, expected) in [
+        ("SET preman:live:s \"caf\\xc3\\xa9\"", json!("OK")),
+        ("GET preman:live:s", json!("café")),
+        ("GET preman:live:none", json!(null)),
+        ("HSET preman:live:h a 1", json!(1)),
+        ("RPUSH preman:live:l x y", json!(2)),
+        ("LRANGE preman:live:l 0 -1", json!(["x", "y"])),
+        ("EVAL \"return\n1\" 0", json!(1)),
+    ] {
+        let result = send(&url, text);
+        assert!(result.failure().is_none(), "{:?}", result.failure());
+        assert_eq!(result.value(), expected, "{text}");
+    }
+    let result = send(&url, "HGETALL preman:live:h");
+    assert_eq!(result.value(), hash(result.protocol));
+    assert_eq!(send(&url, CLEAN).value(), 3);
+}
+
+/// The server's own flags against preman's lists: nothing the server calls a write, or keeps for
+/// administrators, may be a read here, whatever version it is.
+#[test]
+#[ignore = "needs a server: see the module"]
+fn given_a_live_server_when_its_commands_are_classified_then_no_write_or_admin_command_is_called_a_read()
+ {
+    let Ok(url) = std::env::var(URL) else { return };
+    let result = send(&url, "COMMAND");
+    let mut wrong = Vec::new();
+    let mut unknown = Vec::new();
+    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+    walk(&result.value(), &mut |name, flags| {
+        let text = name.replace('|', " ");
+        let access = classify(&command(&text));
+        *kinds.entry(format!("{access:?}")).or_default() += 1;
+        let writes = flags.iter().any(|flag| flag == "write");
+        if access == Access::Read && writes && !WRITES_WITH_STORE.contains(&name) {
+            wrong.push(name.to_owned());
+        }
+        let admin = flags.iter().any(|flag| flag == "admin");
+        if access == Access::Read && admin && !ADMIN_READS.contains(&name) {
+            wrong.push(name.to_owned());
+        }
+        if access == Access::Unknown {
+            unknown.push(name.to_owned());
+        }
+    });
+    println!("{kinds:?}\nnot known: {unknown:?}");
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Calls `each` with every command and subcommand `COMMAND` lists, and its flags.
+fn walk(commands: &Value, each: &mut dyn FnMut(&str, &[Value])) {
+    const NAME: usize = 0;
+    const FLAGS: usize = 2;
+    const SUBCOMMANDS: usize = 9;
+    for entry in commands.as_array().into_iter().flatten() {
+        if let (Some(name), Some(flags)) = (entry[NAME].as_str(), entry[FLAGS].as_array()) {
+            each(name, flags);
+        }
+        walk(&entry[SUBCOMMANDS], each);
+    }
+}

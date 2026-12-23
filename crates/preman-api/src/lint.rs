@@ -31,6 +31,8 @@ use preman_workspace::text::{exists, trim};
 use preman_yaml::Value;
 use serde::Serialize;
 
+use preman_redis::classify::{Access, refusal_as_written};
+use preman_redis::command::Fault;
 use preman_scripts::chain::{self, resolve_script_chain};
 use preman_sql::bind::scan;
 use preman_sql::{Dialect, TokenKind};
@@ -83,6 +85,14 @@ pub mod rules {
     pub const SQL_CONNECTION_UNKNOWN: &str = "sql-connection-unknown";
     pub const SQL_MULTIPLE_STATEMENTS: &str = "sql-multiple-statements";
     pub const SQL_TOKEN_IN_SELECT_LIST: &str = "sql-token-in-select-list";
+    pub const REDIS_NO_COMMAND: &str = "redis-no-command";
+    pub const REDIS_SYNTAX: &str = "redis-syntax";
+    pub const REDIS_MULTIPLE_COMMANDS: &str = "redis-multiple-commands";
+    pub const REDIS_READ_ONLY: &str = "redis-read-only";
+    pub const REDIS_STREAM_COMMAND: &str = "redis-stream-command";
+    pub const REDIS_CONNECTION_UNKNOWN: &str = "redis-connection-unknown";
+    pub const REDIS_UNKNOWN_KEY: &str = "redis-unknown-key";
+    pub const SETTING_NUMBER_INVALID: &str = "setting-number-invalid";
     pub const MOCK_LEGACY: &str = "mock-legacy";
     pub const MOCK_MANIFEST: &str = "mock-manifest";
     pub const MOCK_NEEDS_NODE: &str = "mock-needs-node";
@@ -161,8 +171,8 @@ const NO_AUTH: &str = "noauth";
 const INHERIT_AUTH: &str = "inherit";
 const KAFKA_CONSUMER_MODE: &str = "consumer";
 const KAFKA_NEVER_STOP: &str = "never";
-const SQL_CONNECTION_FIELD: &str = "connection";
 const SQL_QUERY_FIELD: &str = "query";
+const REDIS_COMMAND_FIELD: &str = "command";
 /// What starts a Postman topic name that is a regular expression.
 const KAFKA_TOPIC_PATTERN_PREFIX: char = '^';
 const KAFKA_JSON_CONTENT: &str = "json";
@@ -940,15 +950,20 @@ fn lint_request(entry: &RequestEntry, root: &str, specs: &DeclaredSpecs) -> Vec<
             findings.extend(lint_scripts(request, chain::Protocol::Sql));
             findings
         }
+        Protocol::Redis => {
+            let mut findings = lint_redis(request, root);
+            findings.extend(lint_scripts(request, chain::Protocol::Redis));
+            findings
+        }
     }
 }
 
 /// A SQL request: a connection the workspace does not define, more than one statement, and a
 /// token in a select list, where it binds as a constant and never names a column (record 131).
 fn lint_sql(request: &Value, root: &str) -> Vec<LintFinding> {
-    let mut findings = Vec::new();
+    let mut findings = lint_counts(request, &SQL_COUNTS);
     let name = request
-        .get(SQL_CONNECTION_FIELD)
+        .get(CONNECTION_FIELD)
         .and_then(Value::as_str)
         .unwrap_or_default();
     let mut dialect = Dialect::Mysql;
@@ -970,7 +985,7 @@ fn lint_sql(request: &Value, root: &str) -> Vec<LintFinding> {
         Err(error) => findings.push(finding(
             rules::SQL_CONNECTION_UNKNOWN,
             LintSeverity::Error,
-            Some(SQL_CONNECTION_FIELD),
+            Some(CONNECTION_FIELD),
             error.message,
             error.details.join("; "),
         )),
@@ -1011,6 +1026,159 @@ fn lint_sql(request: &Value, root: &str) -> Vec<LintFinding> {
         )),
     }
     findings
+}
+
+/// A Redis request: a connection the workspace does not define, a text that is not one command,
+/// and a command a run will refuse (record 138).
+fn lint_redis(request: &Value, root: &str) -> Vec<LintFinding> {
+    let name = request
+        .get(CONNECTION_FIELD)
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let mut findings = lint_redis_keys(request);
+    findings.extend(lint_counts(request, &REDIS_COUNTS));
+    // A templated name is only known once an environment resolves it, at run time.
+    if !is_templated(name)
+        && let Err(error) = load_connections(root).and_then(|all| all.redis(name).map(|_| ()))
+    {
+        findings.push(finding(
+            rules::REDIS_CONNECTION_UNKNOWN,
+            LintSeverity::Error,
+            Some(CONNECTION_FIELD),
+            error.message,
+            error.details.join("; "),
+        ));
+    }
+    findings.extend(lint_redis_command(request));
+    findings
+}
+
+/// The largest whole number a YAML number holds exactly.
+const MAX_COUNT: f64 = 9_007_199_254_740_991.0;
+const SQL_COUNTS: [&str; 2] = ["queryTimeoutMs", "rowLimit"];
+const REDIS_COUNTS: [&str; 1] = ["timeoutMs"];
+const REDIS_KEYS: [&str; 9] = [
+    "$kind",
+    "id",
+    "name",
+    "description",
+    "connection",
+    "command",
+    "settings",
+    "scripts",
+    "order",
+];
+const REDIS_SETTINGS: [&str; 2] = ["timeoutMs", "mutationsEnabled"];
+
+/// Settings that count something and hold a number a run cannot count with. The run goes on
+/// without a word, so lint is the one place that tells.
+fn lint_counts(request: &Value, names: &[&str]) -> Vec<LintFinding> {
+    names
+        .iter()
+        .filter_map(|name| {
+            let value = request.get("settings")?.get(name)?;
+            let Value::Num(number) = value else {
+                return None;
+            };
+            if number.fract() == 0.0 && (0.0..=MAX_COUNT).contains(number) {
+                return None;
+            }
+            Some(finding(
+                rules::SETTING_NUMBER_INVALID,
+                LintSeverity::Warning,
+                Some(&format!("settings.{name}")),
+                format!("{} is not a whole number a run can use", shown(Some(value))),
+                "write a whole number, 0 or more".to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// Keys no Redis request has, such as `url` or `body`: the schema lets them through, and a run
+/// never reads them.
+fn lint_redis_keys(request: &Value) -> Vec<LintFinding> {
+    let unknown = |value: Option<&Value>, known: &[&str], prefix: &str| {
+        value
+            .and_then(Value::as_map)
+            .into_iter()
+            .flat_map(|map| map.iter())
+            .filter(|(key, _)| !known.contains(&key.as_str()))
+            .map(|(key, _)| {
+                finding(
+                    rules::REDIS_UNKNOWN_KEY,
+                    LintSeverity::Warning,
+                    Some(&format!("{prefix}{key}")),
+                    format!("a Redis request has no \"{prefix}{key}\", so a run ignores it"),
+                    format!("remove it, or use one of: {}", known.join(", ")),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut findings = unknown(Some(request), &REDIS_KEYS, "");
+    findings.extend(unknown(
+        request.get("settings"),
+        &REDIS_SETTINGS,
+        "settings.",
+    ));
+    findings
+}
+
+fn lint_redis_command(request: &Value) -> Vec<LintFinding> {
+    let text = request
+        .get(REDIS_COMMAND_FIELD)
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let error_at = |rule, message, remedy: &str, line, column| {
+        let mut found = finding(
+            rule,
+            LintSeverity::Error,
+            Some(REDIS_COMMAND_FIELD),
+            message,
+            remedy,
+        );
+        found.at = Some(utf16_at(text, line, column));
+        found
+    };
+    let command = match preman_redis::command::parse(text) {
+        Ok(command) => command,
+        Err(error) => {
+            let rule = match error.fault {
+                Fault::Empty => rules::REDIS_NO_COMMAND,
+                Fault::Quoting => rules::REDIS_SYNTAX,
+                Fault::SecondCommand => rules::REDIS_MULTIPLE_COMMANDS,
+            };
+            return vec![error_at(
+                rule,
+                error.message,
+                error.fault.remedy(),
+                error.line,
+                error.column,
+            )];
+        }
+    };
+    let mutations_enabled = matches!(
+        request
+            .get("settings")
+            .and_then(|settings| settings.get("mutationsEnabled")),
+        Some(Value::Bool(true))
+    );
+    refusal_as_written(&command, mutations_enabled)
+        .map(|refusal| {
+            let rule = if refusal.access == Access::Stream {
+                rules::REDIS_STREAM_COMMAND
+            } else {
+                rules::REDIS_READ_ONLY
+            };
+            error_at(
+                rule,
+                refusal.message,
+                &refusal.remedy,
+                command.line,
+                command.column,
+            )
+        })
+        .into_iter()
+        .collect()
 }
 
 /// A 1-based character column turned into the UTF-16 column `LintAt` counts.

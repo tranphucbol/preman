@@ -112,17 +112,17 @@ nothing, the second prints the plan, the chosen name, the destination, and the w
 `preman connections` works on [`.postman/connections.yaml`](guide/connections.md). `add` and `edit`
 take the fields of the connection's kind, and a field of another kind is an error:
 
-| Option                  | Kind  | Behavior                                                           |
-| ----------------------- | ----- | ------------------------------------------------------------------ |
-| `--kind <kind>`         | any   | `sql` or `kafka`. Defaults to the kind the other fields belong to. |
-| `--label <text>`        | any   | A name to read. An empty one drops it.                             |
-| `--url <url>`           | sql   | The database's url.                                                |
-| `--brokers <host:port>` | kafka | One broker, or several with commas between. Repeatable.            |
-| `--tls <mode>`          | kafka | `off`, `encrypt` (the certificate is not checked) or `verify`.     |
-| `--sasl <mechanism>`    | kafka | `none`, `plain`, `scram-sha-256` or `scram-sha-512`.               |
-| `--username <name>`     | kafka | The SASL username.                                                 |
-| `--password <password>` | kafka | The SASL password. Give a `{{variable}}`: the file is committed.   |
-| `--registry <url>`      | kafka | The schema registry. An empty one drops it.                        |
+| Option                  | Kind       | Behavior                                                                    |
+| ----------------------- | ---------- | --------------------------------------------------------------------------- |
+| `--kind <kind>`         | any        | `sql`, `kafka` or `redis`. Defaults to the kind the other fields belong to. |
+| `--label <text>`        | any        | A name to read. An empty one drops it.                                      |
+| `--url <url>`           | sql, redis | The database's url, or `redis://` or `rediss://` (TLS).                     |
+| `--brokers <host:port>` | kafka      | One broker, or several with commas between. Repeatable.                     |
+| `--tls <mode>`          | kafka      | `off`, `encrypt` (the certificate is not checked) or `verify`.              |
+| `--sasl <mechanism>`    | kafka      | `none`, `plain`, `scram-sha-256` or `scram-sha-512`.                        |
+| `--username <name>`     | kafka      | The SASL username.                                                          |
+| `--password <password>` | kafka      | The SASL password. Give a `{{variable}}`: the file is committed.            |
+| `--registry <url>`      | kafka      | The schema registry. An empty one drops it.                                 |
 
 `--dir`, `--env` and `--json` apply to every form, and the `--ssl-*` options and `-k` to `test`.
 
@@ -1005,6 +1005,11 @@ A SQL request uses `2` when the server cannot be reached, TLS fails or the state
 timeout, and `3` when the server refuses the statement: a syntax error, a missing table, or a write
 in a read-only request. A rollback and a result cut at `rowLimit` are `0`. See
 [Querying a database](guide/sql.md#exit-codes).
+
+A Redis request uses `2` when the server cannot be reached, TLS fails or the command runs past its
+timeout, and `3` when the server answers with an error, refuses the login, or the command changes
+data in a read-only request. A command that keeps the connection open, such as `SUBSCRIBE`, and a
+second command in one request are `1`.
 
 `import` uses only `0` and `1`. A refused paste, an unfenced one, an unknown format, a missing or
 ambiguous `--into`, and a workspace with no collection are all `1`. Nothing is written on a `1`.

@@ -1,0 +1,12 @@
+# The Redis servers the shop requests name. The addresses come from the environment, so nothing
+# here names a real host.
+cache:
+  kind: redis
+  url: redis://{{redisAddress}}/2
+  label: Shop cache
+guarded:
+  kind: redis
+  url: redis://app:{{cachePassword}}@{{redisAddress}}/0
+# shop is a database, for the check that a Redis request does not take one.
+shop:
+  url: sqlite:shop.db

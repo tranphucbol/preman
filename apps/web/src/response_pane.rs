@@ -22,16 +22,19 @@ use crate::model::format::stringify_pretty;
 use crate::model::history::{cut_note, entry_run};
 use crate::model::mock::example_requests;
 use crate::model::protos::OpenAt;
+use crate::model::redis::{REDIS_CONTENT_TYPE, RedisReply};
 use crate::model::response::{
-    ELAPSED_TICK_MS, KAFKA_WRITTEN, Tone, build_part, build_part_label, duration_of, elapsed_ms, exit_label, exit_tone,
-    failure_copy, failure_text, format_duration, headers_ms_of, is_clean_exit, parse_set_cookie, settled_ms, test_tone,
-    test_totals, tone_class, tone_tag_class, waited_ms, warning_headline,
+    ELAPSED_TICK_MS, KAFKA_WRITTEN, SQL_ERROR, Tone, build_part, build_part_label, duration_of, elapsed_ms, exit_label,
+    exit_tone, failure_copy, failure_text, format_duration, headers_ms_of, is_cancelled, is_clean_exit,
+    parse_set_cookie, redis_error_code, redis_failure_copy, redis_refusal, settled_ms, test_tone, test_totals,
+    tone_class, tone_tag_class, waited_ms, warning_headline,
 };
 use crate::model::runs::{RequestRun, RequestStatus};
 use crate::model::sql::{SQL_CONTENT_TYPE, SqlGrid};
 use crate::model::stream::{frame_tally, message_tally, stream_content_type};
 use crate::open_file::OpenFileButton;
 use crate::past_responses::{PastPicker, use_past_responses};
+use crate::redis_view::RedisReplyView;
 use crate::session::SessionStore;
 use crate::shell::AppearanceStore;
 use crate::sql_view::SqlResultView;
@@ -68,6 +71,7 @@ const NOT_SENT: &str = "Not sent";
 const NO_CONSOLE_HINT: &str = "The scripts logged nothing.";
 const KAFKA_BODY_LABEL: &str = "Records";
 const SQL_BODY_LABEL: &str = "Rows";
+const REDIS_BODY_LABEL: &str = "Reply";
 const SOLE_REQUEST: usize = 1;
 const PART_TAG: &str = "shrink-0 rounded-sm px-1.5 py-px font-mono text-2xs";
 const PANE: &str = "flex min-h-0 flex-1 flex-col focus:outline-none";
@@ -226,7 +230,9 @@ pub fn ResponseView(
         };
     };
     let running = run.status == RequestStatus::Running;
+    let redis = is_redis(&run);
     if !running
+        && !redis
         && run.tests.is_empty()
         && let Some(failure) = run
             .failure
@@ -238,8 +244,8 @@ pub fn ResponseView(
     let has_console = !console.is_empty();
     let kafka = run.kafka.is_some() || matches!(run.sent, Some(SentRequest::Kafka { .. }));
     let sql = matches!(run.sent, Some(SentRequest::Sql { .. }));
-    // A database answers with rows, not headers or cookies.
-    let headless = kafka || sql;
+    // A database answers with rows, Redis with one reply: neither has headers or cookies.
+    let headless = kafka || sql || redis;
     let current = match tab() {
         ResponseTab::Console if !has_console => ResponseTab::Body,
         ResponseTab::Headers | ResponseTab::Cookies if headless => ResponseTab::Body,
@@ -266,6 +272,7 @@ pub fn ResponseView(
                         .map(|(each, label)| (each, match each {
                             ResponseTab::Body if kafka => KAFKA_BODY_LABEL,
                             ResponseTab::Body if sql => SQL_BODY_LABEL,
+                            ResponseTab::Body if redis => REDIS_BODY_LABEL,
                             _ => label,
                         }))
                     {
@@ -347,7 +354,7 @@ fn body(run: &RequestRun, running: bool, history: Option<i64>) -> Element {
     }
     if let Some(failure) = &run.failure {
         let status = run.head.as_ref().map(|head| head.status.clone());
-        return rsx! { ResponseFailure { status, failure: failure.clone() } };
+        return rsx! { ResponseFailure { status, failure: failure.clone(), redis: is_redis(run) } };
     }
     if let Some(stream) = &run.stream {
         let content_type = run
@@ -378,6 +385,17 @@ fn body(run: &RequestRun, running: bool, history: Option<i64>) -> Element {
             }
         };
     }
+    if let Some(body) = &run.body
+        && !body.truncated
+        && body.content_type.as_deref() == Some(REDIS_CONTENT_TYPE)
+        && let Some(reply) = RedisReply::parse(&body.preview)
+    {
+        return rsx! {
+            for handle in std::iter::once(body.handle.clone()) {
+                RedisReplyView { key: "{handle}", reply: reply.clone() }
+            }
+        };
+    }
     match &run.body {
         None => hint(if running { RUNNING_HINT } else { NO_BODY_HINT }),
         // Keyed on the handle: a new body is a new viewer, with its own window and its own find.
@@ -395,9 +413,23 @@ fn refused_sql(run: &RequestRun, code: ExitCode) -> bool {
     code == EXIT_BUSINESS && matches!(run.sent, Some(SentRequest::Sql { .. }))
 }
 
+fn is_redis(run: &RequestRun) -> bool {
+    matches!(run.sent, Some(SentRequest::Redis { .. }))
+}
+
+/// The failure of a Redis run the reader did not stop, whose ERROR tag stands for the exit code.
+fn redis_failure(run: &RequestRun) -> Option<&Failure> {
+    run.failure
+        .as_ref()
+        .filter(|failure| is_redis(run) && !is_cancelled(&failure.message))
+}
+
 #[component]
 fn Summary(run: RequestRun, note: Option<String>) -> Element {
     let running = run.status == RequestStatus::Running;
+    let redis_failure = redis_failure(&run);
+    // preman stopped the command before a connection opened, so there is no time to tell.
+    let never_sent = redis_failure.is_some_and(|failure| redis_refusal(&failure.message));
     rsx! {
         div { id: "response-summary", class: "flex shrink-0 items-center gap-2 text-2xs",
             if running {
@@ -405,6 +437,8 @@ fn Summary(run: RequestRun, note: Option<String>) -> Element {
             }
             if let Some(status) = run.settled_status() {
                 {status_tag(status)}
+            } else if redis_failure.is_some() {
+                {status_tag(&Status::Name(SQL_ERROR.to_owned()))}
             }
             if let Some(code) = &run.return_code {
                 span { class: "font-mono text-ink-dim",
@@ -414,7 +448,7 @@ fn Summary(run: RequestRun, note: Option<String>) -> Element {
             }
             if running {
                 Ticking { started_at: run.started_at }
-            } else if let Some(ms) = settled_ms(run.head.as_ref(), waited_ms(run.started_at, run.finished_at)) {
+            } else if let Some(ms) = settled_ms(run.head.as_ref(), waited_ms(run.started_at, run.finished_at)).filter(|_| !never_sent) {
                 span { id: "response-elapsed", class: "text-ink-dim tabular-nums", "{format_duration(ms)}" }
             }
             if let Some(stream) = &run.stream {
@@ -427,7 +461,7 @@ fn Summary(run: RequestRun, note: Option<String>) -> Element {
                 span { id: "response-size", class: "text-ink-dim", "{format_bytes(body.byte_length)}" }
             }
             // A refused SQL statement exits 3 like a gRPC return code; its ERROR tag already says it.
-            if let Some(code) = run.exit_code.filter(|code| !is_clean_exit(*code) && !refused_sql(&run, *code)) {
+            if let Some(code) = run.exit_code.filter(|code| !is_clean_exit(*code) && !refused_sql(&run, *code) && redis_failure.is_none()) {
                 span { class: tone_class(exit_tone(code)), "{exit_label(code)}" }
             }
             if let Some(note) = note {
@@ -655,6 +689,9 @@ fn sent_text(sent: Option<&SentRequest>) -> String {
             params,
             ..
         } => serde_json::json!({ "connection": connection, "query": query, "params": params }),
+        SentRequest::Redis {
+            connection, command, ..
+        } => serde_json::json!({ "connection": connection, "command": command }),
         SentRequest::Http {
             method,
             url,
@@ -682,14 +719,24 @@ const MARK_SIZE: u32 = 24;
 
 /// `ResponseFailure.tsx`: what went wrong and where, centred where the body would be.
 #[component]
-pub fn ResponseFailure(status: Option<Status>, failure: Failure) -> Element {
-    let copy = failure_copy(&failure, status.as_ref());
+pub fn ResponseFailure(status: Option<Status>, failure: Failure, #[props(default)] redis: bool) -> Element {
+    let (copy, status) = if redis {
+        // The server's own code says more than the ERROR the summary already has.
+        let code = redis_error_code(&failure.message).filter(|_| status.is_some());
+        (
+            redis_failure_copy(&failure, status.is_some()),
+            code.map(|code| Status::Name(code.to_owned())),
+        )
+    } else {
+        (failure_copy(&failure, status.as_ref()), status)
+    };
     let message = failure_text(&failure.message);
     let trailers = failure.trailers.len();
     let plural = if trailers == 1 { "trailer" } else { "trailers" };
     rsx! {
         // The box shrinks to the pane and scrolls inside, so its bottom edge always shows and a long
-        // failure (an include dir list, the methods a service has) reads as cut, not as the end.
+        // failure (an include dir list, the methods a service has) reads as cut, not as the end. It
+        // keeps one line at least: in a short window it would shrink to nothing, message and all.
         div { id: "response-failure", class: "flex min-h-0 flex-1 flex-col overflow-auto p-gutter",
             div { class: "m-auto flex min-h-0 w-full max-w-lg flex-col items-center py-6",
                 {glyph(icons::FAIL, MARK_SIZE, "shrink-0 text-danger/70")}
@@ -702,7 +749,7 @@ pub fn ResponseFailure(status: Option<Status>, failure: Failure) -> Element {
                 p { class: "mt-1 shrink-0 text-center text-xs text-ink-dim", "{copy.hint}" }
                 div {
                     id: "response-failure-box",
-                    class: "mt-3 min-h-0 w-full overflow-y-auto rounded-sm border border-danger/30 bg-danger/10",
+                    class: "mt-3 min-h-7 w-full overflow-y-auto rounded-sm border border-danger/30 bg-danger/10",
                     p { class: "px-2 py-1.5 font-mono text-2xs break-words text-danger select-text", "{message}" }
                     if !failure.details.is_empty() {
                         div { class: "border-t border-danger/20 px-2 py-1.5",
