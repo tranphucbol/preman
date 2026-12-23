@@ -243,6 +243,18 @@ fn given_five_redirects_when_the_sixth_node_has_the_key_then_the_command_runs_th
 }
 
 #[test]
+fn given_a_first_node_that_never_greets_when_run_then_the_wait_was_the_whole_timeout() {
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("redis://{}", silent.local_addr().unwrap());
+    let settings = Settings {
+        timeout_ms: 400,
+        ..WRITES
+    };
+    let error = send(&url, "GET k", settings).unwrap_err();
+    assert_eq!(error.details, ["no answer within 400 ms"]);
+}
+
+#[test]
 fn given_a_node_that_cannot_be_reached_when_announced_then_the_error_names_the_address_and_why() {
     let first = plain_node();
     let nobody = free_port();
@@ -376,7 +388,10 @@ fn given_a_node_that_never_greets_when_announced_then_the_request_timeout_ends_t
         ..WRITES
     };
     let error = send(&url(&first), "GET k", settings).unwrap_err();
-    assert_eq!(error.details[0], "no answer within 400 ms");
+    assert_eq!(
+        error.details[0],
+        "no answer before the request's limit of 400 ms, which covers every node it goes to"
+    );
     assert!(error.details[1].contains(&format!("announces 127.0.0.1:{port}")));
 }
 

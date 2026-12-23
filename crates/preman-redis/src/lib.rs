@@ -125,7 +125,7 @@ pub type Cancel<'a> = Pin<Box<dyn Future<Output = PremanError> + 'a>>;
 /// A node of a cluster that does not hold the key names the one that does, and the same command goes
 /// there. Nothing else is sent twice: after any other failure the command may have run.
 pub async fn run(request: &Request, mut cancel: Cancel<'_>) -> Result<RedisResult, PremanError> {
-    let limit = Limit::starting_now(request.settings.timeout_ms);
+    let mut limit = Limit::starting_now(request.settings.timeout_ms);
     let command = &request.command;
     classify::permit(command, request.settings.mutations_enabled)?;
     let mut address = Address::parse(&request.url)?;
@@ -151,6 +151,7 @@ pub async fn run(request: &Request, mut cancel: Cancel<'_>) -> Result<RedisResul
             return Err(redirect.too_many(&address));
         }
         redirects += 1;
+        limit.partly_used = true;
         let next = redirect.address(&address, &secrets)?;
         connection = connect(
             &next,
@@ -217,6 +218,8 @@ struct Limit {
     started: Instant,
     /// 0 sets no limit.
     timeout_ms: u64,
+    /// A node has answered, so the next one gets what is left.
+    partly_used: bool,
 }
 
 impl Limit {
@@ -224,6 +227,7 @@ impl Limit {
         Self {
             started: Instant::now(),
             timeout_ms,
+            partly_used: false,
         }
     }
 
@@ -270,16 +274,20 @@ async fn connect<T>(
     work: impl Future<Output = Result<T, PremanError>>,
 ) -> Result<Result<T, PremanError>, PremanError> {
     let longest = Instant::now() + Duration::from_millis(CONNECT_TIMEOUT_MS);
-    let (until, waited_ms) = match limit.end() {
-        Some(end) if end < longest => (end, limit.timeout_ms),
-        _ => (longest, CONNECT_TIMEOUT_MS),
+    let (until, why) = match limit.end() {
+        Some(end) if end < longest && limit.partly_used => (
+            end,
+            format!(
+                "no answer before the request's limit of {} ms, which covers every node it goes to",
+                limit.timeout_ms
+            ),
+        ),
+        Some(end) if end < longest => (end, format!("no answer within {} ms", limit.timeout_ms)),
+        _ => (longest, format!("no answer within {CONNECT_TIMEOUT_MS} ms")),
     };
     match guard(cancel, Some(until), work).await {
         Ok(result) => Ok(result),
         Err(Halt::Cancelled(error)) => Err(error),
-        Err(Halt::TimedOut) => Ok(Err(unreachable(
-            address,
-            [format!("no answer within {waited_ms} ms")],
-        ))),
+        Err(Halt::TimedOut) => Ok(Err(unreachable(address, [why]))),
     }
 }
