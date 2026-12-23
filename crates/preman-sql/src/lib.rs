@@ -9,6 +9,7 @@ pub mod bind;
 pub mod dialect;
 pub mod format;
 mod hold;
+mod login;
 mod mysql;
 mod postgres;
 pub mod probe;

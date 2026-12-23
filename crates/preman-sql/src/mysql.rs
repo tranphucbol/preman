@@ -12,6 +12,7 @@ use preman_errors::{Exit, PremanError, SourceLocation};
 use serde_json::Value;
 
 use crate::bind::Param;
+use crate::login::log_in;
 use crate::probe::{CertCheck, TlsFacts, engine_label, host_of};
 use crate::statement::{Refusal, refusal};
 use crate::tidb::{Kill, is_mariadb, kill_for, server_label, tidb_version};
@@ -146,7 +147,7 @@ pub(crate) async fn execute<F: Finish>(
     let opts = options(query)?;
     let mut conn = stop
         .guard(async {
-            Conn::new(opts.clone())
+            log_in(&opts)
                 .await
                 .map_err(|error| not_connected(&error, query))
         })
@@ -205,7 +206,7 @@ pub(crate) async fn probe(
     let opts = options(query)?;
     let mut conn = stop
         .guard(async {
-            Conn::new(opts)
+            log_in(&opts)
                 .await
                 .map_err(|error| connect_failure(&error, query))
         })
@@ -599,7 +600,7 @@ async fn kill(opts: &Opts, server_version: &str, connection_id: u64) {
         return;
     };
     let attempt = async {
-        if let Ok(mut killer) = Conn::new(opts.clone()).await {
+        if let Ok(mut killer) = log_in(opts).await {
             let _ = killer.query_drop(sql).await;
             let _ = killer.disconnect().await;
         }
@@ -841,30 +842,38 @@ mod tests {
         const SWITCH: u8 = 0xfe;
         const NONCE: [u8; 32] = [7; 32];
         const PARSEC_SALT: &[u8] = b"P\x00saltsaltsaltsaltsa";
-        for (plugin, salt, proof) in [
-            ("client_ed25519", None, 64),
-            ("parsec", Some(PARSEC_SALT), 96),
+        for (plugin, salt, password, proof) in [
+            ("client_ed25519", None, "pw", 64),
+            ("parsec", Some(PARSEC_SALT), "pw", 96),
+            // The driver gives up in the middle of the first login, so there is a second one.
+            ("parsec", Some(PARSEC_SALT), "", 96),
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             let server = tokio::spawn(async move {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                put(&mut stream, 0, GREETING).await;
-                take(&mut stream).await.unwrap();
-                let switch = [&[SWITCH], plugin.as_bytes(), &[0], &NONCE].concat();
-                put(&mut stream, 2, &switch).await;
-                let mut answer = take(&mut stream).await.unwrap();
-                let mut sequence = 4;
-                if let Some(salt) = salt {
-                    assert!(answer.is_empty(), "{plugin}");
-                    put(&mut stream, sequence, salt).await;
-                    answer = take(&mut stream).await.unwrap();
-                    sequence += 2;
+                loop {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    put(&mut stream, 0, GREETING).await;
+                    take(&mut stream).await.unwrap();
+                    let switch = [&[SWITCH], plugin.as_bytes(), &[0], &NONCE].concat();
+                    put(&mut stream, 2, &switch).await;
+                    let mut answer = take(&mut stream).await.unwrap();
+                    let mut sequence = 4;
+                    if let Some(salt) = salt {
+                        assert!(answer.is_empty(), "{plugin}");
+                        put(&mut stream, sequence, salt).await;
+                        match take(&mut stream).await {
+                            Some(proof) if proof.len() > 1 => answer = proof,
+                            _ => continue,
+                        }
+                        sequence += 2;
+                    }
+                    put(&mut stream, sequence, OK).await;
+                    return answer.len();
                 }
-                put(&mut stream, sequence, OK).await;
-                answer.len()
             });
-            let conn = Conn::new(fake_options(port)).await;
+            let opts = fake_options(port).pass(Some(password));
+            let conn = log_in(&Opts::from(opts)).await;
             assert!(conn.is_ok(), "{plugin}: {:?}", conn.err());
             assert_eq!(server.await.unwrap(), proof, "{plugin}");
         }
