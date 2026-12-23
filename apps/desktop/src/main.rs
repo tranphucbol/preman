@@ -16,6 +16,8 @@ mod editor;
 mod engine;
 mod engine_host;
 mod flows;
+#[cfg(any(target_os = "linux", test))]
+mod gtk_chrome;
 mod hosts;
 mod lifecycle;
 mod live;

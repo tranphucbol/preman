@@ -137,6 +137,8 @@ pub fn create<R: Runtime>(
     let window = builder.build()?;
     #[cfg(target_os = "macos")]
     crate::traffic_lights::attach(&window, traffic_light_position(preferences.bar_height_px()))?;
+    #[cfg(target_os = "linux")]
+    crate::gtk_chrome::paint(&window, preferences)?;
     Ok(window)
 }
 
@@ -156,13 +158,16 @@ pub fn bounds<R: Runtime>(window: &WebviewWindow<R>) -> Option<WindowBounds> {
     })
 }
 
-/// Repaints what no stylesheet reaches after a preference changed: the background, and on macOS
-/// the window buttons, which centre in a bar whose height is the density's.
+/// Repaints what the page's stylesheet does not reach after a preference changed: the background,
+/// on macOS the window buttons, which centre in a bar whose height is the density's, and on Linux
+/// the title bar and the menus GTK draws.
 pub fn apply_chrome<R: Runtime>(app: &AppHandle<R>, preferences: &Preferences) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(MAIN_LABEL) {
         window.set_background_color(Some(background(preferences)))?;
         #[cfg(target_os = "macos")]
         crate::traffic_lights::place(&window, traffic_light_position(preferences.bar_height_px()))?;
+        #[cfg(target_os = "linux")]
+        crate::gtk_chrome::paint(&window, preferences)?;
     }
     Ok(())
 }
