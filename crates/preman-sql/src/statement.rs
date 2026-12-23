@@ -34,10 +34,6 @@ const IMPORT_WORD: &str = "IMPORT";
 const LOCKING_PREFIX: &str = "FOR";
 const UPDATE_WORD: &str = "UPDATE";
 
-/// Postgres statements a `READ ONLY` transaction lets write outside the database: `COPY ... TO` a
-/// file or a program, and `DO`, whose body can run one.
-const POSTGRES_ESCAPES: [&str; 2] = ["COPY", "DO"];
-
 const COMMENT_OPEN: &[u8] = b"/*";
 const COMMENT_CLOSE: &[u8] = b"*/";
 const DASHES: &[u8] = b"--";
@@ -356,23 +352,35 @@ fn find(text: &[u8], wanted: &[u8]) -> Option<usize> {
     text.windows(wanted.len()).position(|part| part == wanted)
 }
 
-/// True when a Postgres statement can write although its transaction is read-only. Neither verb
-/// returns rows to preman, so no read is lost.
+/// True when a Postgres statement does what a `READ ONLY` transaction and its rollback do not undo:
+/// `COPY ... TO` a file or a program, `DO`, whose body can run one, `PREPARE TRANSACTION`, which
+/// stays on the server with its locks, and `ANALYZE` and `REINDEX`, which write a table's row count
+/// in place; `CLUSTER` rebuilds indexes as `REINDEX` does. None returns rows to preman, so no read is
+/// lost.
 pub fn leaves_read_only(sql: &str) -> bool {
-    let statement = after_postgres_comments(sql);
-    let end = statement
+    let (verb, rest) = postgres_word(sql);
+    match verb.to_ascii_uppercase().as_str() {
+        "ANALYZE" | "ANALYSE" | "CLUSTER" | "COPY" | "DO" | "REINDEX" => true,
+        "PREPARE" => postgres_word(rest).0.eq_ignore_ascii_case("TRANSACTION"),
+        _ => false,
+    }
+}
+
+/// The word `sql` starts with, after space and comments, and what follows it.
+fn postgres_word(sql: &str) -> (&str, &str) {
+    let text = after_postgres_comments(sql);
+    let end = text
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .unwrap_or(statement.len());
-    POSTGRES_ESCAPES
-        .iter()
-        .any(|verb| statement[..end].eq_ignore_ascii_case(verb))
+        .unwrap_or(text.len());
+    text.split_at(end)
 }
 
 /// `sql` from its first token on. Postgres nests its comments and ends a line at a `\r` too.
 fn after_postgres_comments(sql: &str) -> &str {
     let mut rest = sql;
     loop {
-        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c.is_ascii_control());
+        rest = rest
+            .trim_start_matches(|c: char| c.is_whitespace() || c.is_ascii_control() || c == ';');
         if rest.starts_with("--") {
             rest = &rest[rest.find(['\n', '\r']).unwrap_or(rest.len())..];
         } else if rest.starts_with("/*") {
@@ -707,6 +715,13 @@ mod tests {
             "do'BEGIN END'",
             " \t-- note\rCOPY t TO '/tmp/x'",
             "/* a /* b */ c */ COPY t TO '/tmp/x'",
+            "PREPARE TRANSACTION 'x'",
+            "prepare -- a\n/* b */ transaction'x'",
+            "ANALYZE t",
+            "REINDEX TABLE t",
+            "CLUSTER t USING t_pkey",
+            "analyse",
+            "; COPY t TO '/tmp/x'",
         ] {
             assert!(leaves_read_only(sql), "{sql}");
         }
@@ -722,6 +737,9 @@ mod tests {
             "/* never closed COPY t",
             "SHOW search_path",
             "copy_of_t",
+            "PREPARE transactions AS SELECT 1",
+            "PREPARE p AS SELECT 1",
+            "EXPLAIN ANALYZE SELECT 1",
         ] {
             assert!(!leaves_read_only(sql), "{sql}");
         }

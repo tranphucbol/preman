@@ -107,8 +107,8 @@ nothing changes. Two more things are refused with it off:
   with no quotes, backslashes, semicolons or comments in it. The message names the comment.
   `SELECT /*!40001 SQL_NO_CACHE */ ...` runs, and the words in such a comment count as part of the
   statement;
-- on Postgres, `COPY` and `DO`, because they can write a file on the server even in a read-only
-  transaction.
+- on Postgres, `COPY`, `DO`, `ANALYZE`, `REINDEX`, `CLUSTER` and `PREPARE TRANSACTION`, because what
+  they do can stay even when a read-only transaction rolls back.
 
 On MySQL and TiDB the server also checks that a query without `{{vars}}` is a single statement
 before it runs.

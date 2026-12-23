@@ -24,8 +24,8 @@ Everything SQL lives in one engine crate, `preman-sql`. Plan 038 has the phases.
   only plain code in them (an allowed set, not a list of bad shapes), and refuses what servers may
   read in more than one way. The driver cannot turn off several statements in one message, so a
   read-only text is prepared first: a prepare takes one statement and runs nothing. It costs a round
-  trip. On Postgres it refuses `COPY` and `DO`, which can write a file from a
-  read-only transaction. With `mutationsEnabled` the statement
+  trip. On Postgres preman refuses `COPY`, `DO`, `ANALYZE`, `REINDEX`, `CLUSTER` and
+  `PREPARE TRANSACTION`, whose effect can outlive the rollback. With `mutationsEnabled` the statement
   runs in a transaction the user commits or rolls back; the desktop rolls back after 60 s, the CLI
   unless `--commit`.
 - **A rejected statement exits 3.** Unreachable, TLS and timeout exit 2.

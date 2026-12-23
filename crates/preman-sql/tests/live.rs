@@ -139,6 +139,9 @@ fn given_live_servers_when_a_read_hides_a_write_then_it_is_refused_and_the_table
             vec![
                 "COPY (SELECT 1) TO PROGRAM 'cat'".to_owned(),
                 "DO $$ BEGIN EXECUTE 'COPY (SELECT 1) TO PROGRAM ''cat'''; END $$".to_owned(),
+                "PREPARE TRANSACTION 'preman_live_prepared'".to_owned(),
+                format!("ANALYZE {table}"),
+                format!("REINDEX TABLE {table}"),
             ]
         } else {
             vec![
