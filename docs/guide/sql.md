@@ -122,8 +122,9 @@ preman reads the query, not what the query calls, and a read-only transaction gu
 server. Two things can still change under a request with `mutationsEnabled` off:
 
 - a stored function that runs with its owner's rights can write a file or change a server setting
-  when a `SELECT` calls it, and no rollback undoes that. So give the login an agent uses no `FILE`
-  right, no `EXECUTE` right on such a function, and no view that calls one;
+  when a `SELECT` calls it, and no rollback undoes that. It can write the file even when the login
+  itself has no `FILE` right. So give the login an agent uses no `FILE` right, no `EXECUTE` right on
+  such a function, and no view that calls one;
 - on TiDB, a view or a column default that takes the next value of a sequence moves it.
 
 On MySQL, MariaDB and TiDB the server also checks that a query without `{{vars}}` is a single
