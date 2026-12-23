@@ -43,13 +43,16 @@ pub const CONTENT_TYPE: &str = "application/vnd.preman.sql+json";
 /// How long the client waits past the server's own limit before it drops the connection: the
 /// server's error says more, so it gets the first chance.
 const CLIENT_GRACE_MS: u64 = 1000;
+/// The longest limit every server takes, about 24 days: Postgres and SQLite count milliseconds in
+/// 32 bits, and MariaDB refuses more than a year. A longer one is held to it.
+const MAX_TIMEOUT_MS: u64 = i32::MAX as u64;
 
 /// A request's `settings`, resolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// 0 keeps every row up to [`MAX_RESULT_BYTES`].
     pub row_limit: u64,
-    /// 0 sets no limit.
+    /// 0 sets no limit; a limit past [`MAX_TIMEOUT_MS`] counts as that.
     pub timeout_ms: u64,
     /// Postgres only: the schema unqualified names resolve against.
     pub schema: Option<String>,
@@ -303,6 +306,7 @@ pub(crate) struct Stop<'a> {
 
 impl<'a> Stop<'a> {
     fn new(cancel: Cancel<'a>, timeout_ms: u64) -> Self {
+        let timeout_ms = timeout_ms.min(MAX_TIMEOUT_MS);
         let deadline = (timeout_ms > 0).then(|| {
             tokio::time::Instant::now() + Duration::from_millis(timeout_ms + CLIENT_GRACE_MS)
         });
@@ -422,5 +426,19 @@ mod tests {
         );
         let long = refused_comment(&"đ".repeat(SHOWN_COMMENT_CHARS + 1));
         assert!(long.details[0].ends_with("đ…"), "{}", long.details[0]);
+    }
+    #[test]
+    fn given_a_timeout_past_every_servers_maximum_when_a_run_starts_then_it_is_held_to_it() {
+        for (asked, held) in [
+            (0, 0),
+            (DEFAULT_TIMEOUT_MS, DEFAULT_TIMEOUT_MS),
+            (MAX_TIMEOUT_MS, MAX_TIMEOUT_MS),
+            (MAX_TIMEOUT_MS + 1, MAX_TIMEOUT_MS),
+            (u64::MAX, MAX_TIMEOUT_MS),
+        ] {
+            let stop = Stop::new(Box::pin(std::future::pending()), asked);
+            assert_eq!(stop.timeout_ms(), held, "{asked}");
+            assert_eq!(stop.deadline.is_some(), asked > 0, "{asked}");
+        }
     }
 }

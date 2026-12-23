@@ -446,6 +446,25 @@ fn given_live_servers_when_errors_happen_then_exit_codes_follow_decision_12() {
 
 #[test]
 #[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_live_servers_when_the_timeout_is_past_their_maximum_then_the_statement_runs() {
+    // MariaDB's maximum is a year; Postgres's fits in 32 bits.
+    let over_a_year_ms = 366 * 24 * 60 * 60 * 1000;
+    for (name, url) in urls() {
+        for timeout_ms in [over_a_year_ms, u64::MAX] {
+            for write in [WriteMode::ReadOnly, WriteMode::Rollback] {
+                let mut long = query(&url, "SELECT 1", &[], write);
+                long.settings.timeout_ms = timeout_ms;
+                let result = runtime()
+                    .block_on(run(long))
+                    .unwrap_or_else(|error| panic!("{name}, {timeout_ms} ms: {error:?}"));
+                assert_eq!(result.rows.len(), 1, "{name}, {timeout_ms} ms");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
 fn given_live_servers_when_row_limit_is_set_then_rows_are_cut() {
     for (name, url) in urls() {
         let table = "preman_live_limit";
