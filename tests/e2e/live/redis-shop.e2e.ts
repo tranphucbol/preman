@@ -192,7 +192,9 @@ describe("a Redis request against a server that holds the shop's keys", () => {
     await $("#request-send").click();
     await expect($("#redis-kind")).toHaveText("Status");
     await expect($("#redis-value")).toHaveText("OK");
-    const showSettings = () => $("#redis-timeout").scrollIntoView();
+    const showSettings = async () => {
+      await $("#redis-timeout").scrollIntoView();
+    };
     await showSettings();
     await shoot("redis-settings", showSettings);
     await $("#request-save").click();
