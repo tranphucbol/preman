@@ -16,6 +16,7 @@ use preman_tls::certs::TlsCertOptions;
 use serde_json::json;
 
 const NOT_RUN: &str = "the command has not run";
+const MAY_HAVE_RUN: &str = "the script may have run, because a script can return such an error itself: look at its keys before you send it again";
 const WRITES: Settings = Settings {
     timeout_ms: 5_000,
     mutations_enabled: true,
@@ -465,6 +466,77 @@ fn given_a_cluster_node_when_probed_then_only_that_node_is_asked() {
     let found = block_on(probe(&url, &TlsCertOptions::default(), 5_000, never()));
     assert_eq!(found.result.unwrap().server, "Redis 7.4.1");
     assert_eq!(node.received(), [GREETING]);
+}
+
+#[test]
+fn given_a_node_that_names_itself_when_it_redirects_then_the_command_goes_nowhere() {
+    // By the same name, without a host, and by another name for the same address.
+    for host in ["127.0.0.1", "", "localhost"] {
+        let node = plain_node();
+        node.reply("SET k 1", moved(host, node.port()));
+        let error = send(&url(&node), "SET k 1", WRITES).unwrap_err();
+        assert_eq!(error.exit_code, Exit::Business);
+        assert_eq!(
+            error.message,
+            format!(
+                "the node at 127.0.0.1:{} sends the command to a node that has already answered it",
+                node.port()
+            )
+        );
+        assert_eq!(error.details.last().unwrap(), NOT_RUN);
+        assert_eq!(commands(&node), ["SET k 1"], "{host}");
+    }
+}
+
+#[test]
+fn given_a_tls_node_that_names_itself_when_it_redirects_then_the_command_goes_nowhere() {
+    let node = secure_node("server", FakeRedisOptions::default());
+    node.reply("SET k 1", moved("LOCALHOST", node.port()));
+    let url = format!("rediss://localhost:{}", node.port());
+    let error = send_over(&url, "SET k 1", WRITES, trusting(), never()).unwrap_err();
+    assert!(error.message.ends_with("already answered it"), "{error:?}");
+    assert_eq!(node.received(), [GREETING, "SET k 1"]);
+}
+
+#[test]
+fn given_a_script_that_returns_a_redirect_when_run_then_no_node_gets_it_twice() {
+    const SCRIPT: &str = "EVAL x 1 k";
+    let (first, second) = (plain_node(), plain_node());
+    first.reply(SCRIPT, moved("127.0.0.1", second.port()));
+    second.reply(SCRIPT, moved("localhost", first.port()));
+    let error = send(&url(&first), SCRIPT, WRITES).unwrap_err();
+    assert_eq!(error.exit_code, Exit::Business);
+    assert_eq!(
+        error.details,
+        [
+            format!("it answered: MOVED 7629 localhost:{}", first.port()),
+            MAY_HAVE_RUN.to_owned(),
+        ]
+    );
+    assert_eq!(commands(&first), [SCRIPT]);
+    assert_eq!(commands(&second), [SCRIPT]);
+}
+
+#[test]
+fn given_a_script_when_it_is_stopped_on_the_way_then_no_error_says_it_has_not_run() {
+    const SCRIPT: &str = "EVAL x 1 k";
+    let nodes: Vec<_> = (0..6).map(|_| plain_node()).collect();
+    let nobody = free_port();
+    for (index, node) in nodes.iter().enumerate() {
+        let next = nodes.get(index + 1).map_or(nobody, FakeRedis::port);
+        node.reply(SCRIPT, moved("127.0.0.1", next));
+    }
+    let too_many = send(&url(&nodes[0]), SCRIPT, WRITES).unwrap_err();
+    assert!(too_many.message.contains("more than 5 times"));
+    let unreachable = send(&url(&nodes[5]), SCRIPT, WRITES).unwrap_err();
+    assert!(unreachable.message.starts_with("could not connect"));
+    let nameless = plain_node();
+    nameless.reply(SCRIPT, moved("?", 1));
+    let nameless = send(&url(&nameless), SCRIPT, WRITES).unwrap_err();
+    for error in [too_many, unreachable, nameless] {
+        assert_eq!(error.details.last().unwrap(), MAY_HAVE_RUN);
+        assert!(!format!("{error:?}").contains(NOT_RUN), "{error:?}");
+    }
 }
 
 #[test]

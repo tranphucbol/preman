@@ -32,7 +32,7 @@ pub use reply::Reply;
 
 use address::Secrets;
 use client::{Connection, OLDEST_PROTOCOL, rejected, unreachable};
-use cluster::{MAX_REDIRECTS, Redirect};
+use cluster::{MAX_REDIRECTS, Node, Redirect};
 use resp::Decoded;
 
 /// How long a request may run when its settings name no timeout, as a SQL request may.
@@ -123,7 +123,8 @@ pub type Cancel<'a> = Pin<Box<dyn Future<Output = PremanError> + 'a>>;
 /// request has sent nothing. An error reply is a result, which [`RedisResult::failure`] tells.
 ///
 /// A node of a cluster that does not hold the key names the one that does, and the same command goes
-/// there. Nothing else is sent twice: after any other failure the command may have run.
+/// there. Nothing else is sent twice: after any other failure the command may have run. A script can
+/// return the same error after it ran, so it goes to no node a second time.
 pub async fn run(request: &Request, mut cancel: Cancel<'_>) -> Result<RedisResult, PremanError> {
     let mut limit = Limit::starting_now(request.settings.timeout_ms);
     let command = &request.command;
@@ -141,18 +142,24 @@ pub async fn run(request: &Request, mut cancel: Cancel<'_>) -> Result<RedisResul
         .into_iter()
         .chain(address.password.clone());
     let secrets = Secrets::new(passwords.collect());
-    let mut redirects = 0;
+    let mut tried = Vec::new();
     let answer = loop {
         let answer = ask(request, &mut connection, &address, &limit, &mut cancel).await?;
-        let Some(redirect) = Redirect::read(&answer.reply, &secrets) else {
+        let Some(redirect) = Redirect::read(&answer.reply, command, &secrets) else {
             break answer;
         };
-        if redirects == MAX_REDIRECTS {
+        if tried.len() == MAX_REDIRECTS {
             return Err(redirect.too_many(&address));
         }
-        redirects += 1;
         limit.partly_used = true;
         let next = redirect.address(&address, &secrets)?;
+        tried.push(Node {
+            address: address.clone(),
+            peer: connection.peer,
+        });
+        if redirect.goes_back(&tried, |node| node.is_named(&next)) {
+            return Err(redirect.went_back(&address));
+        }
         connection = connect(
             &next,
             &limit,
@@ -161,6 +168,9 @@ pub async fn run(request: &Request, mut cancel: Cancel<'_>) -> Result<RedisResul
         )
         .await?
         .map_err(|error| redirect.explain(error, &address, &next))?;
+        if redirect.goes_back(&tried, |node| node.is_reached(&next, connection.peer)) {
+            return Err(redirect.went_back(&address));
+        }
         address = next;
     };
     let answer = Decoded {

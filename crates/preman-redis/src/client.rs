@@ -2,6 +2,7 @@
 
 use std::fmt::Display;
 use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bytes::BytesMut;
@@ -58,6 +59,8 @@ pub(crate) struct Connection {
     pub protocol: u8,
     /// `None` on a plain connection.
     pub tls: Option<Tls>,
+    /// The address the host led to.
+    pub peer: Option<SocketAddr>,
 }
 
 impl Connection {
@@ -72,6 +75,7 @@ impl Connection {
             .map_err(|error| unreachable(address, [error.to_string()]))?;
         // A command waits for its reply, so there is nothing to gather into one packet.
         let _ = tcp.set_nodelay(true);
+        let peer = tcp.peer_addr().ok();
         let (stream, tls): (Box<dyn Transport>, _) = if address.tls {
             let (stream, tls) = secure(tcp, address, certs).await?;
             (Box::new(stream), Some(tls))
@@ -85,6 +89,7 @@ impl Connection {
             server: REDIS.to_owned(),
             protocol: OLDEST_PROTOCOL,
             tls,
+            peer,
         };
         connection.greet(address).await?;
         if address.database != 0 {

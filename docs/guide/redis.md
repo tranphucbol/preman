@@ -139,6 +139,8 @@ however many nodes it takes. Reads go to the node that owns the key's slot, neve
   that has no trusted certificate for that address; `redis://` stops none.
 - With `rediss://`, each node's certificate must name the address the node announces. From Redis 7 on,
   `cluster-announce-hostname` with `cluster-preferred-endpoint-type hostname` announces a name.
+- A script goes to no node twice, because it can write and then return a `MOVED` of its own. When preman
+  stops one, the error says it may have run: look at its keys before you send it again.
 - The connection test checks the one node the url names, not the rest of the cluster.
 
 preman does not ask a Sentinel for the primary. Write the primary's own address.
