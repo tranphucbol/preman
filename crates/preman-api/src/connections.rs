@@ -262,11 +262,12 @@ pub fn save(
     spec: &ConnectionSpec,
     label: Option<&str>,
 ) -> Result<(), PremanError> {
-    spec.check()?;
-    // A url with a variable in it is only known at run time; any other is read now, so a mistake
-    // is told where it is made, in the words a run would use.
+    // A url with a variable in it is only known at run time; any other is read when it is written,
+    // so a mistake is told where it is made, in the words a run would use. One that is already in
+    // the file does not stand in the way of a new name or label.
     if let Some(redis) = spec.as_redis()
         && !redis.url.contains("{{")
+        && !is_stored(root, previous, spec)
     {
         preman_redis::Address::parse(&redis.url)?;
     }
@@ -282,6 +283,14 @@ pub fn save(
             spec: spec.clone(),
         },
     )
+}
+
+/// Whether the connection `name` already holds `spec` in the file.
+fn is_stored(root: &str, name: Option<&str>, spec: &ConnectionSpec) -> bool {
+    name.is_some_and(|name| {
+        load_connections(root)
+            .is_ok_and(|all| all.named(name).is_ok_and(|saved| saved.spec == *spec))
+    })
 }
 
 /// A copy of `name` under a free name, which is the answer.

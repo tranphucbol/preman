@@ -526,3 +526,22 @@ fn given_a_redis_url_no_run_can_read_when_saved_then_the_runs_own_error_is_given
     let templated = ConnectionSpec::redis("redis://localhost/{{number}}");
     connections::save(&clone.root, None, "q", &templated, None).unwrap();
 }
+
+#[test]
+fn given_a_stored_redis_url_no_run_can_read_when_only_its_name_or_label_changes_then_it_is_saved() {
+    let clone = support::clone_of(FIXTURE_SQL_WS);
+    let wrong = "redis://localhost/99999999999";
+    write_connections(&clone.root, &format!("q:\n  kind: redis\n  url: {wrong}\n"));
+    let stored = ConnectionSpec::redis(wrong);
+    connections::save(&clone.root, Some("q"), "q", &stored, Some("Queue")).unwrap();
+    connections::rename(&clone.root, "q", "queue", None).unwrap();
+    let copy = connections::duplicate(&clone.root, "queue").unwrap();
+    for name in ["queue", &copy] {
+        let saved = connections::read(&clone.root, name, None).unwrap();
+        assert_eq!(saved.spec, stored, "{name}");
+    }
+
+    let also_wrong = ConnectionSpec::redis("redis://localhost:99999/0");
+    connections::save(&clone.root, Some("queue"), "queue", &also_wrong, None).unwrap_err();
+    connections::save(&clone.root, None, "new", &stored, None).unwrap_err();
+}
