@@ -21,6 +21,19 @@ cargo xtask desktop             # build the page and the app, then launch it
 cargo xtask help                # every build step, in the order CI runs them
 ```
 
+## Issues
+
+- Open an issue from the **Bug** or **Feature** template; each adds its type label and
+  `needs-triage`. Take passwords and private host names out of anything you paste.
+- Title it with what is wrong or what a user gets, as a plain sentence. No `[SQL]` or `fix(...)`
+  prefix: the `area:*` label says where.
+- Every open issue has one type (`bug`, `feature`, `docs`) and at least one `area:*` label.
+  `accepted`, `ready-for-agent`, `good first issue` and `priority:high` are set by a maintainer only.
+- A pull request that resolves an issue says `Fixes #N` in its description, which closes the issue
+  when it merges.
+- The full list, what each label means and who sets it:
+  [`docs/process/issue-labels.md`](docs/process/issue-labels.md).
+
 ## Before you open a pull request
 
 ```sh
