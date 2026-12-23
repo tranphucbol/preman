@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use preman_errors::{Exit, PremanError};
 use preman_redis::{
-    Cancel, ProbeOutcome, RedisResult, Reply, Request, ResolvedUrl, Settings, Tls, parse, probe,
-    run,
+    Access, Cancel, ProbeOutcome, RedisResult, Reply, Request, ResolvedUrl, Settings, Tls,
+    blames_password, classify, parse, probe, run,
 };
 use preman_redis_fake::{FakeRedis, FakeRedisOptions};
 use preman_tls::certs::TlsCertOptions;
@@ -49,6 +49,15 @@ fn fake(options: FakeRedisOptions) -> (FakeRedis, String) {
     let server = FakeRedis::start(options).unwrap();
     let url = format!("redis://{}", server.address());
     (server, url)
+}
+
+/// A server as Redis 5, with or without its one password.
+fn old_fake(password: Option<&str>) -> (FakeRedis, String) {
+    fake(FakeRedisOptions {
+        resp2_only: true,
+        login: password.map(|password| ("default".to_owned(), password.to_owned())),
+        ..FakeRedisOptions::default()
+    })
 }
 
 fn certificate(name: &str) -> Vec<u8> {
@@ -125,18 +134,278 @@ fn given_a_server_that_speaks_resp3_when_run_then_every_reply_keeps_its_kind() {
 
 #[test]
 fn given_a_server_without_hello_when_run_then_it_is_spoken_to_in_resp2() {
-    let (server, url) = fake(FakeRedisOptions {
+    for (login, attempts) in [
+        (":secret", vec!["AUTH secret"]),
+        ("default:secret", vec!["AUTH default secret", "AUTH secret"]),
+    ] {
+        let (server, url) = old_fake(Some("secret"));
+        let url = url.replace("redis://", &format!("redis://{login}@"));
+        let result = send(&format!("{url}/3"), "GET a", WRITES).unwrap();
+        assert_eq!(result.protocol, 2);
+        assert_eq!(result.server, "Redis");
+        assert_eq!(result.value(), json!(null));
+        assert_eq!(
+            server.received(),
+            [
+                vec!["HELLO 3 AUTH default secret"],
+                attempts,
+                vec!["SELECT 3", "GET a"]
+            ]
+            .concat(),
+            "{login}"
+        );
+    }
+}
+
+/// A server with users that was started with `rename-command HELLO ""`.
+fn fake_without_hello(login: Option<(&str, &str)>, sent: &str) -> (FakeRedis, String) {
+    fake(FakeRedisOptions {
+        login: login.map(|(user, password)| (user.to_owned(), password.to_owned())),
+        canned: vec![(
+            format!("HELLO 3 AUTH {sent}"),
+            b"-ERR unknown command 'HELLO', with args beginning with: '3' 'AUTH' \r\n".to_vec(),
+        )],
+        ..FakeRedisOptions::default()
+    })
+}
+
+#[test]
+fn given_a_server_with_users_and_no_hello_when_the_default_user_logs_in_then_it_is_named() {
+    // No password is set, so the default user may write any, and a password alone is refused.
+    let (server, url) = fake_without_hello(None, "default anything");
+    let url = url.replace("redis://", "redis://default:anything@");
+    let result = send(&url, "PING", Settings::default()).unwrap();
+    assert_eq!(result.value(), json!("PONG"));
+    assert_eq!(server.received()[1..], ["AUTH default anything", "PING"]);
+}
+
+#[test]
+fn given_a_refused_user_when_the_server_has_no_hello_then_no_other_login_is_tried() {
+    for (login, sent) in [
+        (("default", "secret"), "default wrong"),
+        (("default", "secret"), "app secret"),
+    ] {
+        let (server, url) = fake_without_hello(Some(login), sent);
+        let url = url.replace("redis://", &format!("redis://{}@", sent.replace(' ', ":")));
+        let error = send(&url, "PING", Settings::default()).unwrap_err();
+        assert!(error.details[0].starts_with("WRONGPASS"), "{error:?}");
+        assert_eq!(server.received().len(), 2, "{:?}", server.received());
+    }
+    let (server, url) = old_fake(Some("secret"));
+    let url = url.replace("redis://", "redis://app:secret@");
+    send(&url, "PING", Settings::default()).unwrap_err();
+    assert_eq!(
+        server.received(),
+        ["HELLO 3 AUTH app secret", "AUTH app secret"]
+    );
+}
+
+#[test]
+fn given_a_password_that_is_a_word_of_the_refusal_when_masked_then_the_advice_stays() {
+    let (_server, url) = old_fake(Some("secret"));
+    let refused = |login: &str| {
+        let url = url.replace("redis://", &format!("redis://{login}@"));
+        send(&url, "PING", Settings::default()).unwrap_err()
+    };
+    for word in ["wrong", "ERR", "number"] {
+        let error = refused(&format!("app:{word}"));
+        assert!(
+            error.details[0].starts_with("the server has no users"),
+            "{word}: {error:?}"
+        );
+        assert!(!error.details[1].contains(word), "{word}: {error:?}");
+        assert!(!blames_password(&error), "{word}");
+    }
+    let error = refused(":password");
+    assert_eq!(error.details, ["ERR invalid •••••"]);
+    assert!(blames_password(&error));
+}
+
+#[test]
+fn given_a_server_without_users_when_the_login_is_refused_then_the_error_says_what_to_write() {
+    let (_server, url) = old_fake(Some("secret"));
+    let refused = |login: &str| {
+        let error = send(
+            &url.replace("redis://", &format!("redis://{login}")),
+            "GET a",
+            WRITES,
+        )
+        .unwrap_err();
+        assert_eq!(error.exit_code, Exit::Business, "{login}");
+        assert!(
+            error.message.ends_with("refused the login"),
+            "{}",
+            error.message
+        );
+        error.details
+    };
+    assert_eq!(refused(":wrong@"), ["ERR invalid password"]);
+    assert_eq!(refused("default:wrong@"), ["ERR invalid password"]);
+    assert_eq!(
+        refused("app:secret@"),
+        [
+            "the server has no users, which came with Redis 6: write the password alone in the connection url, redis://:password@host",
+            "ERR wrong number of arguments for 'auth' command"
+        ]
+    );
+
+    let missing = send(&url, "GET a", WRITES).unwrap().failure().unwrap();
+    assert_eq!(missing.message, "NOAUTH Authentication required.");
+    assert!(
+        missing.details[0].contains("redis://:password@host for a password alone"),
+        "{:?}",
+        missing.details
+    );
+
+    let (_server, url) = old_fake(None);
+    let error = send(
+        &url.replace("redis://", "redis://:secret@"),
+        "GET a",
+        WRITES,
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.details,
+        ["ERR Client sent AUTH, but no password is set"]
+    );
+}
+
+#[test]
+fn given_a_server_without_hello_when_run_then_its_replies_have_the_kinds_of_resp3() {
+    let scored = b"*4\r\n$3\r\none\r\n$1\r\n1\r\n$3\r\ntwo\r\n$3\r\n2.5\r\n";
+    let (_server, url) = fake(FakeRedisOptions {
         resp2_only: true,
-        login: Some(("default".into(), "secret".into())),
+        canned: vec![
+            ("ZRANGE z 0 -1 WITHSCORES".to_owned(), scored.to_vec()),
+            ("ZSCORE z two".to_owned(), b"$3\r\n2.5\r\n".to_vec()),
+            (
+                "XREAD STREAMS s 0".to_owned(),
+                b"*1\r\n*2\r\n$1\r\ns\r\n*1\r\n*2\r\n$3\r\n1-0\r\n*2\r\n$1\r\na\r\n$1\r\n1\r\n"
+                    .to_vec(),
+            ),
+        ],
         ..FakeRedisOptions::default()
     });
-    let url = url.replace("redis://", "redis://:secret@");
-    send(&url, "HSET h a 1", WRITES).unwrap();
-    let result = send(&url, "HGETALL h", WRITES).unwrap();
-    assert_eq!(result.protocol, 2);
-    assert_eq!(result.server, "Redis");
-    assert_eq!(result.value(), json!(["a", "1"]));
-    assert_eq!(server.received()[1], "AUTH secret");
+    for text in ["HSET h a 1 b 2", "SADD tags new", "RPUSH l x y"] {
+        send(&url, text, WRITES).unwrap();
+    }
+    for (command, summary, value) in [
+        ("HGETALL h", "Map, 2 fields", json!({"a": "1", "b": "2"})),
+        ("SMEMBERS tags", "Set, 1 member", json!(["new"])),
+        ("LRANGE l 0 -1", "Array, 2 items", json!(["x", "y"])),
+        (
+            "ZRANGE z 0 -1 WITHSCORES",
+            "Array, 2 items",
+            json!([["one", 1.0], ["two", 2.5]]),
+        ),
+        ("ZSCORE z two", "Double", json!(2.5)),
+        (
+            "XREAD STREAMS s 0",
+            "Map, 1 field",
+            json!({"s": [["1-0", ["a", "1"]]]}),
+        ),
+    ] {
+        let result = send(&url, command, WRITES).unwrap();
+        assert_eq!(result.protocol, 2, "{command}");
+        assert_eq!(result.reply.summary(), summary, "{command}");
+        assert_eq!(result.value(), value, "{command}");
+    }
+}
+
+#[test]
+fn given_an_old_server_that_cuts_a_password_short_when_it_refuses_then_no_part_of_it_shows() {
+    let (_server, url) = old_fake(None);
+    let secret = "s3cret-".repeat(40);
+    for text in [
+        format!("HELLO 3 AUTH default {secret}"),
+        format!("ACL SETUSER app >{secret}"),
+    ] {
+        let error = send(&url, &text, WRITES).unwrap().failure().unwrap();
+        assert!(
+            error.message.starts_with("ERR unknown command"),
+            "{error:?}"
+        );
+        assert!(!error.message.contains("s3cret"), "{}", error.message);
+    }
+}
+
+#[test]
+fn given_a_password_with_a_line_break_when_an_old_server_repeats_it_then_no_part_of_it_shows() {
+    let (_server, url) = old_fake(None);
+    for text in [
+        r#"HELLO 3 AUTH default "first\r\nsecond" SETNAME me"#,
+        r#"ACL SETUSER app ">first\nsecond" on"#,
+    ] {
+        let error = send(&url, text, WRITES).unwrap().failure().unwrap();
+        assert!(error.message.contains("•••••"), "{error:?}");
+        for part in ["first", "second"] {
+            assert!(!error.message.contains(part), "{}", error.message);
+        }
+    }
+}
+
+/// `COMMAND` of Redis 5.0.14: each name and its flags.
+const COMMANDS_5: &str = include_str!("commands-5.0.txt");
+/// Flagged as writes for the `STORE` they may take; without it preman calls them reads.
+const WRITES_WITH_STORE: [&str; 3] = ["sort", "georadius", "georadiusbymember"];
+
+#[test]
+fn given_the_commands_of_redis_5_when_classified_then_none_that_writes_is_a_read() {
+    let access = |text: &str| classify(&parse(text).unwrap().as_written());
+    let mut reads = 0;
+    for line in COMMANDS_5.lines() {
+        let (name, flags) = line.split_once(' ').unwrap_or((line, ""));
+        let kept = flags
+            .split(' ')
+            .any(|flag| matches!(flag, "write" | "admin"));
+        let read = access(name) == Access::Read;
+        assert!(
+            !(kept && read) || WRITES_WITH_STORE.contains(&name),
+            "{name} is called a read"
+        );
+        reads += usize::from(read);
+    }
+    assert!(reads > 0);
+    // Redis 5 lists no subcommands: these are the ones that change something, by its own `HELP`.
+    for text in [
+        "SORT k STORE d",
+        "GEORADIUS k 1 1 1 km STORE d",
+        "GEORADIUSBYMEMBER k m 1 km STOREDIST d",
+        "CLIENT KILL a",
+        "CLIENT PAUSE 1",
+        "CLIENT REPLY OFF",
+        "CLIENT UNBLOCK 1",
+        "CLUSTER ADDSLOTS 1",
+        "CLUSTER BUMPEPOCH",
+        "CLUSTER DELSLOTS 1",
+        "CLUSTER FAILOVER",
+        "CLUSTER FLUSHSLOTS",
+        "CLUSTER FORGET a",
+        "CLUSTER MEET h 1",
+        "CLUSTER REPLICATE a",
+        "CLUSTER RESET",
+        "CLUSTER SAVECONFIG",
+        "CLUSTER SET-CONFIG-EPOCH 1",
+        "CLUSTER SETSLOT 1 STABLE",
+        "CONFIG RESETSTAT",
+        "CONFIG REWRITE",
+        "CONFIG SET a b",
+        "LATENCY RESET",
+        "MEMORY PURGE",
+        "MODULE LOAD a",
+        "MODULE UNLOAD a",
+        "SCRIPT DEBUG YES",
+        "SCRIPT FLUSH",
+        "SCRIPT KILL",
+        "SCRIPT LOAD a",
+        "SLOWLOG RESET",
+        "XGROUP CREATE s g 0",
+        "XGROUP DELCONSUMER s g c",
+        "XGROUP DESTROY s g",
+        "XGROUP SETID s g 0",
+    ] {
+        assert_ne!(access(text), Access::Read, "{text}");
+    }
 }
 
 #[test]
@@ -155,7 +424,11 @@ fn given_a_login_when_it_is_right_wrong_or_missing_then_the_server_decides() {
     let wrong = send(&with("reader:nope"), "PING", Settings::default()).unwrap_err();
     assert_eq!(wrong.exit_code, Exit::Business);
     assert_eq!(wrong.message, refused);
-    assert!(wrong.details[0].starts_with("WRONGPASS"));
+    // The url has a login, so no advice on writing one.
+    assert_eq!(
+        wrong.details,
+        ["WRONGPASS invalid username-password pair or user is disabled."]
+    );
     assert!(!format!("{wrong:?}").contains("nope"));
 
     let missing = send(&plain, "PING", Settings::default()).unwrap_err();
@@ -392,7 +665,7 @@ fn given_an_old_server_when_probed_then_its_version_comes_from_info() {
         ..FakeRedisOptions::default()
     });
     let found = check(&url, &TlsCertOptions::default()).result.unwrap();
-    assert_eq!(found.server, "Redis 7.4.1");
+    assert_eq!(found.server, "Redis 5.0.14");
     assert_eq!(found.protocol, 2);
     assert_eq!(found.tls, None);
     assert_eq!(server.received(), ["HELLO 3", "INFO server"]);

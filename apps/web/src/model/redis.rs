@@ -16,7 +16,8 @@ pub const TIMEOUT_MS: &str = "timeoutMs";
 pub const DEFAULT_TIMEOUT_MS: &str = "30000";
 /// How a missing value reads: not an empty string, which the server also answers with.
 pub const NIL: &str = "nil";
-/// Before RESP3 a hash came as one flat list, and only the command says it is one.
+/// A run now names a hash whatever the server, but one kept in the history from before it did is a
+/// flat list from a server older than Redis 6, and only the command says it is one.
 const HASH_COMMAND: &str = "HGETALL";
 const VALUE_COLUMN: &str = "Value";
 const FIELD_COLUMN: &str = "Field";

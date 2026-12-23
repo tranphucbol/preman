@@ -12,6 +12,7 @@ pub mod command;
 pub mod probe;
 pub mod reply;
 mod resp;
+mod shape;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -23,11 +24,12 @@ use serde_json::{Map, Value};
 
 pub use address::{Address, MASKED_PASSWORD, ResolvedUrl, shown_url};
 pub use classify::{Access, classify};
+pub use client::blames_password;
 pub use command::{Command, CommandText, Fault, SyntaxError, parse};
 pub use probe::{Probe, ProbeOutcome, Tls, probe};
 pub use reply::Reply;
 
-use client::{Connection, rejected, unreachable};
+use client::{Connection, OLDEST_PROTOCOL, rejected, unreachable};
 
 /// How long a request may run when its settings name no timeout, as a SQL request may.
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -72,7 +74,7 @@ pub struct Request {
 pub struct RedisResult {
     /// `Redis 7.4.1`; `Redis` from a server too old to say in its greeting.
     pub server: String,
-    /// The protocol spoken, 2 or 3. RESP2 has no map: `HGETALL` answers with a flat list.
+    /// The protocol spoken, 2 or 3. The reply has the kinds of RESP3 whichever it was.
     pub protocol: u8,
     /// The command as it was sent, its passwords masked and long arguments cut.
     pub command: String,
@@ -158,11 +160,15 @@ pub async fn run(request: &Request, mut cancel: Cancel<'_>) -> Result<RedisResul
             ]));
         }
     };
+    let reply = match connection.protocol {
+        OLDEST_PROTOCOL => shape::shaped(answer.reply, command, answer.truncated),
+        _ => answer.reply,
+    };
     Ok(RedisResult {
         server: connection.server,
         protocol: connection.protocol,
         command: shown,
-        reply: answer.reply.without_secrets(command),
+        reply: reply.without_secrets(command),
         truncated: answer.truncated,
         duration_ms: elapsed_ms(started),
     })

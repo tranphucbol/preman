@@ -672,4 +672,44 @@ mod tests {
         );
         assert_eq!(command(&["AUTH", ""]).without_secrets("ERR no"), "ERR no");
     }
+
+    #[test]
+    fn given_a_password_with_line_breaks_when_repeated_on_one_line_then_it_is_masked() {
+        let rule = command(&["ACL", "SETUSER", "app", ">first\r\nsecond\nthird"]);
+        for words in [
+            "ERR `>first  second third`, `on`, ",
+            // Cut short, after one break and in the other.
+            "ERR `>first  sec`, ",
+            "ERR `>first `, ",
+        ] {
+            let shown = rule.without_secrets(words);
+            assert!(shown.contains("`•••••`"), "{shown}");
+            assert!(!shown.contains("first"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn given_a_password_a_server_cut_short_when_repeated_then_its_start_is_masked() {
+        let rule = command(&["ACL", "SETUSER", "app", ">hunter2-hunter3"]);
+        for (words, shown) in [
+            (
+                "ERR unknown command `ACL`, with args beginning with: `SETUSER`, `app`, `>hunter2-hu`, ",
+                "ERR unknown command `ACL`, with args beginning with: `SETUSER`, `app`, `•••••`",
+            ),
+            (
+                "ERR unknown command 'ACL', with args beginning with: 'SETUSER' 'app' '>hunter2-hu' ",
+                "ERR unknown command 'ACL', with args beginning with: 'SETUSER' 'app' '•••••'",
+            ),
+        ] {
+            assert_eq!(rule.without_secrets(words), shown);
+        }
+        let login = command(&["AUTH", "authentic"]);
+        let words = "ERR wrong number of arguments for 'auth' command";
+        assert_eq!(login.without_secrets(words), words);
+        let accented = command(&["AUTH", "caf\u{e9}s"]);
+        assert_eq!(
+            accented.without_secrets("ERR `caf\u{fffd}`, "),
+            "ERR `•••••`"
+        );
+    }
 }

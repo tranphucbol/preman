@@ -43,11 +43,21 @@ kind it runs. Everything Redis lives in one engine crate, `preman-redis`. Plan 0
   error reply the post-response scripts are skipped, as they are for SQL.
 - **The client is preman's own.** It asks for RESP3 with `HELLO 3` and falls back to RESP2 on a server
   that does not know it. TLS is preman-tls's config, as for HTTP and gRPC.
+- **Redis 5.0 is the oldest version supported.** It speaks only RESP2 and has one password and no
+  users. The user `default` is sent by name first, and as the password alone when the server takes one
+  word only. A server with users that has `HELLO` turned off refuses the short form when its
+  default user needs no password. Any other user is never sent as less than it says: a server without
+  users refuses it, with an error that says why.
+- **The replies a script reads by shape have one shape on every version.** RESP2 sends a hash, a set, a
+  stream and scores as flat lists of text. The engine gives them the kinds RESP3 has, by the command
+  that was sent, before anything reads the reply: the window, the CLI, `--json`, scripts, MCP and history
+  see the same value.
 - **A reply is read up to 10 MiB**, the size history keeps. Past that preman stops reading, returns
   the start and marks it cut.
 - **The window shapes the reply by its type.** A string is shown as text, a number as a figure, and a
-  list, a hash and a stream in SQL's grid. Over RESP2, where a hash is a flat list, the page reads
-  the command's name (`HGETALL`) and an entry's shape (an id and its fields) instead.
+  list, a hash and a stream in SQL's grid. A stream's entries have no type of their own, so the page
+  knows them by their shape, an id and its fields. It still reads a flat `HGETALL` as a hash, for
+  replies kept in history before the engine shaped them.
 - **The form writes only urls the engine reads.** A user without a password is written `app:@host`,
   because a lone word before `@` could be either. TLS is the scheme, so the form offers off and
   verified and no unverified TLS.
@@ -86,13 +96,23 @@ reads, because it returns the server's password.
 - A long command without quotes stays on one line.
 - The list ages. A command a new Redis adds is refused in a read-only request until preman learns it.
   An ignored live test compares the list with the server's own `COMMAND` table; against Redis
-  7.4 no command the server marks as a write is called a read, apart from `SORT` and `GEORADIUS`,
-  which preman reads as writes only with `STORE`.
+  5.0, 6.2, 7.4 and 8 no command the server marks as a write is called a read, apart from `SORT` and
+  `GEORADIUS`, which preman reads as writes only with `STORE`. The table of 5.0 is committed, so an
+  ordinary test holds that end.
 - The list is a guard against a slip, not a permission system. A server that must not be written to
   needs an ACL user that cannot write.
 - A write that times out may have run. The error says so and names the command.
-- Over RESP2 a map arrives as a flat array, so `HGETALL` has one shape on Redis 6 and later and another
-  before it. The result names the protocol, and a script sees the list: only the window reshapes it.
+- Shaping RESP2 needs a second list, of the commands whose replies change. It covers what Redis 5 has
+  and is closed: later servers speak RESP3. A server from Redis 6 on that refuses `HELLO`, or a proxy
+  in front of one, shows the replies of newer commands as RESP2 sends them. Some replies of Redis 5
+  are left as it sends them, and the guide names them: the coordinates of `GEOPOS` and `GEORADIUS`, the
+  entries of `MODULE LIST`, and, in `--json` only, the flags of `COMMAND` and the reports that RESP3
+  calls verbatim.
+- A reply cut at the limit loses the last score with its member. Its text may be the start of a longer
+  number, which would read as another score.
+- The first release left the flat list to scripts and `--json`, and only the window shaped it. A script
+  written against that list on an old server has to read an object now. One script that works on
+  every version was worth that.
 - Sockets on a path, a client-side cache, Cluster and Sentinel are not supported. A Sentinel's own port
   answers its commands like any server.
 - Tests run against `preman-redis-fake`, a server in the test process. The live tests are
