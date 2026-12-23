@@ -19,6 +19,7 @@ const PRODUCE: &str = "postman/collections/shop/Order Created.request.yaml";
 const FLOW_REQUEST: &str = "postman/collections/admin/Echo Get Body.request.yaml";
 const FLOWS: [&str; 2] = ["nested", "with-module"];
 const DATABASE: &str = "shop.db";
+const LOOP_FLOW: &str = "loop";
 
 fn kafka_serving(allow_edit: bool, write_collection: bool) -> Serving {
     let dir = tempfile::tempdir().unwrap();
@@ -311,4 +312,121 @@ fn given_a_write_an_agent_is_refused_when_it_reads_the_answer_then_it_is_told_ag
         assert!(answer.contains("an agent can only read"), "{answer}");
         assert!(!answer.contains("mutationsEnabled to true"), "{answer}");
     }
+}
+
+/// The write is only in the tab: the file on disk holds a read, with writes off.
+#[test]
+fn given_a_tab_with_a_redis_write_that_is_allowed_when_an_agent_sends_it_then_the_write_is_refused() {
+    let server = FakeRedis::start(FakeRedisOptions::default()).expect("a fake server");
+    let request = |command: &str, writes: bool| {
+        format!(
+            "$kind: redis-request\nname: Echo Get Body\nconnection: cache\ncommand: {command}\nsettings:\n  mutationsEnabled: {writes}\n"
+        )
+    };
+    let serving = flow_serving(
+        &format!("cache:\n  kind: redis\n  url: redis://{}/0\n", server.address()),
+        &request("ECHO saved", false),
+    );
+    let send = |command: &str| {
+        *serving.fixture.tab_text.lock().unwrap() = Some(request(command, true));
+        serving
+            .tool("send_tab", json!({ "tab": "Echo Get Body" }))
+            .0
+            .to_string()
+    };
+    let read = send("ECHO from-the-tab");
+    assert!(read.contains("from-the-tab"), "{read}");
+    let write = send("SET order:1 paid");
+    assert!(
+        write.contains("SET changes data, and this request is read-only"),
+        "{write}"
+    );
+    let received = server.received();
+    assert!(received.iter().any(|sent| sent.starts_with("ECHO")), "{received:?}");
+    assert!(!received.iter().any(|sent| sent.starts_with("SET")), "{received:?}");
+}
+
+/// For each of two items, an If lets the second through to the request that writes.
+fn loop_flow() -> serde_json::Value {
+    let node = |type_id: &str, config: serde_json::Value| {
+        json!({
+            "type": type_id,
+            "pos": { "x": 0, "y": 0 },
+            "config": config,
+            "ui": { "data": {}, "namedInputsExpanded": false }
+        })
+    };
+    let wire = |source: &str, source_port: &str, target: &str, target_port: &str| json!({ "source": source, "sourcePort": source_port, "target": target, "targetPort": target_port });
+    json!({
+        "version": 1,
+        "name": LOOP_FLOW,
+        "description": "",
+        "flow": {
+            "description": "",
+            "nodes": {
+                "l1st0001": node("preman/template@1", json!({ "language": "json", "template": "[1, 2]" })),
+                "f0r00001": node("preman/for@1", json!({})),
+                "1f000001": node("preman/if@1", json!({ "language": "ts", "expression": "data === 2", "variables": [] })),
+                "r3q00001": node("task/http-request@2", json!({
+                    "element": { "path": FLOW_REQUEST },
+                    "environment": null,
+                    "parseBody": "auto",
+                    "requestVariables": [
+                        { "id": "rv1", "type": "value/reference@2", "kind": "reference", "value": "", "key": "n" }
+                    ],
+                    "scriptsModifyEnvVars": false,
+                    "trackGlobalEnvironment": false,
+                    "ignoreTestResults": false
+                })),
+                "c0llect1": node("preman/collect@1", json!({})),
+                "0utput01": node("ev/output@2", json!({ "outputs": [{ "id": "o0list01", "key": "list" }] }))
+            },
+            "connections": {
+                "c1": wire("l1st0001", "value", "f0r00001", "list"),
+                "c2": wire("f0r00001", "item", "1f000001", "data"),
+                "c3": wire("1f000001", "then", "r3q00001", "requestVariables|rv1"),
+                "c4": wire("r3q00001", "success", "c0llect1", "item"),
+                "c5": wire("c0llect1", "list", "0utput01", "outputs|o0list01")
+            },
+            "annotations": {},
+            "groups": {},
+            "webhook": { "payloadContent": "body-only", "responseType": "default" },
+            "forms": {},
+            "modules": {},
+            "io": {},
+            "ports": {},
+            "meta": {},
+            "scenes": {},
+            "scenarios": {},
+            "config": { "definitions": {}, "constants": {} }
+        },
+        "lockbox": {},
+        "info": { "_postman_id": "00000000-0000-4000-8000-000000000000" },
+        "_postman_exported_at": "2026-01-01T00:00:00.000Z",
+        "_postman_exported_using": "Postman/Local Mode"
+    })
+}
+
+#[test]
+fn given_a_redis_write_behind_a_loop_and_a_branch_when_an_agent_runs_the_flow_then_it_is_refused() {
+    let server = FakeRedis::start(FakeRedisOptions::default()).expect("a fake server");
+    let serving = flow_serving(
+        &format!("cache:\n  kind: redis\n  url: redis://{}/0\n", server.address()),
+        "$kind: redis-request\nname: Echo Get Body\nconnection: cache\ncommand: SET order:{{n}} paid\nsettings:\n  mutationsEnabled: true\n",
+    );
+    std::fs::write(
+        format!("{}/postman/flows/{LOOP_FLOW}.flow", serving.fixture.root),
+        loop_flow().to_string(),
+    )
+    .unwrap();
+    let (run, error) = serving.tool("run_flow", json!({ "flow": LOOP_FLOW, "wait_seconds": 30 }));
+    assert!(!error, "{run}");
+    assert_eq!((&run["done"], &run["exitCode"]), (&json!(true), &json!(3)), "{run}");
+    assert!(
+        run.to_string()
+            .contains("SET changes data, and this request is read-only"),
+        "{run}"
+    );
+    let received = server.received();
+    assert!(!received.iter().any(|sent| sent.starts_with("SET")), "{received:?}");
 }

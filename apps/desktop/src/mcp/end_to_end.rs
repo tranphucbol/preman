@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use protocol::history::{FlowRunQuery, FlowRunRow, HistoryAgent, HistoryVia};
-use protocol::mcp::{MCP_CLIENT_HEADER, McpActivity, McpOutcome, McpSettings, McpState};
+use protocol::mcp::{MCP_CLIENT_HEADER, McpActivity, McpOutcome, McpSettings, McpState, McpUiAnswer, McpUiRequest};
 use serde_json::{Value, json};
 
 use super::{Backend, Known, Mcp, Shared};
@@ -25,6 +25,8 @@ pub(super) struct Fixture {
     activity: Mutex<Vec<McpActivity>>,
     attributed: Mutex<Vec<(String, HistoryAgent)>>,
     flow_run_rows: Mutex<Vec<FlowRunRow>>,
+    /// The unsaved text the window's tabs hold; without one there is no window.
+    pub(super) tab_text: Mutex<Option<String>>,
 }
 
 impl Backend for Arc<Fixture> {
@@ -69,6 +71,13 @@ impl Backend for Arc<Fixture> {
             rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         }
         Ok(rows)
+    }
+
+    fn window(&self, request: McpUiRequest) -> Option<McpUiAnswer> {
+        let text = self.tab_text.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
+        matches!(request, McpUiRequest::Read { .. }).then(|| McpUiAnswer::Done {
+            data: json!({ "dirty": true, "text": text }),
+        })
     }
 
     fn scratch(&self) -> Option<Arc<Scratch>> {
@@ -132,6 +141,7 @@ pub(super) fn serving_in(allow_edit: bool, (dir, root): (tempfile::TempDir, Stri
         activity: Mutex::new(Vec::new()),
         attributed: Mutex::new(Vec::new()),
         flow_run_rows: Mutex::new(Vec::new()),
+        tab_text: Mutex::new(None),
     });
     let mcp = Mcp::new(Box::new(Arc::clone(&fixture)), TOKEN.to_owned());
     let _ = fixture.shared.set(Arc::downgrade(&mcp.shared));
