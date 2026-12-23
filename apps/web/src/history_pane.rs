@@ -726,7 +726,7 @@ fn Entry(entry: HistoryEntry, on_dismiss: EventHandler<()>) -> Element {
 #[component]
 fn SentView(sent: SentRequest) -> Element {
     let appearance = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (appearance.preferences)().theme().variant);
+    let variant = use_memo(move || appearance.variant());
     let mut tab = use_signal(|| SentTab::Body);
     let grpc = matches!(sent, SentRequest::Grpc { .. });
     let parts = sent_parts(&sent);

@@ -910,7 +910,7 @@ fn CodeField(
     on_change: EventHandler<String>,
 ) -> Element {
     let appearance = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (appearance.preferences)().theme().variant);
+    let variant = use_memo(move || appearance.variant());
     let mut focus = use_signal(|| 0_u32);
     let shown = value.clone();
     rsx! {

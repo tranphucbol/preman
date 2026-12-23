@@ -48,7 +48,7 @@ fn ImportFlow(parent_id: Option<String>) -> Element {
     let session = use_context::<SessionStore>();
     let workspace = use_context::<WorkspaceStore>();
     let appearance = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (appearance.preferences)().theme().variant);
+    let variant = use_memo(move || appearance.variant());
     let mut import = session.import;
 
     let mut text = use_signal(String::new);
@@ -267,7 +267,7 @@ fn Planned(
     on_target: EventHandler<String>,
 ) -> Element {
     let appearance = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (appearance.preferences)().theme().variant);
+    let variant = use_memo(move || appearance.variant());
     rsx! {
         div { id: "import-plan", class: "flex flex-col gap-4 p-gutter",
             div { class: "grid grid-cols-2 gap-3",

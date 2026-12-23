@@ -1,7 +1,10 @@
 //! Settings' views (record 096): which ones there are, how the side list groups them, where the
-//! arrow keys move, and how the theme list is ordered.
+//! arrow keys move, how the theme lists are ordered, and what is said about the system's mode.
 
-use appearance::theme::Variant;
+use appearance::preferences::Preferences;
+use appearance::system_mode::SystemMode;
+use appearance::theme::{Theme, Variant};
+use appearance::themes::{DEFAULT_THEME_ID, partner, themes};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SettingsView {
@@ -141,9 +144,91 @@ pub fn variant_note(name: &str, variant: Variant) -> Option<&'static str> {
     (!name.to_lowercase().contains(&word.to_lowercase())).then_some(word)
 }
 
+pub fn side_label(side: Variant) -> &'static str {
+    match side {
+        Variant::Light => "Light",
+        Variant::Dark => "Dark",
+    }
+}
+
+/// One side's list: the theme that belongs with the other side's, which is the likely pick, then
+/// preman's own and the rest by name. The word is what the first row says of itself.
+pub fn partner_first(preferences: &Preferences, side: Variant) -> (Vec<&'static Theme>, &'static str) {
+    let (other, note) = match side {
+        Variant::Light => (Variant::Dark, "Matches dark"),
+        Variant::Dark => (Variant::Light, "Matches light"),
+    };
+    let first = partner(preferences.side_theme(other)).id.as_ref();
+    let mut listed: Vec<&'static Theme> = themes().filter(|theme| theme.variant == side).collect();
+    listed.sort_by_key(|theme| {
+        (
+            theme.id != first,
+            theme.id != DEFAULT_THEME_ID,
+            theme.name.to_lowercase(),
+        )
+    });
+    (listed, note)
+}
+
+/// The mode the system is in, and what preman does when the system does not say.
+pub fn mode_note(mode: SystemMode, side: Variant) -> &'static str {
+    match (mode, side) {
+        (SystemMode::Dark, _) => "Your system is in dark mode.",
+        (SystemMode::Light, _) => "Your system is in light mode.",
+        (SystemMode::NoPreference, _) => "Your system states no preference, so preman uses the light theme.",
+        (SystemMode::Unreadable, Variant::Dark) => "preman can't read your system's mode, so it uses the dark theme.",
+        (SystemMode::Unreadable, Variant::Light) => "preman can't read your system's mode, so it uses the light theme.",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn following(theme_id: &str) -> Preferences {
+        let mut preferences = Preferences {
+            theme_id: theme_id.to_owned(),
+            ..Preferences::default()
+        };
+        preferences.follow(true);
+        preferences
+    }
+
+    #[test]
+    fn given_a_dark_theme_when_the_light_list_is_drawn_then_its_partner_leads_and_all_are_light() {
+        let (listed, note) = partner_first(&following("nord-dark"), Variant::Light);
+        assert_eq!(listed[0].id, "nord-light");
+        assert_eq!(note, "Matches dark");
+        assert_eq!(
+            listed.len(),
+            themes().filter(|theme| theme.variant == Variant::Light).count()
+        );
+        assert!(listed.iter().all(|theme| theme.variant == Variant::Light));
+        let rest: Vec<String> = listed[1..].iter().map(|theme| theme.name.to_lowercase()).collect();
+        assert!(rest.is_sorted());
+    }
+
+    #[test]
+    fn given_the_dark_list_when_drawn_then_the_default_theme_follows_the_partner() {
+        let (listed, note) = partner_first(&following("nord-dark"), Variant::Dark);
+        assert_eq!([&*listed[0].id, &*listed[1].id], ["nord-dark", DEFAULT_THEME_ID]);
+        assert_eq!(note, "Matches light");
+    }
+
+    #[test]
+    fn given_each_mode_when_noted_then_a_mode_the_system_does_not_state_names_the_theme_used() {
+        assert_eq!(
+            mode_note(SystemMode::Dark, Variant::Dark),
+            "Your system is in dark mode."
+        );
+        assert_eq!(
+            mode_note(SystemMode::Light, Variant::Light),
+            "Your system is in light mode."
+        );
+        assert!(mode_note(SystemMode::NoPreference, Variant::Light).ends_with("uses the light theme."));
+        assert!(mode_note(SystemMode::Unreadable, Variant::Dark).ends_with("uses the dark theme."));
+        assert!(mode_note(SystemMode::Unreadable, Variant::Light).ends_with("uses the light theme."));
+    }
 
     #[test]
     fn given_a_name_that_says_its_variant_when_noted_then_nothing_is_added() {

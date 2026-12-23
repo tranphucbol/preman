@@ -22,7 +22,7 @@ const GRID: GridIds = GridIds {
 #[component]
 pub fn RedisReplyView(reply: RedisReply) -> Element {
     let store = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (store.preferences)().theme().variant);
+    let variant = use_memo(move || store.variant());
     let copy = reply.copy.clone();
     let read = Callback::new(move |()| {
         let copy = copy.clone();

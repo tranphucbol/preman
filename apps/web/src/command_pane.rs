@@ -38,7 +38,7 @@ pub fn CommandPane(node_id: String, on_dismiss: EventHandler<()>) -> Element {
     let workspace = use_context::<WorkspaceStore>();
     let session = use_context::<SessionStore>();
     let store = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (store.preferences)().theme().variant);
+    let variant = use_memo(move || store.variant());
     let mut preview = use_signal(|| Preview::Planning);
     let mut asked = use_signal(|| 0_u32);
     let draft: Option<RequestDraft> = workspace.tabs.read().get(&node_id).and_then(draft_of);

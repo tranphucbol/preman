@@ -924,7 +924,7 @@ fn Exchange(
     clipped: bool,
 ) -> Element {
     let appearance = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (appearance.preferences)().theme().variant);
+    let variant = use_memo(move || appearance.variant());
     let count = headers.len();
     rsx! {
         div { class: "flex max-h-[45%] min-h-0 shrink-0 flex-col border-b border-line",
