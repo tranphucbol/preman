@@ -121,6 +121,9 @@ mod tests {
                     );
                 };
                 reads("headerbar", "headerbar", target::INK);
+                reads("headerbar button", "headerbar", target::INK);
+                reads("headerbar button", "headerbar button:hover", target::INK);
+                reads("preman headerbar .title", "headerbar", target::INK);
                 reads("preman:backdrop headerbar .title", "headerbar", target::INK_DIM);
                 reads("menubar", "menubar", target::INK);
                 reads("menuitem", "menubar", target::INK);
@@ -128,6 +131,24 @@ mod tests {
                 reads("preman menuitem:hover", "preman menuitem:hover", target::INK);
                 reads("menuitem:hover", "menubar > menuitem:hover", target::INK);
                 reads("menuitem accelerator", "menu", target::INK_DIM);
+                reads("menuitem:disabled", "menu", target::INK_FAINT);
+                reads("menuitem:disabled accelerator", "menu", target::INK_FAINT);
+            }
+        }
+    }
+
+    /// A token the theme does not have is an empty string, which `rgb` would read as black.
+    #[test]
+    fn given_any_theme_when_the_bars_are_painted_then_no_declaration_is_empty() {
+        for theme in themes() {
+            for style in WindowStyle::ALL {
+                for rule in stylesheet(&preferences(&theme.id, style)).lines() {
+                    let (_, body) = rule.split_once(" { ").expect("a rule on each line");
+                    for declaration in body.trim_end_matches('}').split_terminator("; ") {
+                        let (_, value) = declaration.split_once(':').expect("a property and its value");
+                        assert!(!value.trim().is_empty(), "{} {}: {rule}", theme.id, style.as_str());
+                    }
+                }
             }
         }
     }
