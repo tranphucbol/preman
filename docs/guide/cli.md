@@ -196,9 +196,9 @@ descriptor` when it fell back to the embedded descriptor, or `schema reflection`
   read stops and see the newest kept records that fit 10,000 records and 10 MiB as
   `pm.response.json()`; `pm.response.read` counts the ones left out, and the summary line names
   them. A read that keeps nothing before its time is up exits `2`
-- SQL requests on MySQL, TiDB, Postgres and SQLite, one statement each, through the connections in
-  `.postman/connections.yaml`. A table of the rows is printed; a request with `mutationsEnabled`
-  rolls back unless `--commit` is passed. See [Querying a database](sql.md)
+- SQL requests on MySQL, MariaDB, TiDB, Postgres and SQLite, one statement each, through the
+  connections in `.postman/connections.yaml`. A table of the rows is printed; a request with
+  `mutationsEnabled` rolls back unless `--commit` is passed. See [Querying a database](sql.md)
 - [Redis requests](redis.md), one command each, on a [saved connection](connections.md#redis). A request with
   `mutationsEnabled` may change data, and there is no rollback: `--commit` does not apply
 - Collections and folders in Postman order
