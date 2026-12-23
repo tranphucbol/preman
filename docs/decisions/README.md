@@ -150,6 +150,7 @@ code, each naming the ADRs it came from.
 | [134](134-connections-are-edited-in-the-app.md)                            | Connections are edited in the app, one value at a time                                     |
 | [135](135-the-appimage-tells-appimage-managers-where-updates-are.md)       | The AppImage tells AppImage managers where its updates are                                 |
 | [136](136-mcp-flow-authoring-uses-the-existing-write-switch.md)            | MCP flow authoring uses the existing write switch                                          |
+| [139](139-the-wasm-budget-takes-kafka-connections.md)                      | The wasm budget takes Kafka connections                                                    |
 
 001-015 were taken before implementation began. 016-019 were taken during it, and 017 in particular
 exists because measuring the budget in 016 disproved the first way it was phrased. 020-022 came with
@@ -826,5 +827,9 @@ the user's action.
 `kind: kafka` holds a cluster's brokers, login, TLS and schema registry. A `kafka-request` names it
 as `preman.connection` and takes it whole; a request with its own brokers runs as before. Every
 kind shares one model, `preman-connection`, and one set of edits.
+
+139 raises the wasm line to 5.5 MiB. `main` was already 197 KB over 5 MiB, because the last figure
+dated from 130, before SQL, and no CI workflow weighs the page; Kafka connections add 63 KB. The
+whole page holds at 6.25 MiB.
 
 `TEMPLATE.md` is the shape of a new one.
