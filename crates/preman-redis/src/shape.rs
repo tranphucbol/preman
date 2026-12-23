@@ -195,7 +195,7 @@ mod tests {
     #[test]
     fn given_nested_flat_hashes_when_shaped_then_each_is_a_map() {
         let one = Reply::Map(vec![pair("name", bulk("g"))]);
-        for text in ["XINFO GROUPS s"] {
+        for text in ["XINFO GROUPS s", "XINFO CONSUMERS s g"] {
             assert_eq!(
                 shaped(Reply::Array(vec![list("name g")]), &command(text), false),
                 Reply::Array(vec![one.clone()]),
@@ -254,7 +254,10 @@ mod tests {
     fn given_a_sorted_set_when_shaped_then_its_scores_are_numbers_beside_their_members() {
         for text in [
             "ZRANGE z 0 -1 withscores",
+            "ZREVRANGE z 0 -1 WITHSCORES",
+            "ZRANGEBYSCORE z 1 9 WITHSCORES",
             "ZREVRANGEBYSCORE z 9 1 LIMIT 0 5 WITHSCORES",
+            "ZPOPMIN z 2",
             "ZPOPMAX z 2",
         ] {
             assert_eq!(
@@ -269,11 +272,11 @@ mod tests {
             typed(list("a b"), "ZRANGE WITHSCORES 0 -1"),
             json!(["a", "b"])
         );
-        for text in ["ZPOPMIN z"] {
+        for text in ["ZPOPMIN z", "ZPOPMAX z"] {
             assert_eq!(typed(list("one 1"), text), json!(["one", 1.0]), "{text}");
             assert_eq!(typed(list(""), text), json!([]), "{text}");
         }
-        for text in ["BZPOPMIN z 1"] {
+        for text in ["BZPOPMIN z 1", "BZPOPMAX z 1"] {
             // The key and the member can look like scores.
             assert_eq!(typed(list("7 8 1"), text), json!(["7", "8", 1.0]), "{text}");
         }
@@ -307,7 +310,7 @@ mod tests {
     fn given_streams_when_shaped_then_their_entries_are_under_their_names() {
         let entries = Reply::Array(vec![Reply::Array(vec![bulk("1-0"), list("a 1")])]);
         let read = Reply::Array(vec![Reply::Array(vec![bulk("s"), entries.clone()])]);
-        for text in ["XREAD STREAMS s 0"] {
+        for text in ["XREAD STREAMS s 0", "XREADGROUP GROUP g c STREAMS s >"] {
             assert_eq!(
                 shaped(read.clone(), &command(text), false),
                 Reply::Map(vec![pair("s", entries.clone())]),

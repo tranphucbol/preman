@@ -424,7 +424,11 @@ fn given_a_login_when_it_is_right_wrong_or_missing_then_the_server_decides() {
     let wrong = send(&with("reader:nope"), "PING", Settings::default()).unwrap_err();
     assert_eq!(wrong.exit_code, Exit::Business);
     assert_eq!(wrong.message, refused);
-    assert!(wrong.details[0].starts_with("WRONGPASS"));
+    // The url has a login, so no advice on writing one.
+    assert_eq!(
+        wrong.details,
+        ["WRONGPASS invalid username-password pair or user is disabled."]
+    );
     assert!(!format!("{wrong:?}").contains("nope"));
 
     let missing = send(&plain, "PING", Settings::default()).unwrap_err();
