@@ -111,6 +111,20 @@ fn given_a_live_server_when_every_kind_is_read_then_it_reads_as_written() {
     assert_eq!(send(&url, CLEAN).value(), 6);
 }
 
+/// The server must have been started with `rename-command HELLO ""` and without a password.
+const NO_HELLO_URL: &str = "PREMAN_REDIS_NO_HELLO_URL";
+
+#[test]
+#[ignore = "needs a server: see NO_HELLO_URL"]
+fn given_a_live_server_with_users_and_no_hello_when_the_default_user_logs_in_then_it_answers() {
+    let Ok(url) = std::env::var(NO_HELLO_URL) else {
+        return;
+    };
+    let url = url.replace("redis://", "redis://default:anything@");
+    let result = send(&url, "PING");
+    assert_eq!((result.protocol, result.value()), (2, json!("PONG")));
+}
+
 /// The server's own flags against preman's lists: nothing the server calls a write, or keeps for
 /// administrators, may be a read here, whatever version it is.
 #[test]

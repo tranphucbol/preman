@@ -20,6 +20,7 @@ const WRONG_TYPE: &str = "WRONGTYPE Operation against a key holding the wrong ki
 const NOT_AN_INTEGER: &str = "ERR value is not an integer or out of range";
 const NO_LOGIN: &str = "NOAUTH Authentication required.";
 const WRONG_LOGIN: &str = "WRONGPASS invalid username-password pair or user is disabled.";
+const NO_PASSWORD: &str = "ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?";
 const OLD_WRONG_LOGIN: &str = "ERR invalid password";
 const OLD_NO_PASSWORD: &str = "ERR Client sent AUTH, but no password is set";
 /// How much of an unknown command's arguments a server before Redis 7 repeats.
@@ -335,6 +336,7 @@ fn hello(state: &State, session: &mut Session, arguments: &[Bytes]) -> Out {
 
 fn login(state: &State, session: &mut Session, arguments: &[Bytes]) -> Out {
     let (user, password) = match arguments {
+        [_] if state.options.login.is_none() => return Out::error(NO_PASSWORD),
         [password] => (DEFAULT_USER.as_bytes(), password),
         [user, password] => (user.as_slice(), password),
         _ => return arity("auth"),

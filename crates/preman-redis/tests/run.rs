@@ -134,7 +134,10 @@ fn given_a_server_that_speaks_resp3_when_run_then_every_reply_keeps_its_kind() {
 
 #[test]
 fn given_a_server_without_hello_when_run_then_it_is_spoken_to_in_resp2() {
-    for login in [":secret", "default:secret"] {
+    for (login, attempts) in [
+        (":secret", vec!["AUTH secret"]),
+        ("default:secret", vec!["AUTH default secret", "AUTH secret"]),
+    ] {
         let (server, url) = old_fake(Some("secret"));
         let url = url.replace("redis://", &format!("redis://{login}@"));
         let result = send(&format!("{url}/3"), "GET a", WRITES).unwrap();
@@ -144,14 +147,57 @@ fn given_a_server_without_hello_when_run_then_it_is_spoken_to_in_resp2() {
         assert_eq!(
             server.received(),
             [
-                "HELLO 3 AUTH default secret",
-                "AUTH secret",
-                "SELECT 3",
-                "GET a"
-            ],
+                vec!["HELLO 3 AUTH default secret"],
+                attempts,
+                vec!["SELECT 3", "GET a"]
+            ]
+            .concat(),
             "{login}"
         );
     }
+}
+
+/// A server with users that was started with `rename-command HELLO ""`.
+fn fake_without_hello(login: Option<(&str, &str)>, sent: &str) -> (FakeRedis, String) {
+    fake(FakeRedisOptions {
+        login: login.map(|(user, password)| (user.to_owned(), password.to_owned())),
+        canned: vec![(
+            format!("HELLO 3 AUTH {sent}"),
+            b"-ERR unknown command 'HELLO', with args beginning with: '3' 'AUTH' \r\n".to_vec(),
+        )],
+        ..FakeRedisOptions::default()
+    })
+}
+
+#[test]
+fn given_a_server_with_users_and_no_hello_when_the_default_user_logs_in_then_it_is_named() {
+    // No password is set, so the default user may write any, and a password alone is refused.
+    let (server, url) = fake_without_hello(None, "default anything");
+    let url = url.replace("redis://", "redis://default:anything@");
+    let result = send(&url, "PING", Settings::default()).unwrap();
+    assert_eq!(result.value(), json!("PONG"));
+    assert_eq!(server.received()[1..], ["AUTH default anything", "PING"]);
+}
+
+#[test]
+fn given_a_refused_user_when_the_server_has_no_hello_then_no_other_login_is_tried() {
+    for (login, sent) in [
+        (("default", "secret"), "default wrong"),
+        (("default", "secret"), "app secret"),
+    ] {
+        let (server, url) = fake_without_hello(Some(login), sent);
+        let url = url.replace("redis://", &format!("redis://{}@", sent.replace(' ', ":")));
+        let error = send(&url, "PING", Settings::default()).unwrap_err();
+        assert!(error.details[0].starts_with("WRONGPASS"), "{error:?}");
+        assert_eq!(server.received().len(), 2, "{:?}", server.received());
+    }
+    let (server, url) = old_fake(Some("secret"));
+    let url = url.replace("redis://", "redis://app:secret@");
+    send(&url, "PING", Settings::default()).unwrap_err();
+    assert_eq!(
+        server.received(),
+        ["HELLO 3 AUTH app secret", "AUTH app secret"]
+    );
 }
 
 #[test]

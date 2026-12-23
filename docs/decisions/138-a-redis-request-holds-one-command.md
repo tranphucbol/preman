@@ -44,8 +44,10 @@ kind it runs. Everything Redis lives in one engine crate, `preman-redis`. Plan 0
 - **The client is preman's own.** It asks for RESP3 with `HELLO 3` and falls back to RESP2 on a server
   that does not know it. TLS is preman-tls's config, as for HTTP and gRPC.
 - **Redis 5.0 is the oldest version supported.** It speaks only RESP2 and has one password and no
-  users, so the user `default` is sent as the password alone and any other user is refused with an
-  error that says why.
+  users. The user `default` is sent by name first, and as the password alone when the server takes one
+  word only. A server with users that has `HELLO` turned off refuses the short form when its
+  default user needs no password. Any other user is never sent as less than it says: a server without
+  users refuses it, with an error that says why.
 - **A reply has one shape on every version.** RESP2 sends a hash, a set and scores as flat lists of
   text. The engine gives them the kinds RESP3 has, by the command that was sent, before anything reads
   the reply: the window, the CLI, `--json`, scripts, MCP and history see the same value.

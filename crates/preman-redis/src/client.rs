@@ -124,22 +124,28 @@ impl Connection {
         let Some(password) = &address.password else {
             return Ok(());
         };
-        // A password alone is the default user's on every version, and the only login before Redis 6.
-        let user = address.user.as_deref().filter(|user| *user != DEFAULT_USER);
-        let auth = match user {
-            Some(user) => vec!["AUTH", user, password],
-            None => vec!["AUTH", password],
+        let alone = ["AUTH", password];
+        let answer = match &address.user {
+            Some(user) => self.handshake(address, &["AUTH", user, password]).await?,
+            None => self.handshake(address, &alone).await?,
         };
-        let Err(error) = self.handshake(address, &auth).await? else {
+        let Err(mut error) = answer else {
             return Ok(());
         };
-        let refusal = refused(address, &error);
-        // The advice goes first: a connection test shows one detail.
-        Err(if user.is_some() && error.starts_with(ONE_WORD_LOGIN) {
-            refusal.with_details([NO_USERS.to_owned(), masked(address, &error)])
-        } else {
-            refusal
-        })
+        if address.user.is_some() && error.starts_with(ONE_WORD_LOGIN) {
+            if address.user.as_deref() != Some(DEFAULT_USER) {
+                // The advice goes first: a connection test shows one detail.
+                return Err(refused(address, &error)
+                    .with_details([NO_USERS.to_owned(), masked(address, &error)]));
+            }
+            // A password alone is the default user's on every version, so this is the same login.
+            // It is not sent first: a server whose default user needs no password refuses it.
+            match self.handshake(address, &alone).await? {
+                Ok(_) => return Ok(()),
+                Err(refusal) => error = refusal,
+            }
+        }
+        Err(refused(address, &error))
     }
 
     /// Sends one command of the greeting; the error reply when it was refused.
