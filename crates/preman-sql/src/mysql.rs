@@ -831,6 +831,40 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn given_a_login_of_mariadbs_own_when_the_server_asks_for_it_then_the_client_answers() {
+        const SWITCH: u8 = 0xfe;
+        const NONCE: [u8; 32] = [7; 32];
+        const PARSEC_SALT: &[u8] = b"P\x00saltsaltsaltsaltsa";
+        for (plugin, salt, proof) in [
+            ("client_ed25519", None, 64),
+            ("parsec", Some(PARSEC_SALT), 96),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                put(&mut stream, 0, GREETING).await;
+                take(&mut stream).await.unwrap();
+                let switch = [&[SWITCH], plugin.as_bytes(), &[0], &NONCE].concat();
+                put(&mut stream, 2, &switch).await;
+                let mut answer = take(&mut stream).await.unwrap();
+                let mut sequence = 4;
+                if let Some(salt) = salt {
+                    assert!(answer.is_empty(), "{plugin}");
+                    put(&mut stream, sequence, salt).await;
+                    answer = take(&mut stream).await.unwrap();
+                    sequence += 2;
+                }
+                put(&mut stream, sequence, OK).await;
+                answer.len()
+            });
+            let conn = Conn::new(fake_options(port)).await;
+            assert!(conn.is_ok(), "{plugin}: {:?}", conn.err());
+            assert_eq!(server.await.unwrap(), proof, "{plugin}");
+        }
+    }
+
     #[test]
     fn given_each_servers_timeout_error_when_read_then_it_is_the_requests_timeout() {
         let query = read_only("mysql://root:pw@db/shop", String::new());
