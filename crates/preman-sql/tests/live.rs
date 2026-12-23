@@ -525,21 +525,24 @@ fn given_a_wrong_password_when_tested_then_the_servers_message_and_code_come_bac
     }
 }
 
+/// MariaDB before 11.4 has TLS only when it is given a certificate.
 #[test]
-#[ignore = "needs a live MySQL"]
-fn given_mysql_with_tls_required_when_tested_then_the_tls_version_comes_back_unchecked() {
-    let Ok(url) = std::env::var(MYSQL_URL) else {
-        return;
-    };
-    let separator = if url.contains('?') { '&' } else { '?' };
-    let probe = probe(&format!("{url}{separator}ssl-mode=REQUIRED"))
-        .result
-        .unwrap_or_else(|error| panic!("{} {:?}", error.message, error.details));
-    let Some(preman_sql::TlsFacts::On { version, check }) = probe.tls else {
-        panic!("TLS is on: {:?}", probe.tls);
-    };
-    assert!(version.is_some_and(|v| v.starts_with("TLSv")));
-    assert_eq!(check, preman_sql::CertCheck::NotChecked);
+#[ignore = "needs live servers"]
+fn given_tls_required_when_tested_then_the_tls_version_comes_back_unchecked() {
+    for name in [MYSQL_URL, MARIADB_URL] {
+        let Ok(url) = std::env::var(name) else {
+            continue;
+        };
+        let separator = if url.contains('?') { '&' } else { '?' };
+        let probe = probe(&format!("{url}{separator}ssl-mode=REQUIRED"))
+            .result
+            .unwrap_or_else(|error| panic!("{name}: {} {:?}", error.message, error.details));
+        let Some(preman_sql::TlsFacts::On { version, check }) = probe.tls else {
+            panic!("{name}: TLS is on: {:?}", probe.tls);
+        };
+        assert!(version.is_some_and(|v| v.starts_with("TLSv")), "{name}");
+        assert_eq!(check, preman_sql::CertCheck::NotChecked, "{name}");
+    }
 }
 
 /// Sets `init_connect` for everyone who logs in until it is dropped. Users with `SUPER` do not run

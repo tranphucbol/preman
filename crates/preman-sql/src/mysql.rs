@@ -53,6 +53,8 @@ const TYPE_PREFIX: &str = "MYSQL_TYPE_";
 const VERSION_PROBE: &str = "SELECT VERSION()";
 /// The same, with the session's TLS version, when TLS is on.
 const VERSION_AND_TLS_PROBE: &str = "SELECT VERSION(), (SELECT VARIABLE_VALUE FROM performance_schema.session_status WHERE VARIABLE_NAME = 'Ssl_version')";
+/// The TLS version on MariaDB, whose `performance_schema` is off and empty by default.
+const MARIADB_TLS_PROBE: &str = "SHOW SESSION STATUS LIKE 'Ssl_version'";
 
 /// MySQL makes up a login method for a user it does not know, so that nobody can tell which exist.
 const UNSUPPORTED_LOGIN: &str = "MySQL asked for a login method preman does not support. It also does this for a user that does not exist, so check the user name.";
@@ -190,8 +192,8 @@ pub(crate) async fn execute<F: Finish>(
 }
 
 /// A connection test (record 134): connect, read the version, and with TLS on the session's TLS
-/// version in the same statement, then close. A server without `performance_schema` gets the
-/// version alone.
+/// version in the same statement, then close. MariaDB is asked for the TLS version on its own; any
+/// other server without `performance_schema` gets the version alone.
 pub(crate) async fn probe(
     query: &Query,
     stop: &mut Stop<'_>,
@@ -214,17 +216,24 @@ pub(crate) async fn probe(
                     .map_err(|error| connect_failure(&error, query))?;
                 return Ok((version.unwrap_or_default(), None));
             }
-            match conn
+            let (version, tls_version) = match conn
                 .query_first::<(String, Option<String>), _>(VERSION_AND_TLS_PROBE)
                 .await
             {
-                Ok(row) => Ok(row.unwrap_or_default()),
+                Ok(row) => row.unwrap_or_default(),
                 Err(_) => conn
                     .query_first::<String, _>(VERSION_PROBE)
                     .await
                     .map(|version| (version.unwrap_or_default(), None))
-                    .map_err(|error| connect_failure(&error, query)),
+                    .map_err(|error| connect_failure(&error, query))?,
+            };
+            if tls_version.is_some() || !is_mariadb(&version) {
+                return Ok((version, tls_version));
             }
+            let status = conn
+                .query_first::<(String, String), _>(MARIADB_TLS_PROBE)
+                .await;
+            Ok((version, status.ok().flatten().map(|(_, value)| value)))
         })
         .await?;
     let _ = conn.disconnect().await;
