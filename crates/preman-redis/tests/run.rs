@@ -204,6 +204,23 @@ fn given_a_server_without_users_when_the_login_is_refused_then_the_error_says_wh
 }
 
 #[test]
+fn given_an_old_server_that_cuts_a_password_short_when_it_refuses_then_no_part_of_it_shows() {
+    let (_server, url) = old_fake(None);
+    let secret = "s3cret-".repeat(40);
+    for text in [
+        format!("HELLO 3 AUTH default {secret}"),
+        format!("ACL SETUSER app >{secret}"),
+    ] {
+        let error = send(&url, &text, WRITES).unwrap().failure().unwrap();
+        assert!(
+            error.message.starts_with("ERR unknown command"),
+            "{error:?}"
+        );
+        assert!(!error.message.contains("s3cret"), "{}", error.message);
+    }
+}
+
+#[test]
 fn given_a_login_when_it_is_right_wrong_or_missing_then_the_server_decides() {
     let (server, plain) = fake(FakeRedisOptions {
         login: Some(("reader".into(), "s3cret".into())),

@@ -10,6 +10,8 @@ pub use preman_sql_url::{MASKED_PASSWORD, ResolvedUrl};
 const PLAIN_SCHEME: &str = "redis";
 const TLS_SCHEME: &str = "rediss";
 const SCHEME_END: &str = "://";
+/// What a server puts around each argument it repeats: Redis 5 and 6, then 7.
+const ARGUMENT_QUOTES: [char; 2] = ['`', '\''];
 const USER_END: char = '@';
 const PASSWORD_START: char = ':';
 const DEFAULT_PORT: u16 = 6379;
@@ -184,12 +186,33 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// `text` with every occurrence of `secret` masked. An empty secret hides nothing.
+/// `text` with every occurrence of `secret` masked, and the start of one it was cut in. An empty
+/// secret hides nothing.
 pub(crate) fn hide(text: &str, secret: &str) -> String {
     if secret.is_empty() {
         return text.to_owned();
     }
-    text.replace(secret, MASKED_PASSWORD)
+    hide_cut(&text.replace(secret, MASKED_PASSWORD), secret)
+}
+
+/// A server that does not know a command repeats the start of its arguments, each in quotes, and
+/// cuts the last one short: the start of a long password.
+fn hide_cut(text: &str, secret: &str) -> String {
+    for quote in ARGUMENT_QUOTES {
+        let Some(quoted) = text.trim_end_matches([',', ' ']).strip_suffix(quote) else {
+            continue;
+        };
+        // The cut may have split a character.
+        let quoted = quoted.trim_end_matches(char::REPLACEMENT_CHARACTER);
+        let cut = quoted.match_indices(quote).find(|(at, _)| {
+            let start = &quoted[at + quote.len_utf8()..];
+            !start.is_empty() && secret.starts_with(start)
+        });
+        if let Some((at, _)) = cut {
+            return format!("{}{quote}{MASKED_PASSWORD}{quote}", &text[..at]);
+        }
+    }
+    text.to_owned()
 }
 
 #[cfg(test)]

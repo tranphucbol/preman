@@ -672,4 +672,29 @@ mod tests {
         );
         assert_eq!(command(&["AUTH", ""]).without_secrets("ERR no"), "ERR no");
     }
+
+    #[test]
+    fn given_a_password_a_server_cut_short_when_repeated_then_its_start_is_masked() {
+        let rule = command(&["ACL", "SETUSER", "app", ">hunter2-hunter3"]);
+        for (words, shown) in [
+            (
+                "ERR unknown command `ACL`, with args beginning with: `SETUSER`, `app`, `>hunter2-hu`, ",
+                "ERR unknown command `ACL`, with args beginning with: `SETUSER`, `app`, `•••••`",
+            ),
+            (
+                "ERR unknown command 'ACL', with args beginning with: 'SETUSER' 'app' '>hunter2-hu' ",
+                "ERR unknown command 'ACL', with args beginning with: 'SETUSER' 'app' '•••••'",
+            ),
+        ] {
+            assert_eq!(rule.without_secrets(words), shown);
+        }
+        let login = command(&["AUTH", "authentic"]);
+        let words = "ERR wrong number of arguments for 'auth' command";
+        assert_eq!(login.without_secrets(words), words);
+        let accented = command(&["AUTH", "caf\u{e9}s"]);
+        assert_eq!(
+            accented.without_secrets("ERR `caf\u{fffd}`, "),
+            "ERR `•••••`"
+        );
+    }
 }
