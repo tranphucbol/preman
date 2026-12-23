@@ -171,7 +171,7 @@ impl<'q, 'r, 'a> Walk<'q, 'r, 'a> {
             self.token(at, end, inner)?;
             return Ok(at + end);
         }
-        if rest.starts_with(LINE_COMMENT) || (byte == b'#' && self.dialect == Dialect::Mysql) {
+        if self.opens_line_comment(rest) {
             let end = rest.find('\n').unwrap_or(rest.len());
             return Ok(self.untouched(at, end));
         }
@@ -230,6 +230,20 @@ impl<'q, 'r, 'a> Walk<'q, 'r, 'a> {
         }
         self.out.push_str(&rest[..width]);
         Ok(at + width)
+    }
+
+    /// MySQL also takes `#`, and wants space or a control character after `--`: `1--1` is 2.
+    fn opens_line_comment(&self, rest: &str) -> bool {
+        let after = rest.strip_prefix(LINE_COMMENT);
+        if self.dialect != Dialect::Mysql {
+            return after.is_some();
+        }
+        rest.starts_with('#')
+            || after.is_some_and(|text| {
+                text.bytes()
+                    .next()
+                    .is_none_or(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+            })
     }
 
     fn mark_start(&mut self, at: usize) {
@@ -676,6 +690,19 @@ mod tests {
                 .all(|used| used.kind == TokenKind::Untouched)
         );
         assert_eq!(bound.uses.len(), 3);
+    }
+
+    #[test]
+    fn given_mysql_dashes_without_space_when_bound_then_what_follows_is_code() {
+        let error = bind_with("SELECT 1--1; DROP TABLE t", Dialect::Mysql, &[])
+            .expect_err("the dashes hide no statement");
+        assert!(error.message.contains("2 statements"), "{}", error.message);
+        let bound = bind_with("SELECT 5--{{x}}", Dialect::Mysql, &[("x", "1")]).expect("it binds");
+        assert_eq!(bound.sql, "SELECT 5--?");
+        let bound = bind_with("SELECT 5 -- {{x}}\n, 6", Dialect::Mysql, &[]).expect("a comment");
+        assert_eq!(bound.sql, "SELECT 5 -- {{x}}\n, 6");
+        let bound = bind_with("SELECT 5--{{x}}", Dialect::Postgres, &[]).expect("a comment");
+        assert_eq!(bound.sql, "SELECT 5--{{x}}");
     }
 
     #[test]

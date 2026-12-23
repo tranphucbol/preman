@@ -131,6 +131,47 @@ fn given_live_servers_when_read_only_refuses_writes_then_exit_is_3_and_rows_stay
 
 #[test]
 #[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_live_servers_when_a_read_hides_a_write_then_it_is_refused_and_the_table_stays() {
+    for (name, url) in urls() {
+        let table = "preman_live_hidden";
+        seed(&url, table);
+        let hidden = if name == POSTGRES_URL {
+            vec![
+                "COPY (SELECT 1) TO PROGRAM 'cat'".to_owned(),
+                "DO $$ BEGIN EXECUTE 'COPY (SELECT 1) TO PROGRAM ''cat'''; END $$".to_owned(),
+            ]
+        } else {
+            vec![
+                format!("/*! DROP TABLE {table} */"),
+                format!("/*!50000 DROP TABLE {table} */"),
+                format!("/*T! DROP TABLE {table} */"),
+                format!("/*T![auto_rand] DROP TABLE {table} */"),
+                format!("SELECT 1 /*! ; DROP TABLE {table} */"),
+                "SELECT 1--1 INTO OUTFILE '/tmp/preman_live_dashes'".to_owned(),
+                "SELECT 'a\\'', 1 INTO OUTFILE '/tmp/preman_live_quote' -- '".to_owned(),
+            ]
+        };
+        for sql in hidden {
+            let error = runtime()
+                .block_on(run(query(&url, &sql, &[], WriteMode::ReadOnly)))
+                .expect_err("a read-only request refuses a hidden write");
+            assert!(
+                error.message.contains("this request is read-only"),
+                "{name}: {sql}: {}",
+                error.message
+            );
+        }
+        let count = exec(
+            &url,
+            &format!("SELECT count(*) FROM {table}"),
+            WriteMode::ReadOnly,
+        );
+        assert_eq!(count.rows[0][0], json!(3), "{name}");
+    }
+}
+
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
 fn given_live_servers_when_writes_roll_back_commit_or_hold_then_rows_follow() {
     for (name, url) in urls() {
         let table = "preman_live_writes";

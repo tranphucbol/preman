@@ -13,10 +13,11 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::bind::Param;
 use crate::probe::{CertCheck, TlsFacts, host_of};
+use crate::statement::leaves_read_only;
 use crate::value::{self, Collector};
 use crate::{
-    Column, Decision, Dialect, Ending, Finish, Query, SqlResult, Stop, ending_for, rejected,
-    timed_out,
+    Column, Decision, Dialect, Ending, Finish, Query, SqlResult, Stop, ending_for, refused_write,
+    rejected, timed_out,
 };
 
 const SSL_MODE_PARAM: &str = "sslmode";
@@ -326,6 +327,9 @@ async fn run_statement<'c>(
             .map_err(fail)?;
     }
     let read_only = query.write == crate::WriteMode::ReadOnly;
+    if read_only && leaves_read_only(&query.bound.sql) {
+        return Err(refused_write());
+    }
     let transaction = client
         .build_transaction()
         .read_only(read_only)

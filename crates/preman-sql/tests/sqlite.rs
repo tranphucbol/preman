@@ -98,6 +98,29 @@ fn given_read_only_when_update_then_server_refuses_with_exit_3() {
 }
 
 #[test]
+fn given_read_only_when_a_statement_goes_around_query_only_then_no_file_changes() {
+    let (dir, url) = database();
+    let file = dir.path().join("shop.db");
+    let before = std::fs::read(&file).expect("the database");
+    let beside = dir.path().join("new.db").display().to_string();
+    for sql in [
+        "PRAGMA query_only = OFF".to_owned(),
+        "PRAGMA user_version = 7".to_owned(),
+        "PRAGMA journal_mode = WAL".to_owned(),
+        "COMMIT".to_owned(),
+        "/*! DROP TABLE orders */ DROP TABLE orders".to_owned(),
+        format!("ATTACH '{beside}' AS other"),
+        format!("VACUUM INTO '{beside}'"),
+    ] {
+        // Refused or without effect: what counts is the files.
+        let _ = runtime().block_on(run(query(&url, &sql, &[], WriteMode::ReadOnly)));
+        assert_eq!(std::fs::read(&file).expect("the database"), before, "{sql}");
+        let files = std::fs::read_dir(dir.path()).expect("the folder").count();
+        assert_eq!(files, 1, "{sql}");
+    }
+}
+
+#[test]
 fn given_mutations_enabled_without_commit_when_run_then_rolled_back() {
     let (_dir, url) = database();
     let runtime = runtime();
