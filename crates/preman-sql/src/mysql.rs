@@ -12,12 +12,12 @@ use serde_json::Value;
 
 use crate::bind::Param;
 use crate::probe::{CertCheck, TlsFacts, engine_label, host_of};
-use crate::statement::changes_data;
+use crate::statement::{Refusal, refusal};
 use crate::tidb::{Kill, kill_for, server_label, tidb_version};
 use crate::value::{self, Collector};
 use crate::{
     Column, Decision, Dialect, Ending, Finish, Query, SqlResult, Stop, WriteMode, ending_for,
-    refused_write, rejected, timed_out,
+    refused_comment, refused_write, rejected, timed_out,
 };
 
 const MYSQL_SCHEME: &str = "mysql";
@@ -264,13 +264,17 @@ async fn statement(
     version: &str,
     timeout_ms: u64,
 ) -> Result<SqlResult, PremanError> {
+    if query.write == WriteMode::ReadOnly {
+        match refusal(&query.bound.sql) {
+            Some(Refusal::Write) => return Err(refused_write()),
+            Some(Refusal::Comment(comment)) => return Err(refused_comment(comment)),
+            None => {}
+        }
+    }
     let fail = |error: mysql_async::Error, server: &str| failure(&error, query, server, timeout_ms);
     let server = server_label(version);
     let tidb = tidb_version(version).is_some();
     let sql = &query.bound.sql;
-    if query.write == WriteMode::ReadOnly && changes_data(sql) {
-        return Err(refused_write());
-    }
     if timeout_ms > 0 {
         conn.query_drop(format!("SET SESSION max_execution_time = {timeout_ms}"))
             .await

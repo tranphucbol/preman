@@ -100,10 +100,15 @@ same value on every row instead of naming a column.
 
 With `mutationsEnabled` off, preman asks the server for a read-only transaction (and on MySQL and
 TiDB also refuses a statement that changes data before sending it), so an `UPDATE` exits `3` and
-nothing changes. On MySQL and TiDB, what stands in a comment the server runs (`/*! ... */`,
-`/*T! ... */`) counts as part of the statement, and text that servers may read in more than one way,
-such as a comment inside a comment, is refused. On Postgres, `COPY` and `DO` are refused, because
-they can write a file on the server even in a read-only transaction.
+nothing changes. Two more things are refused with it off:
+
+- on MySQL and TiDB, a comment that servers may read in more than one way: one that opens another
+  comment, and one the server runs (`/*! ... */`, `/*T! ... */`) unless it holds plain code only,
+  with no quotes, backslashes, semicolons or comments in it. The message names the comment.
+  `SELECT /*!40001 SQL_NO_CACHE */ ...` runs, and the words in such a comment count as part of the
+  statement;
+- on Postgres, `COPY` and `DO`, because they can write a file on the server even in a read-only
+  transaction.
 
 With it on, the statement runs in a transaction, and what happens next depends on who ran it:
 

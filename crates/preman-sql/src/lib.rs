@@ -372,3 +372,42 @@ pub(crate) fn refused_write() -> PremanError {
         vec!["set settings.mutationsEnabled to true to run it in a transaction".to_owned()],
     )
 }
+
+/// How much of a comment a refusal shows.
+const SHOWN_COMMENT_CHARS: usize = 80;
+
+/// A read whose `comment` may hide a write, refused before it is sent.
+pub(crate) fn refused_comment(comment: &str) -> PremanError {
+    let mut shown = comment
+        .chars()
+        .take(SHOWN_COMMENT_CHARS)
+        .collect::<String>();
+    if shown.len() < comment.len() {
+        shown.push('…');
+    }
+    rejected(
+        "servers may read a comment in the statement in more than one way, and this request is read-only",
+        vec![format!("take the comment out or reword it: {shown}")],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_a_comment_when_a_read_is_refused_for_it_then_the_error_shows_it_cut() {
+        let error = refused_comment("/* logs/*.gz */");
+        assert_eq!(error.exit_code, Exit::Business);
+        assert_eq!(
+            error.message,
+            "servers may read a comment in the statement in more than one way, and this request is read-only"
+        );
+        assert_eq!(
+            error.details,
+            ["take the comment out or reword it: /* logs/*.gz */"]
+        );
+        let long = refused_comment(&"đ".repeat(SHOWN_COMMENT_CHARS + 1));
+        assert!(long.details[0].ends_with("đ…"), "{}", long.details[0]);
+    }
+}

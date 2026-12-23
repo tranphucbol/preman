@@ -147,6 +147,9 @@ fn given_live_servers_when_a_read_hides_a_write_then_it_is_refused_and_the_table
                 format!("/*T! DROP TABLE {table} */"),
                 format!("/*T![auto_rand] DROP TABLE {table} */"),
                 format!("SELECT 1 /*! ; DROP TABLE {table} */"),
+                format!("SELECT /*!1/*/ -- */ AS a; DROP TABLE {table}"),
+                format!("SELECT /*!80000 1/*/ # */ AS a; DROP TABLE {table}"),
+                format!("SELECT /*T!1/*/ -- */ AS a; INSERT INTO {table} (id) VALUES (7); COMMIT"),
                 "SELECT 1--1 INTO OUTFILE '/tmp/preman_live_dashes'".to_owned(),
                 "SELECT 'a\\'', 1 INTO OUTFILE '/tmp/preman_live_quote' -- '".to_owned(),
             ]

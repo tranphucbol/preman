@@ -5,15 +5,17 @@
 //! anyway, and TiDB ignores (4.x) or refuses (5.x and later) the read-only switch. So the MySQL
 //! family is classified here before anything is sent, as TableCraft does.
 //!
-//! For those servers this is the only guard, and it reads text a server may read otherwise: its
-//! version decides which `/*! */` runs, its `sql_mode` what a backslash means. So every way a
-//! server could read the text counts, and text that cannot be told is a write: a read refused by
-//! mistake is a nuisance, a write let through is the fault.
+//! For those servers this is the only guard against a single write, and it reads text a server may
+//! read otherwise: its version decides which `/*! */` runs, its `sql_mode` what a backslash means.
+//! So every way a server could read the text counts, and text that cannot be told is refused: a read
+//! refused by mistake is a nuisance, a write let through is the fault.
 
 /// The first words of a statement that only reads.
 const READ_VERBS: [&str; 8] = [
     "SELECT", "SHOW", "EXPLAIN", "DESCRIBE", "DESC", "WITH", "VALUES", "TABLE",
 ];
+/// Those that `EXPLAIN ANALYZE` may run.
+const QUERY_VERBS: [&str; 4] = ["SELECT", "WITH", "VALUES", "TABLE"];
 /// The verb whose statement never runs another one, whatever follows.
 const SHOW_VERB: &str = "SHOW";
 /// One verb under three names: it runs the statement it explains only with `ANALYZE`.
@@ -43,6 +45,9 @@ const HINT_MARK: &[u8] = b"+";
 /// What follows `/*` in a comment that MySQL and MariaDB (`!`), MariaDB alone (`M!`) or TiDB (`T!`)
 /// runs as code.
 const EXECUTABLE_MARKS: [&[u8]; 3] = [b"!", b"M!", b"T!"];
+/// What may stand in one beside letters, digits and [`SPACES`]. No quote, `\`, `#` or `;`: a server
+/// that skips the comment and one that runs it would then differ on where it ends.
+const EXECUTABLE_PUNCTUATION: &[u8] = b"_$.,()[]=<>+-*/%@:!&|^~?";
 /// The space of the servers' grammar; any other control character is suspect.
 const SPACES: [u8; 6] = [b' ', b'\t', b'\n', 0x0b, 0x0c, b'\r'];
 /// The words outside every executable comment.
@@ -52,10 +57,26 @@ const OUTSIDE: usize = 0;
 /// name), and under `NO_BACKSLASH_ESCAPES`. The server's `sql_mode` is not known here.
 const ESCAPING_QUOTES: [&[u8]; 3] = [b"'\"", b"'", b""];
 
-/// True when `sql` may change data or schema.
-pub fn changes_data(sql: &str) -> bool {
+/// Why a statement does not run in a read-only request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal<'s> {
+    /// It changes data or schema, or may.
+    Write,
+    /// It holds this comment, which servers may read in more than one way.
+    Comment(&'s str),
+}
+
+/// Why `sql` is not a plain read, or none when it is one.
+pub fn refusal(sql: &str) -> Option<Refusal<'_>> {
     let readings = ESCAPING_QUOTES.map(|escaping| read(sql.as_bytes(), escaping));
-    readings.contains(&Reading::Writes) || !readings.contains(&Reading::Reads)
+    if readings.contains(&Reading::Writes) {
+        return Some(Refusal::Write);
+    }
+    let comment = readings.iter().find_map(|reading| match reading {
+        Reading::Comment { start, end } => Some(Refusal::Comment(&sql[*start..*end])),
+        _ => None,
+    });
+    comment.or((!readings.contains(&Reading::Reads)).then_some(Refusal::Write))
 }
 
 /// What a server under one `sql_mode` makes of a text.
@@ -63,6 +84,11 @@ pub fn changes_data(sql: &str) -> bool {
 enum Reading {
     Reads,
     Writes,
+    /// Servers may differ on the comment at `start..end`.
+    Comment {
+        start: usize,
+        end: usize,
+    },
     /// No statement at all, so the server runs nothing: a quote that never closes.
     Malformed,
 }
@@ -79,6 +105,7 @@ fn read(sql: &[u8], escaping: &'static [u8]) -> Reading {
     match scan.code(0, sql.len(), OUTSIDE) {
         Ok(()) if !writes(&scan.words) => Reading::Reads,
         Ok(()) | Err(Stop::Unclear) => Reading::Writes,
+        Err(Stop::Comment { start, end }) => Reading::Comment { start, end },
         Err(Stop::Malformed) => Reading::Malformed,
     }
 }
@@ -103,8 +130,13 @@ fn verb_writes(verb: &str, words: &[Word]) -> bool {
         return false;
     }
     let explains = EXPLAIN_VERBS.contains(&verb);
-    if explains && !words.iter().any(|word| word.text == ANALYZE_WORD) {
+    let holds = |wanted: &str| words.iter().any(|word| word.text == wanted);
+    if explains && !holds(ANALYZE_WORD) {
         return false;
+    }
+    // A statement named by its digest runs without showing its verb.
+    if explains && !QUERY_VERBS.iter().any(|verb| holds(verb)) {
+        return true;
     }
     words.iter().enumerate().any(|(index, word)| {
         (WRITE_WORDS.contains(&word.text.as_str()) && !locks_rows(words, index))
@@ -139,6 +171,8 @@ struct Word {
 enum Stop {
     /// Servers may differ on it, or it holds a second statement.
     Unclear,
+    /// See [`Reading::Comment`].
+    Comment { start: usize, end: usize },
     /// See [`Reading::Malformed`].
     Malformed,
 }
@@ -163,10 +197,10 @@ impl Scan<'_> {
                 at += 1;
             } else if byte.is_ascii_control() {
                 return Err(Stop::Unclear);
-            } else if byte == b'#' || dashes_comment(rest)? {
-                at += line_comment(rest, comment)?;
+            } else if byte == b'#' || rest.starts_with(DASHES) && !dashes_are_minuses(rest) {
+                at = self.line_comment(at)?;
             } else if rest.starts_with(COMMENT_OPEN) {
-                at = self.comment(at, end)?;
+                at = self.comment(at)?;
             } else if byte == b';' {
                 self.ended = true;
                 self.after_word = false;
@@ -199,24 +233,42 @@ impl Scan<'_> {
         Ok(())
     }
 
-    /// Reads the comment at `at` and returns where it ends. One a server runs is read as code, and
-    /// must hold whole tokens: a server that skips it goes on after its `*/`.
-    fn comment(&mut self, at: usize, end: usize) -> Result<usize, Stop> {
-        let start = at + COMMENT_OPEN.len();
-        let len = find(&self.sql[start..end], COMMENT_CLOSE).ok_or(Stop::Unclear)?;
-        let body = &self.sql[start..start + len];
-        if body.contains(&0) || find(body, COMMENT_OPEN).is_some() {
-            return Err(Stop::Unclear);
+    /// Returns where the comment that runs to the end of its line ends.
+    fn line_comment(&self, start: usize) -> Result<usize, Stop> {
+        let rest = &self.sql[start..];
+        let len = rest.iter().position(|byte| *byte == b'\n');
+        let end = start + len.unwrap_or(rest.len());
+        if self.sql[start..end].contains(&0) || rest.starts_with(DASHES) && !dashes_comment(rest) {
+            return Err(Stop::Comment { start, end });
         }
-        if let Some(mark) = EXECUTABLE_MARKS.iter().find(|mark| body.starts_with(mark)) {
-            let code = start + mark.len() + gate_len(&body[mark.len()..]);
+        Ok(end)
+    }
+
+    /// Reads the `/* */` at `start` and returns where it ends. What a server runs in one is read as
+    /// code; a server that skips it goes on after the same `*/`.
+    fn comment(&mut self, start: usize) -> Result<usize, Stop> {
+        let inner = start + COMMENT_OPEN.len();
+        let Some(len) = find(&self.sql[inner..], COMMENT_CLOSE) else {
+            let end = self.sql.len();
+            return Err(Stop::Comment { start, end });
+        };
+        let body = &self.sql[inner..inner + len];
+        let end = inner + len + COMMENT_CLOSE.len();
+        let mark = EXECUTABLE_MARKS.iter().find(|mark| body.starts_with(mark));
+        let reads_one_way = match mark {
+            _ if body.contains(&0) || opens_another(body) => false,
+            Some(mark) => is_plain_code(&body[mark.len()..]),
+            None => !body.starts_with(HINT_MARK) || hint_ends_here(body),
+        };
+        if !reads_one_way {
+            return Err(Stop::Comment { start, end });
+        }
+        if let Some(mark) = mark {
+            let code = inner + mark.len() + gate_len(&body[mark.len()..]);
             self.comments += 1;
-            self.code(code, start + len, self.comments)
-                .map_err(|_| Stop::Unclear)?;
-        } else if body.starts_with(HINT_MARK) && !hint_ends_here(body) {
-            return Err(Stop::Unclear);
+            self.code(code, inner + len, self.comments)?;
         }
-        Ok(start + len + COMMENT_CLOSE.len())
+        Ok(end)
     }
 
     /// The length of the quoted text `rest` starts with, or none when it never closes. A doubled
@@ -234,31 +286,39 @@ impl Scan<'_> {
     }
 }
 
-/// Whether `rest` starts with a `--` comment. MySQL wants space after the dashes: `1--1` is 2.
-fn dashes_comment(rest: &[u8]) -> Result<bool, Stop> {
-    if !rest.starts_with(DASHES) {
-        return Ok(false);
-    }
-    match rest.get(DASHES.len()) {
-        None => Ok(true),
-        Some(byte) if SPACES.contains(byte) => Ok(true),
-        Some(byte) if byte.is_ascii_control() || !byte.is_ascii() => Err(Stop::Unclear),
-        Some(_) => Ok(false),
-    }
+/// Whether `rest`, which starts with `--`, is a comment on every server. MySQL wants space after the
+/// dashes: `1--1` is 2.
+fn dashes_comment(rest: &[u8]) -> bool {
+    rest.get(DASHES.len())
+        .is_none_or(|byte| SPACES.contains(byte))
+}
+
+/// Whether the `--` that `rest` starts with is two minuses on every server. They differ on which
+/// control and non-ASCII characters are space.
+fn dashes_are_minuses(rest: &[u8]) -> bool {
+    rest.get(DASHES.len())
+        .is_some_and(|byte| byte.is_ascii() && !byte.is_ascii_control() && *byte != b' ')
+}
+
+/// Whether a server that nests comments sees another one open in `body`, counting the `*` that
+/// closes it: `/*/ */`.
+fn opens_another(body: &[u8]) -> bool {
+    find(body, COMMENT_OPEN).is_some() || body.ends_with(b"/")
+}
+
+/// Whether every server reads what stands in an executable comment the same way, and ends it at the
+/// same place. Only what is known to be harmless passes.
+fn is_plain_code(code: &[u8]) -> bool {
+    code.iter().all(|byte| {
+        byte.is_ascii_alphanumeric()
+            || SPACES.contains(byte)
+            || EXECUTABLE_PUNCTUATION.contains(byte)
+    }) && find(code, DASHES).is_none()
+        && !code.ends_with(b"*")
 }
 
 fn goes_on_name(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | b'@' | b'.') || !byte.is_ascii()
-}
-
-/// The length of a comment that runs to the end of its line. In an executable comment the line must
-/// end first, or a server that runs it reads past its `*/`.
-fn line_comment(rest: &[u8], comment: usize) -> Result<usize, Stop> {
-    let end = rest.iter().position(|byte| *byte == b'\n');
-    if rest[..end.unwrap_or(rest.len())].contains(&0) || (end.is_none() && comment != OUTSIDE) {
-        return Err(Stop::Unclear);
-    }
-    Ok(end.unwrap_or(rest.len()))
 }
 
 /// The length of the version (`50000`) or feature list (`[auto_rand]`) an executable comment starts
@@ -347,11 +407,11 @@ mod tests {
     use super::*;
 
     fn assert_write(sql: &str) {
-        assert!(changes_data(sql), "taken for a read: {sql}");
+        assert!(refusal(sql).is_some(), "taken for a read: {sql}");
     }
 
     fn assert_read(sql: &str) {
-        assert!(!changes_data(sql), "taken for a write: {sql}");
+        assert_eq!(refusal(sql), None, "refused: {sql}");
     }
 
     #[test]
@@ -521,6 +581,69 @@ mod tests {
     }
 
     #[test]
+    fn given_a_comment_that_opens_another_as_it_closes_when_classified_then_it_is_refused() {
+        for sql in [
+            "SELECT /*!1/*/ -- */ AS a; DROP TABLE t",
+            "SELECT /*!80000 1/*/ -- */ AS a; DROP TABLE t",
+            "SELECT /*T!1/*/ -- */ AS a; DROP TABLE t",
+            "SELECT /*T![auto_rand] 1/*/ -- */ AS a; DROP TABLE t",
+            "SELECT /*M!1/*/ -- */ AS a; DROP TABLE t",
+            "SELECT /*!1/*/ # */ AS a; DROP TABLE t",
+            "SELECT /*!1/*/ -- */ AS a INTO OUTFILE '/tmp/x'",
+            "SELECT 1 /* a /*/ -- */ ; DROP TABLE t",
+            "SELECT /*+ a /*/ 1",
+        ] {
+            assert!(matches!(refusal(sql), Some(Refusal::Comment(_))), "{sql}");
+        }
+    }
+
+    #[test]
+    fn given_an_executable_comment_with_more_than_plain_code_when_classified_then_it_is_refused() {
+        for body in [
+            "'a'", "\"a\"", "`a`", "a\\", "\\N", "1;", "1 -- a\n", "1--1", "1 # a\n", "/* a",
+            "1 *", "1 **", "1/", "đ", "\u{a0}", "\0", "\u{1}", "\u{7f}", "{1",
+        ] {
+            for mark in ["!", "!50000 ", "M!", "T!", "T![auto_rand] "] {
+                let comment = format!("/*{mark}{body}*/");
+                let sql = format!("SELECT {comment} 1");
+                assert_eq!(refusal(&sql), Some(Refusal::Comment(&comment)), "{sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn given_a_read_in_an_executable_comment_when_classified_then_it_passes() {
+        for sql in [
+            "SELECT /*!40001 SQL_NO_CACHE */ * FROM orders",
+            "SELECT /*!40001 SQL_NO_CACHE*/ * FROM orders",
+            "/*!50000 SELECT a.b * 2 / 3 - 1 AS c FROM a WHERE (d >= 1 AND e != 2) */",
+            "SELECT * FROM orders /*!80000 FORCE INDEX (idx_a, idx_b) */ WHERE id = 1",
+            "SELECT /*T![auto_rand] id, */ name FROM orders",
+            "SELECT /*M!100100 @a, */ 1",
+            "SELECT 1 /*!*/",
+        ] {
+            assert_read(sql);
+        }
+    }
+
+    #[test]
+    fn given_a_refused_read_when_its_comment_is_the_reason_then_the_refusal_holds_it() {
+        for (sql, comment) in [
+            ("/* logs/*.gz */ SELECT 1", "/* logs/*.gz */"),
+            ("SELECT 'it\\'s' /* a/*.gz */", "/* a/*.gz */"),
+            ("SELECT 'ghi chú' /*! 'a' */, 1", "/*! 'a' */"),
+            ("SELECT /*+ ' */ 1", "/*+ ' */"),
+            ("SELECT 1 /* a", "/* a"),
+            ("SELECT 1 --\u{a0}a\n, 2", "--\u{a0}a"),
+            ("SELECT 1 # \0", "# \0"),
+        ] {
+            assert_eq!(refusal(sql), Some(Refusal::Comment(comment)), "{sql}");
+        }
+        assert_eq!(refusal("/*! DROP TABLE t */"), Some(Refusal::Write));
+        assert_eq!(refusal("DROP TABLE t"), Some(Refusal::Write));
+    }
+
+    #[test]
     fn given_an_executable_comment_that_cuts_a_token_when_classified_then_it_is_refused() {
         assert_write("SELECT 1 /*! , '*/ INTO OUTFILE '/tmp/x' -- '");
         assert_write("SELECT 1 /*! -- */ INTO OUTFILE '/tmp/x'");
@@ -561,6 +684,7 @@ mod tests {
         assert_write("DESC ANALYZE DELETE FROM t");
         assert_write("DESCRIBE ANALYZE UPDATE t SET a = 1");
         assert_write("EXPLAIN ANALYZE IMPORT INTO t FROM '/tmp/x.csv'");
+        assert_write("EXPLAIN ANALYZE '6176927dca242f9d'");
     }
 
     #[test]
