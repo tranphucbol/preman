@@ -8,14 +8,14 @@
 
 use axum::http::request::Parts;
 use protocol::EngineCall;
-use protocol::connection::{ConnectionDetail, ConnectionFields, ConnectionSpec};
+use protocol::connection::{ConnectionDetail, ConnectionFields};
 use rmcp::handler::server::common::Extension;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
 use rmcp::schemars::JsonSchema;
 use rmcp::{ErrorData, tool, tool_router};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Shared;
 use super::tools::{Answer, Called, Refusal, Server, catalog, engine, workspace};
@@ -217,7 +217,14 @@ impl Server {
             let root = workspace(shared, args.workspace.as_deref())?;
             let (fields, label) = args.fields.split();
             let spec = fields.apply(None)?;
-            save(shared, &root, None, args.connection, spec, label)
+            let call = EngineCall::ConnectionSave {
+                previous: None,
+                name: args.connection.clone(),
+                spec,
+                label,
+            };
+            engine(shared, &root, call)?;
+            as_saved(shared, &root, args.connection.trim())
         })
         .await
     }
@@ -241,17 +248,10 @@ impl Server {
         self.serve("edit_connection", called, move |shared| {
             may_write_connections(shared)?;
             let root = workspace(shared, args.workspace.as_deref())?;
-            let saved = detail(shared, &root, &args.connection, None)?;
             let (fields, label) = args.fields.split();
-            let spec = fields.apply(Some(&saved.spec))?;
-            if fields.is_empty() && label.is_none() {
-                return Err(
-                    Refusal::new(format!("nothing to change on the connection \"{}\"", args.connection))
-                        .with_details(vec!["give the fields to change, or a label".to_owned()]),
-                );
-            }
-            let previous = Some(args.connection.clone());
-            save(shared, &root, previous, args.connection, spec, label.or(saved.label))
+            let name = args.connection.clone();
+            engine(shared, &root, EngineCall::ConnectionEdit { name, fields, label })?;
+            as_saved(shared, &root, &args.connection)
         })
         .await
     }
@@ -276,12 +276,13 @@ impl Server {
             may_write_connections(shared)?;
             let root = workspace(shared, args.workspace.as_deref())?;
             let environment = environment(shared, &root, None)?;
-            let saved = detail(shared, &root, &args.connection, None)?;
             let still_named_by = used_by(shared, &root, &args.connection, environment)?;
-            let name = args.name.trim().to_owned();
-            let previous = Some(args.connection.clone());
-            save(shared, &root, previous, name.clone(), saved.spec, saved.label)?;
-            Ok(json!({ "name": args.connection, "renamedTo": name, "stillNamedBy": still_named_by }))
+            let call = EngineCall::ConnectionRename {
+                name: args.connection.clone(),
+                renamed: args.name.clone(),
+            };
+            engine(shared, &root, call)?;
+            Ok(json!({ "name": args.connection, "renamedTo": args.name.trim(), "stillNamedBy": still_named_by }))
         })
         .await
     }
@@ -396,22 +397,8 @@ fn described(shared: &Shared, root: &str, name: &str, environment: Option<String
     }))
 }
 
-/// Writes the connection and answers it as saved, masked.
-fn save(
-    shared: &Shared,
-    root: &str,
-    previous: Option<String>,
-    name: String,
-    spec: ConnectionSpec,
-    label: Option<String>,
-) -> Result<Value, Refusal> {
-    let call = EngineCall::ConnectionSave {
-        previous,
-        name: name.clone(),
-        spec,
-        label,
-    };
-    engine(shared, root, call)?;
-    let saved = detail(shared, root, name.trim(), None)?;
+/// The connection as an answer to a write shows it: as saved, masked.
+fn as_saved(shared: &Shared, root: &str, name: &str) -> Answer {
+    let saved = detail(shared, root, name, None)?;
     Ok(json!({ "name": saved.name, "label": saved.label, "spec": saved.spec.masked() }))
 }

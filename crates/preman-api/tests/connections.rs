@@ -3,7 +3,7 @@
 mod support;
 
 use preman_api::connections::{self, VariableSource};
-use preman_connection::ConnectionSpec;
+use preman_connection::{ConnectionFields, ConnectionSpec};
 use preman_errors::Exit;
 use preman_workspace::paths::personal_environments_dir_for;
 
@@ -394,4 +394,33 @@ fn given_a_kafka_password_when_moved_then_its_variable_holds_it_as_written() {
     let error = connections::move_password(&clone.root, "events", &moved.spec, Some("qc"))
         .expect_err("already a variable");
     assert_eq!(error.message, "\"events\" has no password written out");
+}
+
+#[test]
+fn given_edits_of_different_fields_at_once_when_written_then_every_one_lasts() {
+    const ROUNDS: usize = 30;
+    let clone = support::clone_of(FIXTURE_SQL_WS);
+    let root = clone.root.as_str();
+    let fields = |url: Option<String>| ConnectionFields {
+        url,
+        ..ConnectionFields::default()
+    };
+    connections::add(root, "busy", &fields(Some("sqlite:0.db".into())), None).expect("added");
+    for round in 1..=ROUNDS {
+        let (url, label) = (format!("sqlite:{round}.db"), format!("label {round}"));
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                connections::edit(root, "busy", &fields(Some(url.clone())), None).expect("the url");
+            });
+            scope.spawn(|| {
+                start.wait();
+                connections::edit(root, "busy", &fields(None), Some(&label)).expect("the label");
+            });
+        });
+        let saved = connections::read(root, "busy", None).expect("the connection");
+        assert_eq!(saved.spec, ConnectionSpec::sql(url), "round {round}");
+        assert_eq!(saved.label, Some(label), "round {round}");
+    }
 }

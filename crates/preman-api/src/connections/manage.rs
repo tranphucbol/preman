@@ -3,6 +3,7 @@
 
 use preman_connection::{ConnectionFields, ConnectionSpec};
 use preman_errors::PremanError;
+use preman_workspace::connections::{Connection, change_connection, load_connections};
 use serde::Serialize;
 
 use super::{ConnectionUse, VariableSource, delete, places, read, save, used_by};
@@ -74,16 +75,22 @@ pub fn edit(
     fields: &ConnectionFields,
     label: Option<&str>,
 ) -> Result<(), PremanError> {
-    let saved = read(root, name, None)?;
-    let spec = fields.apply(Some(&saved.spec))?;
-    if fields.is_empty() && label.is_none() {
-        return Err(
-            PremanError::new(format!("nothing to change on the connection \"{name}\""))
-                .with_details(["give the fields to change, or a label"]),
-        );
-    }
-    let label = label.or(saved.label.as_deref());
-    save(root, Some(name), name, &spec, label)
+    change_connection(root, name, |saved| {
+        let spec = fields.apply(Some(&saved.spec))?;
+        if fields.is_empty() && label.is_none() {
+            return Err(PremanError::new(format!(
+                "nothing to change on the connection \"{name}\""
+            ))
+            .with_details(["give the fields to change, or a label"]));
+        }
+        Ok(Connection {
+            name: saved.name.clone(),
+            label: label
+                .map(|label| label.trim().to_owned())
+                .or_else(|| saved.label.clone()),
+            spec,
+        })
+    })
 }
 
 pub fn rename(
@@ -92,15 +99,14 @@ pub fn rename(
     renamed: &str,
     environment: Option<&str>,
 ) -> Result<NameGone, PremanError> {
-    let saved = read(root, name, environment)?;
+    load_connections(root)?.named(name)?;
     let still_named_by = used_by(root, name, environment)?;
-    save(
-        root,
-        Some(name),
-        renamed,
-        &saved.spec,
-        saved.label.as_deref(),
-    )?;
+    change_connection(root, name, |saved| {
+        Ok(Connection {
+            name: renamed.to_owned(),
+            ..saved.clone()
+        })
+    })?;
     Ok(NameGone {
         name: name.to_owned(),
         renamed_to: Some(renamed.trim().to_owned()),

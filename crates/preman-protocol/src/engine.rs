@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::connection::{ConnectionKind, ConnectionSpec};
+use crate::connection::{ConnectionFields, ConnectionKind, ConnectionSpec};
 use crate::flow::{FlowEnvelope, FlowRunRequest};
 use crate::mock::{
     CapturedCall, CodeMockList, CodeMockSettings, CodeMockState, ExampleSource, MockLogRecord, MockSettings, MockState,
@@ -691,6 +691,19 @@ pub enum EngineCall {
         spec: ConnectionSpec,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
+    },
+    /// Changes the fields given and the label, an empty one dropping it; the rest stays as the file
+    /// holds it at the time of the write, so two edits at once both last.
+    ConnectionEdit {
+        name: String,
+        fields: ConnectionFields,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+    /// Gives the connection another name and changes nothing else: its `ConnectionDetail`.
+    ConnectionRename {
+        name: String,
+        renamed: String,
     },
     /// A copy of the connection under a free name, which is the answer.
     ConnectionDuplicate {

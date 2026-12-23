@@ -358,6 +358,40 @@ fn given_a_name_no_connection_has_when_managed_then_the_error_lists_the_names_on
 }
 
 #[test]
+fn given_two_premans_at_once_when_each_edits_another_field_then_both_changes_last() {
+    const ROUNDS: usize = 12;
+    let ws = Workspace::new();
+    ws.preman(
+        0,
+        &[
+            "connections",
+            "add",
+            "events",
+            "--brokers",
+            "h:1",
+            "--sasl",
+            "plain",
+            "--username",
+            "app",
+            "--password",
+            "{{pw}}",
+        ],
+    );
+    for round in 0..ROUNDS {
+        let (user, label) = (format!("user_{round}"), format!("label_{round}"));
+        std::thread::scope(|scope| {
+            scope.spawn(|| ws.preman(0, &["connections", "edit", "events", "--username", &user]));
+            scope.spawn(|| ws.preman(0, &["connections", "edit", "events", "--label", &label]));
+        });
+        let file = ws.file();
+        assert!(
+            file.contains(&user) && file.contains(&label),
+            "round {round}:\n{file}"
+        );
+    }
+}
+
+#[test]
 fn given_several_premans_at_once_when_each_adds_then_every_connection_is_kept() {
     const WRITERS: usize = 12;
     let ws = Workspace::new();

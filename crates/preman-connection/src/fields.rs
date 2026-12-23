@@ -3,12 +3,15 @@
 //!
 //! A new kind adds its fields here, an arm to [`takes`] and one to [`ConnectionFields::apply`].
 
+use std::fmt;
+
 use preman_errors::PremanError;
-use serde::Deserialize;
+use preman_sql_url::masked;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     ConnectionKind, ConnectionSpec, KafkaConnection, KafkaSasl, SASL_MECHANISMS, SchemaRegistry,
-    known_kinds,
+    known_kinds, shown,
 };
 
 const NO_LOGIN: &str = "none";
@@ -19,7 +22,7 @@ const TLS_VERIFY: &str = "verify";
 pub const TLS_MODES: [&str; 3] = [TLS_OFF, TLS_ENCRYPT, TLS_VERIFY];
 
 /// The fields given; a missing one keeps what the connection holds.
-#[derive(Clone, Default, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ConnectionFields {
     pub kind: Option<String>,
@@ -34,6 +37,27 @@ pub struct ConnectionFields {
     pub password: Option<String>,
     /// The url of the schema registry; empty drops it.
     pub registry: Option<String>,
+}
+
+/// Never prints a password.
+impl fmt::Debug for ConnectionFields {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let url = |url: &Option<String>| url.as_deref().map(masked);
+        let brokers = self.brokers.as_ref();
+        f.debug_struct("ConnectionFields")
+            .field("kind", &self.kind)
+            .field("url", &url(&self.url))
+            .field(
+                "brokers",
+                &brokers.map(|all| all.iter().map(|one| masked(one)).collect::<Vec<_>>()),
+            )
+            .field("tls", &self.tls)
+            .field("sasl", &self.sasl)
+            .field("username", &self.username)
+            .field("password", &self.password.as_deref().map(shown))
+            .field("registry", &url(&self.registry))
+            .finish()
+    }
 }
 
 /// The fields a connection of `kind` has.
@@ -251,6 +275,21 @@ mod tests {
             serde_json::to_string(&cluster()).unwrap(),
             r#"{"kind":"kafka","brokers":["a:9093","b:9093","{{more}}"],"secureConnection":true,"sasl":{"mechanism":"scram-sha-512","username":"app","password":"{{pw}}"},"schemaRegistry":{"url":"https://registry:8081"}}"#
         );
+    }
+
+    #[test]
+    fn given_passwords_in_the_fields_when_debugged_then_none_is_printed() {
+        let printed = format!(
+            "{:?}",
+            ConnectionFields {
+                url: some("mysql://app:s3cret@h/db"),
+                brokers: Some(vec!["app:s3cret@h:9092".into()]),
+                password: some("s3cret"),
+                registry: some("https://key:s3cret@reg.example"),
+                ..ConnectionFields::default()
+            }
+        );
+        assert!(!printed.contains("s3cret"), "{printed}");
     }
 
     #[test]

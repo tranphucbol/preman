@@ -253,6 +253,19 @@ impl Live {
                 host.locked_write(|root| connections::save(root, previous.as_deref(), name, spec, label.as_deref()))
                     .map_err(engine_error),
             ),
+            EngineCall::ConnectionEdit { name, fields, label } => respond(
+                id,
+                host.locked_write(|root| connections::edit(root, name, fields, label.as_deref()))
+                    .map_err(engine_error),
+            ),
+            EngineCall::ConnectionRename { name, renamed } => respond(
+                id,
+                host.locked_write(|root| {
+                    let renamed = connections::rename(root, name, renamed, None)?.renamed_to;
+                    connections::read(root, &renamed.unwrap_or_default(), None)
+                })
+                .map_err(engine_error),
+            ),
             EngineCall::ConnectionDuplicate { name } => respond(
                 id,
                 host.locked_write(|root| connections::duplicate(root, name))

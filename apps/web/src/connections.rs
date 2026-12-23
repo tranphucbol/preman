@@ -342,26 +342,15 @@ pub fn ask_rename(workspace: WorkspaceStore, session: SessionStore, name: &str) 
         Rc::new(move |to: String| {
             let from = from.clone();
             Box::pin(async move {
-                let environment = environment_now(session);
-                let detail = match bridge::engine::<ConnectionDetail>(EngineCall::ConnectionRead {
+                let renamed = bridge::engine::<ConnectionDetail>(EngineCall::ConnectionRename {
                     name: from.clone(),
-                    environment,
+                    renamed: to.clone(),
                 })
-                .await
-                {
+                .await;
+                let detail = match renamed {
                     Ok(detail) => detail,
                     Err(error) => return Some(error.message),
                 };
-                let saved = bridge::engine::<serde_json::Value>(EngineCall::ConnectionSave {
-                    previous: Some(from.clone()),
-                    name: to.clone(),
-                    spec: detail.spec.clone(),
-                    label: detail.label.clone(),
-                })
-                .await;
-                if let Err(error) = saved {
-                    return Some(error.message);
-                }
                 let (old, new) = (tab_id(&from), tab_id(&to));
                 let mut tabs = workspace.tabs;
                 let open = tabs.peek().find(&old).is_some();

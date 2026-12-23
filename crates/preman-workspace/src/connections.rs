@@ -179,6 +179,18 @@ pub fn save_connection(
     save_in_turn(root, previous, connection)
 }
 
+/// Saves what `change` makes of the connection `name`, read in the same turn as it is written: two
+/// changes of different fields at once both stay.
+pub fn change_connection(
+    root: &str,
+    name: &str,
+    change: impl FnOnce(&Connection) -> Result<Connection, PremanError>,
+) -> Result<(), PremanError> {
+    let _turn = writer_turn(root);
+    let changed = change(load_connections(root)?.named(name)?)?;
+    save_in_turn(root, Some(name), &changed)
+}
+
 fn save_in_turn(
     root: &str,
     previous: Option<&str>,
