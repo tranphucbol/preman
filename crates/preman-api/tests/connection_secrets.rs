@@ -19,6 +19,8 @@ values:
     value: mysql://app:SEC/ret@127.0.0.1:1/shop
   - key: broker
     value: app:SEC@h:9092
+  - key: blank
+    value: ''
 ";
 
 fn workspace(connections: &str) -> support::Clone {
@@ -135,4 +137,27 @@ fn given_a_broker_with_a_login_when_the_cluster_is_tested_then_the_refusal_does_
 
     assert!(said.contains("login"), "{said}");
     assert_no_secret(&said);
+}
+
+#[test]
+fn given_an_empty_password_when_a_test_fails_then_the_answer_gives_the_real_cause() {
+    let clone = workspace("");
+    for (with_variable, without) in [
+        ("mysql://app:{{blank}}@HOST/shop", "mysql://app@HOST/shop"),
+        (
+            "postgres://app:{{blank}}@HOST/shop",
+            "postgres://app@HOST/shop",
+        ),
+        (
+            "postgres://app@HOST/shop?password={{blank}}",
+            "postgres://app@HOST/shop",
+        ),
+    ] {
+        let test = test(&clone.root, &with_variable.replace("HOST", NOWHERE));
+        let plain = self::test(&clone.root, &without.replace("HOST", NOWHERE));
+
+        assert!(!test.ok && plain.detail.is_some(), "{plain:?}");
+        assert_eq!(test.detail, plain.detail, "{with_variable}");
+        assert_eq!(test.field, None, "{with_variable}");
+    }
 }

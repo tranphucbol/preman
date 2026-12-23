@@ -123,7 +123,9 @@ fn blame(layers: &Layers, blamed: Option<(&'static str, String)>) -> ConnectionT
 /// The url of a test as it may be shown. The passwords are masked before the variables are read,
 /// so a value with an `&` or an `@` in it cannot spill out of its mask.
 fn shown_url(layers: &Layers, written: &str) -> Result<String, PremanError> {
-    let (safe, _) = resolve(&layers.store, &without_passwords(written))?;
+    let is_empty =
+        |text: &str| resolve(&layers.store, text).is_ok_and(|(value, _)| value.is_empty());
+    let (safe, _) = resolve(&layers.store, &without_passwords(written, is_empty))?;
     Ok(masked_login(&safe))
 }
 

@@ -643,10 +643,11 @@ pub fn masked_login(url: &str) -> String {
 }
 
 /// `url` with whatever stands where a password may replaced, a `{{token}}` too: what is left can be
-/// resolved without a password's value falling apart into other fields.
-pub fn without_passwords(url: &str) -> String {
+/// resolved without a password's value falling apart into other fields. One that `is_empty` stays,
+/// as there is nothing to hide.
+pub fn without_passwords(url: &str, is_empty: impl Fn(&str) -> bool) -> String {
     let mut spans = password_spans(url);
-    spans.retain(|span| span.start < span.end);
+    spans.retain(|span| !is_empty(&url[span.start..span.end]));
     replaced(url, &spans, |_| MASKED_PASSWORD)
 }
 
