@@ -111,7 +111,8 @@ With it on, the statement runs in a transaction, and what happens next depends o
   until you commit, and the transaction rolls back by itself after 60 seconds;
 - `preman run` rolls back and says so, unless you pass `--commit`;
 - a [flow](flows.md) rolls back;
-- an agent's `run` and `send_tab` over [MCP](mcp.md) run read-only, whatever the request says.
+- an agent's `run`, `send_tab` and `run_flow` over [MCP](mcp.md) run read-only, whatever the request
+  says.
 
 ## In the app
 

@@ -18,7 +18,7 @@ use preman_api::flow_settings::{SettingScope, set_scripts_write as set_scripts_w
 use preman_api::host::{EngineHost, NodeDocument, resolve_within_root};
 use preman_flow::wire::{Canceller, FlowDocument, FlowEditOp, FlowEnvelope};
 use preman_flow::{FlowEventSink, FlowPorts, FlowRunArgs, RawFlow, compile, inspect, read_flow, run_flow};
-use preman_runner::{AbortSignal, BodyStore};
+use preman_runner::{AbortSignal, BodyStore, SqlWrites};
 use preman_workspace::discover::require_workspace;
 use protocol::flow::{FlowEdited, FlowRunRequest};
 use protocol::{EngineError, EnginePush};
@@ -295,7 +295,11 @@ fn run_args(request: &FlowRunRequest) -> FlowRunArgs {
         timeout_ms: request.timeout_ms.unwrap_or(defaults.timeout_ms),
         idle_ms: request.idle_ms.unwrap_or(defaults.idle_ms),
         until_output: request.until_output,
-        redis_read_only: request.redis_read_only,
+        sql_writes: if request.read_only {
+            SqlWrites::Refuse
+        } else {
+            defaults.sql_writes
+        },
         ..defaults
     }
 }

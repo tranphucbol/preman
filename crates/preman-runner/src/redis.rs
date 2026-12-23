@@ -101,7 +101,7 @@ pub(crate) fn run_redis_request(
     let settings_block = field(request, SETTINGS_FIELD);
     let setting = |name: &str| settings_block.and_then(|settings| field(settings, name));
     let allowed = matches!(setting(MUTATIONS_FIELD), Some(Yaml::Bool(true)));
-    let read_only_run = options.redis_read_only || options.sql_writes == SqlWrites::Refuse;
+    let read_only_run = options.sql_writes == SqlWrites::Refuse;
     if allowed && read_only_run {
         warnings.push(READ_ONLY_HERE.to_owned());
     }

@@ -1324,8 +1324,8 @@ impl Server {
             request.scenario = args.scenario;
             request.timeout_ms = budget(args.timeout_seconds)?;
             request.until_output = args.until_output.unwrap_or(false);
-            // Over MCP a Redis request is always read-only (record 138).
-            request.redis_read_only = true;
+            // An agent reads a database or a Redis server but never writes to one (records 131, 138).
+            request.read_only = true;
             let pending = shared.runs.begin();
             let acknowledged = engine(shared, &root, EngineCall::FlowRun { args: request })?;
             let run_id = acknowledged["runId"]
