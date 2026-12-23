@@ -102,6 +102,7 @@ apps/desktop/                    `preman-desktop`, the Tauri shell; holds no wor
   src/update/                    the app replacing itself: a signed manifest per target, the
                                  eligibility guards and the swap (record 075)
   src/traffic_lights.rs          the one module allowed `unsafe` (record 073)
+  src/gtk_chrome.rs              the title bar and menus GTK draws on Linux, in the theme's colours
   media/                         the README GIFs, recorded by `cargo xtask media`
 apps/web/                        the page: Dioxus 0.7 on wasm, served by the shell (record 072)
   src/model/                     pure, no DOM: request fields, tabs, responses, search, perf

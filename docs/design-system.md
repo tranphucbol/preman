@@ -299,6 +299,11 @@ every button inside inherits that without a variant of its own. Both are derived
 and both are held to the same floors as the five: `ink` and `ink-dim` still read on them. The Islands
 section below says how.
 
+On Linux GTK draws a title bar and the File / Edit / View / Window menu above the page. `gtk_chrome.rs`
+in `apps/desktop` paints them with the same frame, and their menus as `menu.rs` paints the page's, so
+neither takes the desktop's light or dark. Where the window manager draws the title bar instead (X11,
+probably KDE), that bar keeps the desktop's colours and only the menu bar and its menus are ours.
+
 `bg-selected` is a **row** tint and stops there. It sits at hover luminance so that a 5,000-row tree
 does not shimmer, which costs it contrast — about 1.2:1 against the panel — and a row can afford
 that because it is full-width and carries its own text. A band drawn behind four characters cannot:
