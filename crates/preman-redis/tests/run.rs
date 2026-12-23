@@ -204,6 +204,48 @@ fn given_a_server_without_users_when_the_login_is_refused_then_the_error_says_wh
 }
 
 #[test]
+fn given_a_server_without_hello_when_run_then_its_replies_have_the_kinds_of_resp3() {
+    let scored = b"*4\r\n$3\r\none\r\n$1\r\n1\r\n$3\r\ntwo\r\n$3\r\n2.5\r\n";
+    let (_server, url) = fake(FakeRedisOptions {
+        resp2_only: true,
+        canned: vec![
+            ("ZRANGE z 0 -1 WITHSCORES".to_owned(), scored.to_vec()),
+            ("ZSCORE z two".to_owned(), b"$3\r\n2.5\r\n".to_vec()),
+            (
+                "XREAD STREAMS s 0".to_owned(),
+                b"*1\r\n*2\r\n$1\r\ns\r\n*1\r\n*2\r\n$3\r\n1-0\r\n*2\r\n$1\r\na\r\n$1\r\n1\r\n"
+                    .to_vec(),
+            ),
+        ],
+        ..FakeRedisOptions::default()
+    });
+    for text in ["HSET h a 1 b 2", "SADD tags new", "RPUSH l x y"] {
+        send(&url, text, WRITES).unwrap();
+    }
+    for (command, summary, value) in [
+        ("HGETALL h", "Map, 2 fields", json!({"a": "1", "b": "2"})),
+        ("SMEMBERS tags", "Set, 1 member", json!(["new"])),
+        ("LRANGE l 0 -1", "Array, 2 items", json!(["x", "y"])),
+        (
+            "ZRANGE z 0 -1 WITHSCORES",
+            "Array, 2 items",
+            json!([["one", 1.0], ["two", 2.5]]),
+        ),
+        ("ZSCORE z two", "Double", json!(2.5)),
+        (
+            "XREAD STREAMS s 0",
+            "Map, 1 field",
+            json!({"s": [["1-0", ["a", "1"]]]}),
+        ),
+    ] {
+        let result = send(&url, command, WRITES).unwrap();
+        assert_eq!(result.protocol, 2, "{command}");
+        assert_eq!(result.reply.summary(), summary, "{command}");
+        assert_eq!(result.value(), value, "{command}");
+    }
+}
+
+#[test]
 fn given_an_old_server_that_cuts_a_password_short_when_it_refuses_then_no_part_of_it_shows() {
     let (_server, url) = old_fake(None);
     let secret = "s3cret-".repeat(40);
