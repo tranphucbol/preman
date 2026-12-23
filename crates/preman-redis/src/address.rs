@@ -2,9 +2,10 @@
 
 use std::fmt;
 
+use preman_connection::RedisConnection;
 use preman_errors::PremanError;
-pub use preman_sql_url::MASKED_PASSWORD;
 use preman_sql_url::masked_login;
+pub use preman_sql_url::{MASKED_PASSWORD, ResolvedUrl};
 
 const PLAIN_SCHEME: &str = "redis";
 const TLS_SCHEME: &str = "rediss";
@@ -52,21 +53,19 @@ impl Address {
         }
     }
 
-    /// Reads a url whose variables are resolved.
-    pub fn parse(url: &str) -> Result<Self, PremanError> {
-        let (tls, rest) = split_scheme(url).ok_or_else(|| {
+    /// Reads a url whose variables are resolved. An error shows the url and quotes no part of it on
+    /// its own: in a url that is written wrong, any part may be a piece of the password.
+    pub fn parse(url: &ResolvedUrl) -> Result<Self, PremanError> {
+        let (tls, rest) = split_scheme(url.as_str()).ok_or_else(|| {
             PremanError::new(format!(
                 "connection url \"{}\" is not a Redis url",
-                mask_password(url)
+                shown_url(url)
             ))
             .with_details([SHAPE])
         })?;
         let refuse = |reason: String| {
-            PremanError::new(format!(
-                "connection url \"{}\" {reason}",
-                mask_password(url)
-            ))
-            .with_details([SHAPE])
+            PremanError::new(format!("connection url \"{}\" {reason}", shown_url(url)))
+                .with_details([SHAPE])
         };
         // Nothing after the host may hold an `@`, so the last one ends the login even when a
         // variable's password holds `/`, `?` or `@` as it is.
@@ -87,7 +86,7 @@ impl Address {
         } else {
             database
                 .parse()
-                .map_err(|_| refuse(format!("names database \"{database}\", not a number")))?
+                .map_err(|_| refuse("names a database that is not a number".to_owned()))?
         };
         let (host, port) = split_port(host_port);
         if host.is_empty() {
@@ -97,7 +96,7 @@ impl Address {
             None | Some("") => DEFAULT_PORT,
             Some(port) => port
                 .parse()
-                .map_err(|_| refuse(format!("has port \"{port}\", not a port number")))?,
+                .map_err(|_| refuse("has a port that is not a port number".to_owned()))?,
         };
         let (user, password) = match login {
             None | Some("") | Some(":") => (None, None),
@@ -106,7 +105,7 @@ impl Address {
                 let Some((user, password)) = login.split_once(PASSWORD_START) else {
                     return Err(PremanError::new(format!(
                         "connection url \"{}\" has one word before the @, which could be a user or a password",
-                        mask_password(url)
+                        shown_url(url)
                     ))
                     .with_details([
                         "write redis://:password@host for a password alone, or redis://user:password@host",
@@ -130,30 +129,12 @@ impl Address {
     }
 }
 
-/// Whether `url` starts with a Redis scheme, case aside.
-pub fn is_redis_url(url: &str) -> bool {
-    split_scheme(url).is_some()
-}
-
-/// `url` with its passwords replaced, one written as a parameter too. A lone word before the `@` is
-/// masked as well, since it may be one.
-pub fn mask_password(url: &str) -> String {
-    masked_login(&mask_before_host(url))
-}
-
-fn mask_before_host(url: &str) -> String {
-    let start = url.find(SCHEME_END).map_or(0, |at| at + SCHEME_END.len());
-    let Some(end) = url.rfind(USER_END).filter(|end| *end >= start) else {
-        return url.to_owned();
+/// `url` as an error, a run or the history may show it.
+pub fn shown_url(url: &ResolvedUrl) -> String {
+    let shown = RedisConnection {
+        url: url.shown().to_owned(),
     };
-    let login = &url[start..end];
-    let shown = match login.split_once(PASSWORD_START) {
-        Some((_, "")) => return url.to_owned(),
-        Some((user, _)) => format!("{user}{PASSWORD_START}{MASKED_PASSWORD}"),
-        None if login.is_empty() => String::new(),
-        None => MASKED_PASSWORD.to_owned(),
-    };
-    format!("{}{shown}{}", &url[..start], &url[end..])
+    masked_login(&shown.masked_url())
 }
 
 fn split_scheme(url: &str) -> Option<(bool, &str)> {
@@ -215,8 +196,13 @@ pub(crate) fn hide(text: &str, secret: &str) -> String {
 mod tests {
     use super::*;
 
+    fn shown(url: &str) -> String {
+        shown_url(&ResolvedUrl::literal(url))
+    }
+
     fn address(url: &str) -> Address {
-        Address::parse(url).unwrap_or_else(|error| panic!("{url}: {}", error.message))
+        Address::parse(&ResolvedUrl::literal(url))
+            .unwrap_or_else(|error| panic!("{url}: {}", error.message))
     }
 
     #[test]
@@ -261,9 +247,9 @@ mod tests {
             ("mysql://u:hunter2@h/db", "is not a Redis url"),
             ("localhost:6379", "is not a Redis url"),
             ("redis://u:hunter2@/0", "names no host"),
-            ("redis://u:hunter2@h:port", "has port \"port\""),
-            ("redis://u:hunter2@h:99999", "has port \"99999\""),
-            ("redis://u:hunter2@h/orders", "names database \"orders\""),
+            ("redis://u:hunter2@h:port", "has a port that is not"),
+            ("redis://u:hunter2@h:99999", "has a port that is not"),
+            ("redis://u:hunter2@h/orders", "names a database that is not"),
             (
                 "redis://u:hunter2@h/0?protocol=2",
                 "has \"?\" after the database",
@@ -273,9 +259,20 @@ mod tests {
                 "has \"?\" after the database",
             ),
             ("redis://u:hunter2@h/0#x", "has \"#\" after the database"),
+            ("redis://h/0?auth=hunter2", "has \"?\" after the database"),
+            (
+                "rediss://h/0?p%61ssword=hunter2",
+                "has \"?\" after the database",
+            ),
+            ("rediss://h/0#hunter2", "has \"#\" after the database"),
+            (
+                "redis://h/0;password=hunter2",
+                "names a database that is not",
+            ),
+            ("redis://app:hunter2", "has a port that is not"),
             ("redis://hunter2@h", "could be a user or a password"),
         ] {
-            let error = Address::parse(url).expect_err(url);
+            let error = Address::parse(&ResolvedUrl::literal(url)).expect_err(url);
             assert!(error.message.contains(reason), "{}", error.message);
             assert!(!error.message.contains("hunter2"), "{}", error.message);
             assert!(!error.details.is_empty());
@@ -284,19 +281,30 @@ mod tests {
 
     #[test]
     fn given_urls_when_masked_then_only_the_password_is_hidden() {
+        assert_eq!(shown("redis://app:s3/c?d#e@r@h/1"), "redis://app:•••••@h/1");
+        assert_eq!(shown("redis://:pw@h"), "redis://:•••••@h");
+        assert_eq!(shown("redis://pw@h"), "redis://•••••@h");
+        assert_eq!(shown("redis://app:@h"), "redis://app:@h");
+        assert_eq!(shown("redis://h:6379"), "redis://h:6379");
         assert_eq!(
-            mask_password("redis://app:s3/c?d#e@r@h/1"),
-            "redis://app:•••••@h/1"
-        );
-        assert_eq!(mask_password("redis://:pw@h"), "redis://:•••••@h");
-        assert_eq!(mask_password("redis://pw@h"), "redis://•••••@h");
-        assert_eq!(mask_password("redis://app:@h"), "redis://app:@h");
-        assert_eq!(mask_password("redis://h:6379"), "redis://h:6379");
-        assert_eq!(
-            mask_password("redis://app:pw@h/0?password=hunter2"),
+            shown("redis://app:pw@h/0?password=hunter2"),
             "redis://app:•••••@h/0?password=•••••"
         );
-        let shown = format!("{:?}", address("redis://app:hunter2@h"));
-        assert!(!shown.contains("hunter2"), "{shown}");
+        let printed = format!("{:?}", address("redis://app:hunter2@h"));
+        assert!(!printed.contains("hunter2"), "{printed}");
+    }
+
+    #[test]
+    fn given_a_variable_that_would_change_the_url_when_shown_then_its_value_is_still_a_password() {
+        for written in ["redis://app:{{pw}}@h/0", "redis://h/0?auth={{pw}}"] {
+            let url = ResolvedUrl::read(written, |text| {
+                Ok::<_, PremanError>(text.replace("{{pw}}", "hun&ter=2@x/3"))
+            })
+            .unwrap();
+            let shown = shown_url(&url);
+            for piece in ["hun", "ter", "x/3"] {
+                assert!(!shown.contains(piece), "{written}: {shown}");
+            }
+        }
     }
 }

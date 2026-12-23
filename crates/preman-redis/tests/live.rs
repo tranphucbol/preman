@@ -10,7 +10,9 @@
 use std::collections::BTreeMap;
 use std::future::pending;
 
-use preman_redis::{Access, Command, RedisResult, Request, Settings, classify, parse, probe, run};
+use preman_redis::{
+    Access, Command, RedisResult, Request, ResolvedUrl, Settings, classify, parse, probe, run,
+};
 use preman_tls::certs::TlsCertOptions;
 use serde_json::{Value, json};
 
@@ -49,7 +51,7 @@ fn command(text: &str) -> Command {
 
 fn send(url: &str, text: &str) -> RedisResult {
     let request = Request {
-        url: url.to_owned(),
+        url: ResolvedUrl::literal(url),
         command: command(text),
         settings: Settings {
             mutations_enabled: true,
@@ -65,7 +67,7 @@ fn send(url: &str, text: &str) -> RedisResult {
 fn given_a_live_server_when_every_kind_is_read_then_it_reads_as_written() {
     let Ok(url) = std::env::var(URL) else { return };
     let found = block_on(probe(
-        &url,
+        &ResolvedUrl::literal(&url),
         &TlsCertOptions::default(),
         0,
         Box::pin(pending()),

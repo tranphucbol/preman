@@ -39,8 +39,12 @@ impl RedisConnection {
         })
     }
 
-    /// `host:port` as the url writes it, without its login.
+    /// `host:port` as the url writes it, without its login. `None` when a password stands where the
+    /// port does.
     pub fn place(&self) -> Option<&str> {
+        if self.misplaced_password().is_some() {
+            return None;
+        }
         let start = self
             .login()
             .map(|login| login.end + USER_END.len_utf8())
@@ -75,12 +79,13 @@ impl RedisConnection {
         }
     }
 
-    /// The url as it may be shown. A lone word before the `@` is masked too: redis-cli reads it as
-    /// the password. So is a password written as a parameter, which a run refuses.
+    /// The url as it may be shown. Two passwords the shared mask cannot know are masked here: a lone
+    /// word before the `@`, which redis-cli reads as the password, and one with its host forgotten.
     pub fn masked_url(&self) -> String {
         let mut url = self.url.clone();
-        if let Some(span) = self.password_span().or_else(|| self.login())
-            && !url[span.clone()].is_empty()
+        if self.password_span().is_none()
+            && let Some(span) = self.before_host().or_else(|| self.misplaced_password())
+            && !span.is_empty()
             && token_name(&url[span.clone()]).is_none()
         {
             url.replace_range(span, MASKED_PASSWORD);
@@ -109,9 +114,30 @@ impl RedisConnection {
 
     /// What stands before the last `@`.
     fn login(&self) -> Option<Range<usize>> {
-        let start = self.after_scheme()?;
+        self.after_scheme().and_then(|_| self.before_host())
+    }
+
+    /// The login, also of a url whose scheme is missing.
+    fn before_host(&self) -> Option<Range<usize>> {
+        let start = self.after_scheme().unwrap_or(0);
         let end = self.url[start..].rfind(USER_END)? + start;
         Some(start..end)
+    }
+
+    /// `redis://app:hunter2`, the host forgotten: what stands as the port is no number, so it may be
+    /// a password. It runs to the end of the url, since a password may hold a `/`.
+    fn misplaced_password(&self) -> Option<Range<usize>> {
+        if self.before_host().is_some() {
+            return None;
+        }
+        let start = self.after_scheme().unwrap_or(0);
+        let server = &self.url[start..];
+        let server = &server[..server.find(SERVER_ENDS).unwrap_or(server.len())];
+        // The colons inside an IPv6 address are its own.
+        let host_end = server.find(']').unwrap_or(0);
+        let port = server[host_end..].find(PORT_START)? + host_end + PORT_START.len_utf8();
+        let written = server[port..].split(TOKEN_OPEN).next().unwrap_or_default();
+        (!written.bytes().all(|byte| byte.is_ascii_digit())).then(|| start + port..self.url.len())
     }
 
     fn password_span(&self) -> Option<Range<usize>> {
@@ -153,6 +179,14 @@ mod tests {
             ("redis://h:6379", "redis://h:6379"),
             ("redis://h/0?password=hunter2", "redis://h/0?password=•••••"),
             ("{{cacheUrl}}", "{{cacheUrl}}"),
+            ("redis://app:hunter2", "redis://app:•••••"),
+            ("redis://app:hun/ter2", "redis://app:•••••"),
+            ("redis://app:hun{{x}}", "redis://app:•••••"),
+            ("hunter2@h", "•••••@h"),
+            ("localhost:6379", "localhost:6379"),
+            ("redis://[::1]:6379/0", "redis://[::1]:6379/0"),
+            ("redis://{{address}}/2", "redis://{{address}}/2"),
+            ("redis://h:{{port}}/0", "redis://h:{{port}}/0"),
         ] {
             assert_eq!(redis(url).masked_url(), shown);
         }
@@ -172,6 +206,9 @@ mod tests {
                 Some("{{host}}"),
             ),
             ("redis://:pw@/0", None, None),
+            ("redis://app:hunter2", None, None),
+            ("redis://app:hun/ter2", None, None),
+            ("redis://h:{{port}}/0", Some("h:{{port}}"), Some("h")),
             ("{{cacheUrl}}", None, None),
         ] {
             assert_eq!(redis(url).place(), place, "{url}");

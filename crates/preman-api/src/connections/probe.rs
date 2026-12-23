@@ -81,9 +81,7 @@ pub fn test(
         (ConnectionSpec::Kafka(written), ConnectionSpec::Kafka(resolved)) => {
             test_kafka(&layers, written, resolved, certs)
         }
-        (ConnectionSpec::Redis(written), ConnectionSpec::Redis(resolved)) => {
-            test_redis(&layers, written, resolved, &certs)
-        }
+        (ConnectionSpec::Redis(written), _) => test_redis(&layers, written, &certs),
         _ => Err(spec
             .check()
             .err()
@@ -333,16 +331,23 @@ fn blamed_in_cluster(written: &KafkaConnection, refused: bool) -> Option<(&'stat
 fn test_redis(
     layers: &Layers,
     written: &RedisConnection,
-    resolved: &RedisConnection,
     certs: &TlsCertOptions,
 ) -> Result<ConnectionTest, PremanError> {
+    // No advice on writing a password: Redis reads the login up to the last `@`, so no character in
+    // it breaks the url.
+    let url = ResolvedUrl::read(&written.url, |text| {
+        resolve(&layers.store, text).map(|(text, _)| text)
+    })?;
+    let shown = RedisConnection {
+        url: preman_redis::shown_url(&url),
+    };
     let outcome = block_on(preman_redis::probe(
-        &resolved.url,
+        &url,
         certs,
         TEST_TIMEOUT_MS,
         Box::pin(std::future::pending()),
     ))?;
-    let reached = resolved.place().map(str::to_owned);
+    let reached = shown.place().map(str::to_owned);
     Ok(match outcome.result {
         Ok(probe) => ConnectionTest {
             ok: true,

@@ -111,7 +111,70 @@ fn given_a_redis_password_of_separators_when_no_server_answers_then_the_test_doe
 
         assert!(!test.ok, "{name}");
         assert_no_secret(&serde_json::to_string(&test).expect("json"));
+        if name != "parameter" {
+            assert_eq!(
+                test.message.as_deref(),
+                Some("could not connect to Redis at 127.0.0.1:1"),
+                "{name}"
+            );
+            // The cause alone: a Redis login may hold these characters, so there is no advice.
+            let detail = test.detail.as_deref().unwrap_or_default();
+            assert!(detail.contains("refused"), "{name}: {detail}");
+            assert!(!detail.contains("%40"), "{name}: {detail}");
+        }
     }
+}
+
+#[test]
+fn given_a_password_in_any_place_of_a_redis_url_when_shown_or_tested_then_it_is_masked() {
+    let clone = workspace(NOWHERE);
+
+    for scheme in ["redis", "rediss"] {
+        for (written, shown) in [
+            ("?auth=SEC", "?auth=•••••"),
+            ("?p%61ssword=SEC", "?p%61ssword=•••••"),
+            ("?x=1;pwd=SEC", "?x=1;pwd=•••••"),
+            ("#SEC", "#•••••"),
+        ] {
+            let spec = ConnectionSpec::redis(format!("{scheme}://{NOWHERE}/0{written}"));
+            assert_eq!(
+                spec.masked(),
+                ConnectionSpec::redis(format!("{scheme}://{NOWHERE}/0{shown}"))
+            );
+
+            let answer = match connections::test(&clone.root, &spec, Some(ENVIRONMENT), None) {
+                Ok(test) => serde_json::to_string(&test).expect("json"),
+                Err(error) => format!("{} {:?}", error.message, error.details),
+            };
+            assert_no_secret(&answer);
+
+            let saved = connections::save(&clone.root, None, "new", &spec, None)
+                .expect_err("no run reads such a url");
+            assert!(saved.message.contains(shown), "{}", saved.message);
+            assert_no_secret(&format!("{} {:?}", saved.message, saved.details));
+        }
+    }
+}
+
+#[test]
+fn given_a_redis_url_whose_host_is_forgotten_when_shown_or_tested_then_the_password_is_masked() {
+    let clone = workspace(NOWHERE);
+    std::fs::write(
+        format!("{}/.postman/connections.yaml", clone.root),
+        "forgotten:\n  kind: redis\n  url: 'redis://app:SEC/one'\n",
+    )
+    .expect("connections.yaml");
+
+    let places = connections::places(&clone.root, Some(ENVIRONMENT)).expect("the places");
+    assert_no_secret(&serde_json::to_string(&places).expect("json"));
+
+    let spec = spec(&clone.root, "forgotten");
+    assert_eq!(spec.masked(), ConnectionSpec::redis("redis://app:•••••"));
+    let answer = match connections::test(&clone.root, &spec, Some(ENVIRONMENT), None) {
+        Ok(test) => serde_json::to_string(&test).expect("json"),
+        Err(error) => format!("{} {:?}", error.message, error.details),
+    };
+    assert_no_secret(&answer);
 }
 
 #[test]

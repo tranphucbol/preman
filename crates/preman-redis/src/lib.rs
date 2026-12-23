@@ -21,7 +21,7 @@ use preman_errors::{Exit, PremanError};
 use preman_tls::certs::TlsCertOptions;
 use serde_json::{Map, Value};
 
-pub use address::{Address, MASKED_PASSWORD, is_redis_url, mask_password};
+pub use address::{Address, MASKED_PASSWORD, ResolvedUrl, shown_url};
 pub use classify::{Access, classify};
 pub use command::{Command, CommandText, Fault, SyntaxError, parse};
 pub use probe::{Probe, ProbeOutcome, Tls, probe};
@@ -60,8 +60,7 @@ impl Default for Settings {
 /// One request, ready to run.
 #[derive(Clone, Debug)]
 pub struct Request {
-    /// The connection url with its variables resolved.
-    pub url: String,
+    pub url: ResolvedUrl,
     pub command: Command,
     pub settings: Settings,
     /// The run's `--ssl-*` layers, which a TLS connection trusts as HTTP and gRPC do.

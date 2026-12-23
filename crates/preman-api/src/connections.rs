@@ -8,7 +8,7 @@
 use preman_connection::{ConnectionSpec, KafkaConnection};
 use preman_errors::PremanError;
 use preman_sql_url::{
-    Database, UrlParts, masked, parse, password_variable, shown_parts, token_names,
+    Database, ResolvedUrl, UrlParts, masked, parse, password_variable, shown_parts, token_names,
 };
 use preman_vars::interpolate::interpolate;
 use preman_vars::store::{Scope, VariableStore};
@@ -269,7 +269,7 @@ pub fn save(
         && !redis.url.contains("{{")
         && !is_stored(root, previous, spec)
     {
-        preman_redis::Address::parse(&redis.url)?;
+        preman_redis::Address::parse(&ResolvedUrl::literal(&redis.url))?;
     }
     file::save_connection(
         root,

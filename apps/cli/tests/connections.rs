@@ -188,6 +188,49 @@ fn given_a_password_with_a_slash_when_shown_listed_or_tested_then_no_piece_of_it
     }
 }
 
+/// A password in each place a Redis url can hold one, a mistaken one too.
+const REDIS_SHAPES: [(&str, &str); 6] = [
+    ("auth", "redis://127.0.0.1:1/0?auth=SEC"),
+    ("encoded", "rediss://127.0.0.1:1/0?p%61ssword=zq9"),
+    ("fragment", "redis://127.0.0.1:1/0#SEC"),
+    ("slash", "rediss://app:SEC/zq9@127.0.0.1:1"),
+    ("lone", "redis://SEC@127.0.0.1:1"),
+    ("forgotten", "redis://app:SEC/zq9"),
+];
+
+#[test]
+fn given_a_redis_url_with_its_password_in_any_place_when_printed_then_no_piece_of_it_shows() {
+    let ws = Workspace::new();
+    let entries: String = REDIS_SHAPES
+        .iter()
+        .map(|(name, url)| format!("{name}:\n  kind: redis\n  url: '{url}'\n"))
+        .collect();
+    std::fs::create_dir_all(ws.path(".postman")).expect(".postman");
+    std::fs::write(ws.path(".postman/connections.yaml"), entries).expect("connections.yaml");
+
+    let mut printed = ws.preman(0, &["connections"]);
+    printed += &ws.preman(0, &["connections", "--json"]);
+    for (name, _) in REDIS_SHAPES {
+        let shown = ws.preman(0, &["connections", "show", name]);
+        assert!(shown.contains(MASK), "{name}: {shown}");
+        printed += &shown;
+        printed += &ws.preman(0, &["connections", "show", name, "--json"]);
+        for arguments in [
+            &["connections", "test", name][..],
+            &["connections", "test", name, "--json"],
+        ] {
+            let tested = ws.output(arguments);
+            assert!(!tested.status.success(), "{name}");
+            printed += &String::from_utf8_lossy(&tested.stdout);
+            printed += &String::from_utf8_lossy(&tested.stderr);
+        }
+    }
+
+    for piece in ["SEC", "zq9"] {
+        assert!(!printed.contains(piece), "{piece}: {printed}");
+    }
+}
+
 #[test]
 fn given_an_edit_when_saved_then_only_the_given_field_changes() {
     let ws = Workspace::new();

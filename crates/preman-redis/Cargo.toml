@@ -10,6 +10,7 @@ description = "Redis requests for preman (record 138): the text of a request spl
 [dependencies]
 base64.workspace = true
 bytes.workspace = true
+preman-connection.workspace = true
 preman-errors.workspace = true
 preman-sql-url.workspace = true
 preman-tls.workspace = true

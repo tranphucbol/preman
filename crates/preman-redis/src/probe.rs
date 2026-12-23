@@ -6,7 +6,7 @@ use std::time::Instant;
 use preman_errors::PremanError;
 use preman_tls::certs::TlsCertOptions;
 
-use crate::address::Address;
+use crate::address::{Address, ResolvedUrl};
 use crate::client::{Connection, code_of, refused, server_label, unreachable};
 use crate::reply::Reply;
 use crate::{Cancel, MAX_REPLY_BYTES, connect, elapsed_ms};
@@ -49,10 +49,10 @@ pub struct ProbeOutcome {
     pub result: Result<Probe, PremanError>,
 }
 
-/// Connects to `url` (resolved) once, reads the version and closes. `timeout_ms` bounds the whole
+/// Connects to `url` once, reads the version and closes. `timeout_ms` bounds the whole
 /// test, 0 leaving the limit every connect has; `cancel` resolving stops it.
 pub async fn probe(
-    url: &str,
+    url: &ResolvedUrl,
     tls: &TlsCertOptions,
     timeout_ms: u64,
     mut cancel: Cancel<'_>,

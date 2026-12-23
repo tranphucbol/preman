@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use preman_errors::{Exit, PremanError};
 use preman_redis::classify::permit;
-use preman_redis::{DEFAULT_TIMEOUT_MS, Request, Settings, mask_password};
+use preman_redis::{DEFAULT_TIMEOUT_MS, Request, ResolvedUrl, Settings, shown_url};
 use preman_scripts::chain::{
     POST_SCRIPT_TYPES, PRE_SCRIPT_TYPES, Protocol, has_script_of, resolve_script_chain,
 };
@@ -112,8 +112,10 @@ pub(crate) fn run_redis_request(
     let refused = permit(&command, settings.mutations_enabled).is_err();
     let connections = load_connections(&options.workspace.root)?;
     let name = resolve(&connection_authored, store, CONNECTION_LABEL)?;
-    let url = resolve(&connections.redis(&name)?.url, store, CONNECTION_LABEL)?;
-    let shown_url = mask_password(&url);
+    let url = ResolvedUrl::read(&connections.redis(&name)?.url, |text| {
+        resolve(text, store, CONNECTION_LABEL)
+    })?;
+    let shown_url = shown_url(&url);
     let shown_command = command.shown();
 
     // 3. Send it. A command that is refused is announced as well, so the window and the history

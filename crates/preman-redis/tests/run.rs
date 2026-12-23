@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use preman_errors::{Exit, PremanError};
 use preman_redis::{
-    Cancel, ProbeOutcome, RedisResult, Reply, Request, Settings, Tls, parse, probe, run,
+    Cancel, ProbeOutcome, RedisResult, Reply, Request, ResolvedUrl, Settings, Tls, parse, probe,
+    run,
 };
 use preman_redis_fake::{FakeRedis, FakeRedisOptions};
 use preman_tls::certs::TlsCertOptions;
@@ -33,7 +34,7 @@ fn never() -> Cancel<'static> {
 
 fn request(url: &str, text: &str, settings: Settings) -> Request {
     Request {
-        url: url.to_owned(),
+        url: ResolvedUrl::literal(url),
         command: parse(text).unwrap().as_written(),
         settings,
         tls: TlsCertOptions::default(),
@@ -76,7 +77,7 @@ fn trusting() -> TlsCertOptions {
 }
 
 fn check(url: &str, tls: &TlsCertOptions) -> ProbeOutcome {
-    block_on(probe(url, tls, 5_000, never()))
+    block_on(probe(&ResolvedUrl::literal(url), tls, 5_000, never()))
 }
 
 #[test]

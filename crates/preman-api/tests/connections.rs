@@ -515,7 +515,8 @@ fn given_a_redis_url_no_run_can_read_when_saved_then_the_runs_own_error_is_given
     ] {
         let error = connections::save(&clone.root, None, "q", &ConnectionSpec::redis(url), None)
             .unwrap_err();
-        let run = preman_redis::Address::parse(url).unwrap_err();
+        let run =
+            preman_redis::Address::parse(&preman_redis::ResolvedUrl::literal(url)).unwrap_err();
         assert_eq!(error.message, run.message);
         assert_eq!(error.details, run.details);
         assert_eq!(error.exit_code, run.exit_code);
