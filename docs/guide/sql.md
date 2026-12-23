@@ -100,7 +100,22 @@ same value on every row instead of naming a column.
 
 With `mutationsEnabled` off, preman asks the server for a read-only transaction (and on MySQL and
 TiDB also refuses a statement that changes data before sending it), so an `UPDATE` exits `3` and
-nothing changes.
+nothing changes. Two more things are refused with it off:
+
+- on MySQL and TiDB, a comment that servers may read in more than one way: one that opens another
+  comment, and one the server runs (`/*! ... */`, `/*T! ... */`) unless it holds plain code only,
+  with no quotes, backslashes, semicolons or comments in it. The message names the comment.
+  `SELECT /*!40001 SQL_NO_CACHE */ ...` runs, and the words in such a comment count as part of the
+  statement;
+- on Postgres, `COPY`, `DO`, `ANALYZE`, `REINDEX`, `CLUSTER` and `PREPARE TRANSACTION`, because what
+  they do can stay even when a read-only transaction rolls back.
+
+On MySQL and TiDB the server also checks that a query without `{{vars}}` is a single statement:
+preman prepares it before it runs it. That is one more round trip, and TiDB runs a subquery that uses
+no column of the outer query during the prepare as well, so a slow one takes twice as long. When the
+server has no prepared statement left (`max_prepared_stmt_count`, error 1461), the query is refused
+with that error and not sent; it runs again once other sessions let theirs go. The check sends the
+query at twice its length, so one longer than about half of `max_allowed_packet` is refused too.
 
 With it on, the statement runs in a transaction, and what happens next depends on who ran it:
 
@@ -108,7 +123,8 @@ With it on, the statement runs in a transaction, and what happens next depends o
   until you commit, and the transaction rolls back by itself after 60 seconds;
 - `preman run` rolls back and says so, unless you pass `--commit`;
 - a [flow](flows.md) rolls back;
-- an agent's `run` and `send_tab` over [MCP](mcp.md) run read-only, whatever the request says.
+- an agent's `run`, `send_tab` and `run_flow` over [MCP](mcp.md) run read-only, whatever the request
+  says.
 
 ## In the app
 

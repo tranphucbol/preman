@@ -1699,7 +1699,8 @@ pm.test("Transaction status is TRANS_PROCESSING", function () {
 ```
 
 `pm.sendRequest(request[, callback])` makes an extra HTTP request. Callback and `await` forms are
-supported. Script `console` output is shown with `--verbose`. A five-second deadline bounds the
+supported. It takes the methods a request file takes: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`
+and `OPTIONS`. Script `console` output is shown with `--verbose`. A five-second deadline bounds the
 complete script, including asynchronous work.
 
 Post-response scripts are skipped when a request receives no response. For gRPC, that means a

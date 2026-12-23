@@ -62,6 +62,8 @@ pub type Completion = Box<dyn FnOnce(Result<HttpOutcome, PremanError>) + Send>;
 /// The parts of `http/` that `pm.sendRequest` and `pm.cookies` use. The HTTP port implements it;
 /// the cookie jar, TLS options and the abort signal are its own state.
 pub trait HttpPort {
+    /// `raw` in upper case, or an error for a method no HTTP request file may name.
+    fn check_method(&self, raw: &str) -> Result<String, PremanError>;
     /// `resolveHttpUrl({ rawUrl }).url`.
     fn resolve_url(&self, raw: &str) -> Result<String, PremanError>;
     /// `normalizeKeyValues(source, label)`, given the script's value as JSON.
@@ -91,6 +93,9 @@ pub trait HttpPort {
 pub struct NoHttp;
 
 impl HttpPort for NoHttp {
+    fn check_method(&self, raw: &str) -> Result<String, PremanError> {
+        Ok(raw.to_owned())
+    }
     fn resolve_url(&self, raw: &str) -> Result<String, PremanError> {
         Ok(raw.to_string())
     }
@@ -161,6 +166,7 @@ pub fn prepare_call(
     port: &dyn HttpPort,
     timeout_ms: u64,
 ) -> Result<HttpCall, PremanError> {
+    let method = port.check_method(&input.method)?;
     let mut samples = DynamicSamples::new();
     let mut strict =
         |text: &str, label: &str| interpolate_strict(text, store, label, &mut samples, source);
@@ -202,7 +208,7 @@ pub fn prepare_call(
     }
     Ok(HttpCall {
         url,
-        method: input.method.clone(),
+        method,
         headers,
         body,
         timeout_ms,
@@ -217,6 +223,12 @@ mod tests {
 
     struct Port;
     impl HttpPort for Port {
+        fn check_method(&self, raw: &str) -> Result<String, PremanError> {
+            if raw == "SET" {
+                return Err(PremanError::new("no such method"));
+            }
+            Ok(raw.to_owned())
+        }
         fn resolve_url(&self, raw: &str) -> Result<String, PremanError> {
             Ok(raw.to_string())
         }
@@ -277,6 +289,18 @@ mod tests {
             }
         );
         assert_eq!(call.body.as_deref(), Some(r#"{"u":"api"}"#));
+    }
+
+    #[test]
+    fn given_a_method_the_port_refuses_when_prepared_then_nothing_is_sent() {
+        let input = SendInput {
+            method: "SET".into(),
+            url: "http://x".into(),
+            ..Default::default()
+        };
+        let error =
+            prepare_call(&input, &VariableStore::new(), &mut NoGenerators, &Port, 1).unwrap_err();
+        assert_eq!(error.message, "no such method");
     }
 
     #[test]

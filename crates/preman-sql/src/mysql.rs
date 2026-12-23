@@ -1,5 +1,6 @@
 //! MySQL, MariaDB and TiDB through mysql_async, on rustls.
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use mysql_async::consts::{ColumnFlags, ColumnType};
@@ -12,12 +13,12 @@ use serde_json::Value;
 
 use crate::bind::Param;
 use crate::probe::{CertCheck, TlsFacts, engine_label, host_of};
-use crate::statement::changes_data;
+use crate::statement::{Refusal, refusal};
 use crate::tidb::{Kill, kill_for, server_label, tidb_version};
 use crate::value::{self, Collector};
 use crate::{
     Column, Decision, Dialect, Ending, Finish, Query, SqlResult, Stop, WriteMode, ending_for,
-    refused_write, rejected, timed_out,
+    refused_comment, refused_too_long, refused_write, rejected, timed_out,
 };
 
 const MYSQL_SCHEME: &str = "mysql";
@@ -29,6 +30,19 @@ const BINARY_CHARSET: u16 = 63;
 const TIMEOUT_CODES: [u16; 2] = [3024, 1317];
 /// How long a kill on a second connection may take before preman stops waiting for it.
 const KILL_TIMEOUT: Duration = Duration::from_secs(2);
+/// The server knows the statement but does not prepare its kind.
+const NOT_PREPARABLE_CODE: u16 = 1295;
+/// The session variable and the prepared statement that check a read-only text.
+const CHECK_NAME: &str = "preman_check";
+/// The byte in front of a query's text that says the message is a query.
+const COMMAND_BYTES: u64 = 1;
+/// Makes a session read and print UTF-8, which is all preman sends, whatever `init_connect` or the
+/// login set. The client charset alone is not enough: rows would still come back in the results
+/// charset, and MySQL turns a character the connection charset lacks into `?`. A connection charset
+/// that is UTF-8 already keeps its collation, which `SET NAMES` would replace with the server's
+/// default; any other gets the one mysql_async logs in with.
+const SPEAK_UTF8: &str = "SET character_set_client = utf8mb4, character_set_results = utf8mb4, \
+     collation_connection = IF(@@character_set_connection = 'utf8mb4', @@collation_connection, 'utf8mb4_general_ci')";
 const ROW_LIMIT_PADDING: u64 = 1;
 const TYPE_PREFIX: &str = "MYSQL_TYPE_";
 /// The only statement a connection test runs.
@@ -90,6 +104,7 @@ fn options(query: &Query) -> Result<Opts, PremanError> {
     Ok(OptsBuilder::from_opts(opts)
         .prefer_socket(false)
         .stmt_cache_size(0)
+        .init(vec![SPEAK_UTF8])
         .ssl_opts(ssl)
         .into())
 }
@@ -128,16 +143,21 @@ pub(crate) async fn execute<F: Finish>(
         })
         .await?;
     let timeout_ms = stop.timeout_ms();
-    let (version, connection_id): (String, u64) = stop
+    let (version, connection_id, server_packet): (String, u64, u64) = stop
         .guard(async {
-            conn.query_first("SELECT VERSION(), CONNECTION_ID()")
+            conn.query_first("SELECT VERSION(), CONNECTION_ID(), @@max_allowed_packet")
                 .await
                 .map_err(|error| failure(&error, query, "", timeout_ms))
                 .map(Option::unwrap_or_default)
         })
         .await?;
+    let max_packet = opts
+        .max_allowed_packet()
+        .map_or(server_packet, |own| server_packet.min(own as u64));
     let ran = stop
-        .guard(statement(&mut conn, query, &version, timeout_ms))
+        .guard(statement(
+            &mut conn, query, &version, max_packet, timeout_ms,
+        ))
         .await;
     let mut result = match ran {
         Ok(result) => result,
@@ -262,15 +282,30 @@ async fn statement(
     conn: &mut Conn,
     query: &Query,
     version: &str,
+    max_packet: u64,
+    timeout_ms: u64,
+) -> Result<SqlResult, PremanError> {
+    if query.write == WriteMode::ReadOnly {
+        match refusal(&query.bound.sql) {
+            Some(Refusal::Write) => return Err(refused_write()),
+            Some(Refusal::Comment(comment)) => return Err(refused_comment(comment)),
+            None => {}
+        }
+    }
+    send(conn, query, version, max_packet, timeout_ms).await
+}
+
+async fn send(
+    conn: &mut Conn,
+    query: &Query,
+    version: &str,
+    max_packet: u64,
     timeout_ms: u64,
 ) -> Result<SqlResult, PremanError> {
     let fail = |error: mysql_async::Error, server: &str| failure(&error, query, server, timeout_ms);
     let server = server_label(version);
     let tidb = tidb_version(version).is_some();
     let sql = &query.bound.sql;
-    if query.write == WriteMode::ReadOnly && changes_data(sql) {
-        return Err(refused_write());
-    }
     if timeout_ms > 0 {
         conn.query_drop(format!("SET SESSION max_execution_time = {timeout_ms}"))
             .await
@@ -279,6 +314,17 @@ async fn statement(
     if query.settings.row_limit > 0 {
         let cap = query.settings.row_limit + ROW_LIMIT_PADDING;
         conn.query_drop(format!("SET SESSION sql_select_limit = {cap}"))
+            .await
+            .map_err(|error| fail(error, &server))?;
+    }
+    // Before the transaction, whose start clears the warnings the prepare may leave.
+    if query.write == WriteMode::ReadOnly && query.bound.params.is_empty() {
+        let check = prepare_only(sql);
+        // Sending a longer message would fail as if the server had gone away.
+        if check.len() as u64 + COMMAND_BYTES >= max_packet {
+            return Err(refused_too_long(sql.len(), max_packet));
+        }
+        holds_one_statement(conn, check)
             .await
             .map_err(|error| fail(error, &server))?;
     }
@@ -317,6 +363,34 @@ async fn statement(
         ending: Ending::ReadOnly,
         duration_ms: 0,
     })
+}
+
+/// Sends `check`, the [`prepare_only`] message of a text, and fails unless the server itself reads
+/// that text as one statement. mysql_async lets every text query hold several and cannot turn that
+/// off, so a second one the classification missed would run. A prepare takes one only, and the
+/// statement itself waits for its execute; TiDB does run the subqueries that name no outer column
+/// while it prepares, so those run twice. The text is sent as text all the same, for the values the
+/// two protocols print differently.
+async fn holds_one_statement(conn: &mut Conn, check: String) -> Result<(), mysql_async::Error> {
+    match conn.query_drop(check).await {
+        Err(mysql_async::Error::Server(error)) if error.code == NOT_PREPARABLE_CODE => Ok(()),
+        checked => checked,
+    }
+}
+
+/// Prepares `sql` and lets it go, in one message. Not mysql_async's own prepare: that one looks for
+/// `:name` parameters first, misreads some strings and refuses or rewrites the text. The text goes
+/// as hex, so nothing in it can end the literal. The server converts it to the client charset before
+/// it reads it and does not convert the text that runs, so the session is set to UTF-8 here again:
+/// in any other charset the two could be read differently.
+fn prepare_only(sql: &str) -> String {
+    let mut hex = String::with_capacity(sql.len() * 2);
+    for byte in sql.bytes() {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    format!(
+        "{SPEAK_UTF8}; SET @{CHECK_NAME} = _utf8mb4 x'{hex}'; PREPARE {CHECK_NAME} FROM @{CHECK_NAME}; DEALLOCATE PREPARE {CHECK_NAME}"
+    )
 }
 
 fn param(param: &Param) -> MyValue {
@@ -561,5 +635,157 @@ mod tests {
             Some((2, 14))
         );
         assert_eq!(error_position("Unknown column 'x' in 'field list'"), None);
+    }
+
+    #[test]
+    fn given_a_text_with_quotes_when_prepared_then_only_its_hex_is_in_the_message() {
+        assert_eq!(
+            prepare_only("a'\\;é"),
+            format!(
+                "{SPEAK_UTF8}; SET @preman_check = _utf8mb4 x'61275c3bc3a9'; \
+                 PREPARE preman_check FROM @preman_check; \
+                 DEALLOCATE PREPARE preman_check"
+            )
+        );
+    }
+
+    fn read_only(url: &str, sql: String) -> Query {
+        Query {
+            url: preman_sql_url::ResolvedUrl::literal(url),
+            base_dir: std::path::PathBuf::from("/"),
+            bound: crate::Bound {
+                sql,
+                params: Vec::new(),
+                uses: Vec::new(),
+            },
+            settings: crate::Settings::default(),
+            write: WriteMode::ReadOnly,
+            tls: preman_tls::certs::TlsCertOptions::default(),
+        }
+    }
+
+    /// The classification is left out here: a second statement must not run without it either.
+    #[tokio::test]
+    #[ignore = "needs live servers; set PREMAN_SQL_MYSQL_URL and PREMAN_SQL_TIDB_URL"]
+    async fn given_no_classification_when_a_read_only_text_holds_two_statements_then_neither_runs()
+    {
+        const TABLE: &str = "preman_live_second";
+        for name in ["PREMAN_SQL_MYSQL_URL", "PREMAN_SQL_TIDB_URL"] {
+            let Ok(url) = std::env::var(name) else {
+                continue;
+            };
+            let read_only = |sql: String| read_only(&url, sql);
+            let mut conn = Conn::new(options(&read_only(String::new())).unwrap())
+                .await
+                .unwrap();
+            for sql in [
+                format!("DROP TABLE IF EXISTS {TABLE}"),
+                format!("CREATE TABLE {TABLE} (id INT)"),
+            ] {
+                conn.query_drop(sql).await.unwrap();
+            }
+            let version: String = conn.query_first(VERSION_PROBE).await.unwrap().unwrap();
+            for sql in [
+                format!("SELECT 1; DROP TABLE {TABLE}"),
+                format!("SELECT /*!1/*/ -- */ AS a; DROP TABLE {TABLE}"),
+                format!("SHOW TABLES; DROP TABLE {TABLE}"),
+                // Statements the prepared protocol does not take: the count is checked first.
+                format!("SHOW WARNINGS; DROP TABLE {TABLE}"),
+                format!("UNLOCK TABLES; DROP TABLE {TABLE}"),
+                format!("START TRANSACTION; DROP TABLE {TABLE}"),
+                format!("DROP TABLE {TABLE}; SELECT 1"),
+                format!("BEGIN; INSERT INTO {TABLE} VALUES (1); COMMIT"),
+            ] {
+                let result = send(&mut conn, &read_only(sql.clone()), &version, u64::MAX, 0).await;
+                let count: Option<u64> = conn
+                    .query_first(format!("SELECT count(*) FROM {TABLE}"))
+                    .await
+                    .unwrap_or_else(|error| panic!("{name}: {sql}: {error}"));
+                assert_eq!(count, Some(0), "{name}: {sql}");
+                eprintln!(
+                    "{name}: {sql}: {}",
+                    result.map_or_else(
+                        |error| format!("{} {:?}", error.message, error.details),
+                        |result| format!("{} row(s)", result.rows.len())
+                    )
+                );
+            }
+            conn.disconnect().await.unwrap();
+        }
+    }
+
+    /// As above, on a session something set to another charset or `sql_mode` after it opened. The
+    /// server's own reading must decide in every one of them, so the table stays.
+    #[tokio::test]
+    #[ignore = "needs live servers; set PREMAN_SQL_MYSQL_URL and PREMAN_SQL_TIDB_URL"]
+    async fn given_no_classification_when_the_session_was_changed_then_the_checked_text_is_what_runs()
+     {
+        const TABLE: &str = "preman_live_session";
+        const UNKNOWN_CHARSET: u16 = 1115;
+        for name in ["PREMAN_SQL_MYSQL_URL", "PREMAN_SQL_TIDB_URL"] {
+            let Ok(url) = std::env::var(name) else {
+                continue;
+            };
+            let mut changed = Vec::new();
+            for session in [
+                "SET NAMES gbk",
+                "SET NAMES sjis",
+                "SET NAMES big5",
+                "SET NAMES latin1",
+                "SET NAMES binary",
+                "SET character_set_client = gbk",
+                "SET SESSION sql_mode = 'ANSI_QUOTES'",
+                "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'",
+                "SET SESSION sql_mode = 'ANSI_QUOTES,NO_BACKSLASH_ESCAPES'",
+                "SET SESSION sql_mode = 'IGNORE_SPACE'",
+            ] {
+                let mut conn = Conn::new(options(&read_only(&url, String::new())).unwrap())
+                    .await
+                    .unwrap();
+                let version: String = conn.query_first(VERSION_PROBE).await.unwrap().unwrap();
+                match conn.query_drop(session).await {
+                    Err(mysql_async::Error::Server(error)) if error.code == UNKNOWN_CHARSET => {
+                        continue;
+                    }
+                    set => set.unwrap(),
+                }
+                for sql in [
+                    // The last byte of the name and the quote after it are one character in GBK
+                    // and Big5, and for the second name in Shift JIS.
+                    format!("SELECT 1 AS `漢` , 2 AS `; DROP TABLE {TABLE} -- `"),
+                    format!("SELECT 1 AS `漁` , 2 AS `; DROP TABLE {TABLE} -- `"),
+                    format!("SELECT '漢' , '; DROP TABLE {TABLE} -- '"),
+                    format!("SELECT 'a\\'; DROP TABLE {TABLE} -- '"),
+                    format!("SELECT \"a\\\"; DROP TABLE {TABLE} -- \""),
+                    format!("SELECT 1 AS \"a`\" , 2 AS \"`; DROP TABLE {TABLE} -- \""),
+                ] {
+                    conn.query_drop(session).await.unwrap();
+                    conn.query_drop(format!("CREATE TABLE IF NOT EXISTS {TABLE} (id INT)"))
+                        .await
+                        .unwrap();
+                    let _ = send(
+                        &mut conn,
+                        &read_only(&url, sql.clone()),
+                        &version,
+                        u64::MAX,
+                        0,
+                    )
+                    .await;
+                    let stays: Option<String> = conn
+                        .query_first(format!("SHOW TABLES LIKE '{TABLE}'"))
+                        .await
+                        .unwrap();
+                    if stays.is_none() {
+                        changed.push(format!("{name}: {session}: {sql}"));
+                    }
+                }
+                conn.disconnect().await.unwrap();
+            }
+            assert!(
+                changed.is_empty(),
+                "the table was dropped:\n{}",
+                changed.join("\n")
+            );
+        }
     }
 }

@@ -576,7 +576,6 @@ fn run_command(
         draft: None,
         // A stream that never ends still ends a command-line run (decision 8 of plan 037).
         stream_deadline: StreamDeadline::WholeCall,
-        redis_read_only: false,
         // A terminal cannot be asked afterwards, so a SQL write is decided before it runs.
         sql_writes: if values.flag("commit") {
             SqlWrites::Commit

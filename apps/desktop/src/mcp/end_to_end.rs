@@ -123,8 +123,14 @@ fn serving(allow_edit: bool) -> Serving {
 
 /// The HTTP fixture workspace, the one with flows.
 pub(super) fn http_fixture() -> (tempfile::TempDir, String) {
+    fixture_named("http-ws")
+}
+
+fn fixture_named(name: &str) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/http-ws");
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(name);
     crate::live::tests::copy(&source, dir.path());
     let root = dir.path().canonicalize().unwrap().to_string_lossy().into_owned();
     (dir, root)
@@ -716,6 +722,68 @@ fn given_a_flow_when_run_then_the_answer_is_its_stop_and_firings_and_it_reads_ba
     assert!(!error, "{read}");
     assert_eq!(read["stop"], run["stop"], "{read}");
     assert_eq!(serving.fixture.attributed.lock().unwrap()[0].1.tool, "run_flow");
+}
+
+#[test]
+fn given_a_flow_with_a_sql_write_when_an_agent_runs_it_then_the_write_is_refused() {
+    let (dir, root) = fixture_named("sql-ws");
+    let flows = dir.path().join("postman/flows");
+    std::fs::create_dir_all(&flows).unwrap();
+    // Mark Shipped has mutationsEnabled on.
+    let flow = json!({
+        "version": 1,
+        "name": "ship",
+        "flow": {
+            "nodes": {
+                "st4rt001": {
+                    "type": "ev/endpoint@3",
+                    "config": {
+                        "inputs": [{
+                            "id": "in0run01",
+                            "type": "value/reference@2",
+                            "key": "run",
+                            "typeDef": { "type": "string" }
+                        }]
+                    }
+                },
+                "sh1pp001": {
+                    "type": "task/http-request@2",
+                    "config": {
+                        "element": {
+                            "name": "Mark Shipped",
+                            "method": "SQL",
+                            "path": "postman/collections/shop/Mark Shipped.request.yaml"
+                        }
+                    }
+                }
+            },
+            "connections": {
+                "c0nn0001": {
+                    "source": "st4rt001",
+                    "sourcePort": "output|in0run01",
+                    "target": "sh1pp001",
+                    "targetPort": "@"
+                }
+            }
+        }
+    });
+    std::fs::write(flows.join("ship.flow"), flow.to_string()).unwrap();
+    let serving = serving_in(false, (dir, root));
+
+    let (run, error) = serving.tool(
+        "run_flow",
+        json!({ "flow": "ship", "inputs": { "run": "1" }, "environment": "local", "wait_seconds": 30 }),
+    );
+
+    assert!(!error, "{run}");
+    assert_eq!(run["exitCode"], 3, "{run}");
+    assert!(
+        run["stop"]
+            .as_str()
+            .unwrap()
+            .contains("the statement changes data, and this request is read-only"),
+        "{run}"
+    );
 }
 
 #[test]

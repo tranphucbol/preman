@@ -483,3 +483,37 @@ fn given_a_redis_write_behind_a_loop_and_a_branch_when_an_agent_runs_the_flow_th
     let received = server.received();
     assert!(!received.iter().any(|sent| sent.starts_with("SET")), "{received:?}");
 }
+
+/// The same one rule as for Redis: nested flows, modules, loops and branches included.
+#[test]
+fn given_a_flow_whose_sql_request_may_write_when_an_agent_runs_it_then_the_write_is_refused() {
+    let serving = flow_serving(
+        &format!("shop:\n  url: sqlite:{DATABASE}\n"),
+        "$kind: sql-request\nname: Echo Get Body\nconnection: shop\nquery: CREATE TABLE made (id INTEGER)\nsettings:\n  mutationsEnabled: true\n",
+    );
+    let root = &serving.fixture.root;
+    std::fs::write(format!("{root}/{DATABASE}"), "").unwrap();
+    std::fs::write(
+        format!("{root}/postman/flows/{LOOP_FLOW}.flow"),
+        loop_flow().to_string(),
+    )
+    .unwrap();
+    for flow in FLOWS.into_iter().chain([LOOP_FLOW]) {
+        let (run, error) = serving.tool(
+            "run_flow",
+            json!({ "flow": flow, "inputs": if flow == LOOP_FLOW { json!({}) } else { json!({ "http_url": "unused" }) }, "wait_seconds": 30 }),
+        );
+        assert!(!error, "{flow}: {run}");
+        assert_eq!(
+            (&run["done"], &run["exitCode"]),
+            (&json!(true), &json!(3)),
+            "{flow}: {run}"
+        );
+        assert!(
+            run.to_string()
+                .contains("the statement changes data, and this request is read-only"),
+            "{flow}: {run}"
+        );
+    }
+    assert_eq!(std::fs::metadata(format!("{root}/{DATABASE}")).unwrap().len(), 0);
+}

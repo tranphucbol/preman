@@ -18,6 +18,7 @@ use super::body::BodyBytes;
 use super::cookies::CookieJar;
 use super::headers::{KeyValue, json_to_yaml, normalize_key_values};
 use super::invoke::{HttpInvokeOptions, HttpInvokeResult, invoke_http_blocking};
+use super::request::validate_method;
 use super::target::{ResolveHttpUrlOptions, resolve_http_url};
 use super::transport::AbortSignal;
 
@@ -84,6 +85,10 @@ pub fn outcome(result: HttpInvokeResult) -> HttpOutcome {
 }
 
 impl HttpPort for HttpEngine {
+    fn check_method(&self, raw: &str) -> Result<String, PremanError> {
+        validate_method(raw)
+    }
+
     fn resolve_url(&self, raw: &str) -> Result<String, PremanError> {
         let resolved = resolve_http_url(&ResolveHttpUrlOptions {
             raw_url: raw.to_owned(),

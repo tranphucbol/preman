@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use indexmap::IndexMap;
 use preman_errors::{Exit, PremanError};
-use preman_runner::{AbortSignal, BodyStore, EnvironmentChoice};
+use preman_runner::{AbortSignal, BodyStore, EnvironmentChoice, SqlWrites};
 use serde_json::Value;
 
 pub use ctx::{FrameWriter, NodeCtx, Resource};
@@ -196,9 +196,9 @@ pub struct FlowRunArgs {
     /// Off with `--no-save`: no request block writes the environment file, whatever its
     /// "Allow scripts to update environment variables" says (record 114).
     pub save: bool,
-    /// Every Redis request the flow runs, a module's included, is refused its write: an agent's run
-    /// (record 138).
-    pub redis_read_only: bool,
+    /// What becomes of a SQL request's write, in a module too. `Refuse`, an agent's run, refuses a
+    /// Redis write as well (records 131, 138).
+    pub sql_writes: SqlWrites,
 }
 
 impl Default for FlowRunArgs {
@@ -215,7 +215,7 @@ impl Default for FlowRunArgs {
             script_timeout_ms: DEFAULT_SCRIPT_TIMEOUT_MS,
             max_loop: DEFAULT_MAX_LOOP,
             save: true,
-            redis_read_only: false,
+            sql_writes: SqlWrites::default(),
         }
     }
 }

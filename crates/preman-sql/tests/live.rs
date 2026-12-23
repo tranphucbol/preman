@@ -131,6 +131,73 @@ fn given_live_servers_when_read_only_refuses_writes_then_exit_is_3_and_rows_stay
 
 #[test]
 #[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_live_servers_when_a_read_hides_a_write_then_it_is_refused_and_the_table_stays() {
+    for (name, url) in urls() {
+        let table = "preman_live_hidden";
+        seed(&url, table);
+        let hidden = if name == POSTGRES_URL {
+            vec![
+                "COPY (SELECT 1) TO PROGRAM 'cat'".to_owned(),
+                "DO $$ BEGIN EXECUTE 'COPY (SELECT 1) TO PROGRAM ''cat'''; END $$".to_owned(),
+                "PREPARE TRANSACTION 'preman_live_prepared'".to_owned(),
+                format!("ANALYZE {table}"),
+                format!("REINDEX TABLE {table}"),
+            ]
+        } else {
+            vec![
+                format!("/*! DROP TABLE {table} */"),
+                format!("/*!50000 DROP TABLE {table} */"),
+                format!("/*T! DROP TABLE {table} */"),
+                format!("/*T![auto_rand] DROP TABLE {table} */"),
+                format!("SELECT 1 /*! ; DROP TABLE {table} */"),
+                format!("SELECT /*!1/*/ -- */ AS a; DROP TABLE {table}"),
+                format!("SELECT /*!80000 1/*/ # */ AS a; DROP TABLE {table}"),
+                format!("SELECT /*T!1/*/ -- */ AS a; INSERT INTO {table} (id) VALUES (7); COMMIT"),
+                "SELECT 1--1 INTO OUTFILE '/tmp/preman_live_dashes'".to_owned(),
+                "SELECT 'a\\'', 1 INTO OUTFILE '/tmp/preman_live_quote' -- '".to_owned(),
+            ]
+        };
+        for sql in hidden {
+            let error = runtime()
+                .block_on(run(query(&url, &sql, &[], WriteMode::ReadOnly)))
+                .expect_err("a read-only request refuses a hidden write");
+            assert!(
+                error.message.contains("this request is read-only"),
+                "{name}: {sql}: {}",
+                error.message
+            );
+        }
+        let count = exec(
+            &url,
+            &format!("SELECT count(*) FROM {table}"),
+            WriteMode::ReadOnly,
+        );
+        assert_eq!(count.rows[0][0], json!(3), "{name}");
+    }
+}
+
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_live_servers_when_a_string_holds_parameter_marks_then_the_read_runs() {
+    for (name, url) in urls() {
+        if name == POSTGRES_URL {
+            continue;
+        }
+        let result = exec(
+            &url,
+            "SELECT 6/'2' AS n, 'http://h/p?x=:a' AS link",
+            WriteMode::ReadOnly,
+        );
+        assert_eq!(
+            result.rows,
+            [[json!(3.0), json!("http://h/p?x=:a")]],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
 fn given_live_servers_when_writes_roll_back_commit_or_hold_then_rows_follow() {
     for (name, url) in urls() {
         let table = "preman_live_writes";
@@ -334,4 +401,211 @@ fn given_mysql_with_tls_required_when_tested_then_the_tls_version_comes_back_unc
     };
     assert!(version.is_some_and(|v| v.starts_with("TLSv")));
     assert_eq!(check, preman_sql::CertCheck::NotChecked);
+}
+
+/// Sets `init_connect` for everyone who logs in until it is dropped. Users with `SUPER` do not run
+/// it, so the other tests, which log in as root, never see it.
+struct InitConnect<'u>(&'u str);
+
+impl<'u> InitConnect<'u> {
+    fn set(url: &'u str, statement: &str) -> Self {
+        exec(
+            url,
+            &format!("SET GLOBAL init_connect = \"{statement}\""),
+            WriteMode::Commit,
+        );
+        Self(url)
+    }
+}
+
+impl Drop for InitConnect<'_> {
+    fn drop(&mut self) {
+        exec(self.0, "SET GLOBAL init_connect = ''", WriteMode::Commit);
+    }
+}
+
+const SESSION_USER: &str = "preman_live_user";
+const SESSION_PASSWORD: &str = "preman-live";
+
+/// An ordinary user on the server and database of `url`, and the url that logs in as it.
+fn ordinary_user(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").expect("a url has a scheme");
+    let (_, place) = rest.rsplit_once('@').expect("the live urls name a user");
+    let database = place.split(['/', '?']).nth(1).expect("a database");
+    for sql in [
+        format!("DROP USER IF EXISTS {SESSION_USER}"),
+        format!("CREATE USER {SESSION_USER} IDENTIFIED BY '{SESSION_PASSWORD}'"),
+        format!("GRANT ALL ON {database}.* TO {SESSION_USER}"),
+    ] {
+        exec(url, &sql, WriteMode::Commit);
+    }
+    format!("{scheme}://{SESSION_USER}:{SESSION_PASSWORD}@{place}")
+}
+
+fn mysql_family() -> impl Iterator<Item = (&'static str, String)> {
+    urls().into_iter().filter(|(name, _)| *name != POSTGRES_URL)
+}
+
+#[test]
+#[ignore = "needs live servers; the url's user must be allowed to set globals"]
+fn given_init_connect_with_another_charset_when_run_then_text_is_utf8_and_no_table_goes() {
+    let table = "preman_live_charset";
+    for (name, url) in mysql_family() {
+        let user = ordinary_user(&url);
+        let mut wrong = Vec::new();
+        for charset in ["gbk", "sjis", "big5", "latin1"] {
+            let known = exec(
+                &url,
+                &format!("SHOW CHARACTER SET LIKE '{charset}'"),
+                WriteMode::ReadOnly,
+            );
+            if known.rows.is_empty() {
+                continue;
+            }
+            seed(&url, table);
+            {
+                let _init = InitConnect::set(&url, &format!("SET NAMES {charset}"));
+                for character in ["漢", "漁"] {
+                    let hidden =
+                        format!("SELECT 1 AS `{character}` , 2 AS `; DROP TABLE {table} -- `");
+                    let _ =
+                        runtime().block_on(run(query(&user, &hidden, &[], WriteMode::ReadOnly)));
+                }
+                let read = |sql: &str, vars: &[(&str, &str)]| {
+                    runtime()
+                        .block_on(run(query(&user, sql, vars, WriteMode::ReadOnly)))
+                        .map_or_else(|error| json!(error.message), |result| json!(result.rows))
+                };
+                let expected = json!([["漢", 1, "E6BCA2"]]);
+                for got in [
+                    read("SELECT '漢', CHAR_LENGTH('漢'), HEX('漢')", &[]),
+                    read(
+                        "SELECT {{v}}, CHAR_LENGTH({{v}}), HEX({{v}})",
+                        &[("v", "漢")],
+                    ),
+                ] {
+                    if got != expected {
+                        wrong.push(format!("{name}: {charset}: read {got}"));
+                    }
+                }
+                let _ = runtime().block_on(run(query(
+                    &user,
+                    &format!("UPDATE {table} SET note = '漢', state = {{{{v}}}} WHERE id = 1"),
+                    &[("v", "漁")],
+                    WriteMode::Commit,
+                )));
+            }
+            let left = runtime().block_on(run(query(
+                &url,
+                &format!("SELECT HEX(note), HEX(state) FROM {table} WHERE id = 1"),
+                &[],
+                WriteMode::ReadOnly,
+            )));
+            let left = left.map_or_else(|error| json!(error.message), |result| json!(result.rows));
+            if left != json!([["E6BCA2", "E6BC81"]]) {
+                wrong.push(format!("{name}: {charset}: table holds {left}"));
+            }
+        }
+        exec(
+            &url,
+            &format!("DROP USER {SESSION_USER}"),
+            WriteMode::Commit,
+        );
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+}
+
+/// Sets the global `max_allowed_packet`, which sessions opened later take, until it is dropped.
+struct MaxAllowedPacket<'u> {
+    url: &'u str,
+    before: String,
+}
+
+impl<'u> MaxAllowedPacket<'u> {
+    fn set(url: &'u str, bytes: usize) -> Self {
+        let before = exec(
+            url,
+            "SELECT CAST(@@global.max_allowed_packet AS CHAR)",
+            WriteMode::ReadOnly,
+        );
+        let before = before.rows[0][0].as_str().expect("a number").to_owned();
+        exec(
+            url,
+            &format!("SET GLOBAL max_allowed_packet = {bytes}"),
+            WriteMode::Commit,
+        );
+        Self { url, before }
+    }
+}
+
+impl Drop for MaxAllowedPacket<'_> {
+    fn drop(&mut self) {
+        exec(
+            self.url,
+            &format!("SET GLOBAL max_allowed_packet = {}", self.before),
+            WriteMode::Commit,
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs live servers; the url's user must be allowed to set globals"]
+fn given_a_read_too_long_to_check_when_run_then_it_is_refused_and_names_the_limit() {
+    const LIMIT: usize = 1024 * 1024;
+    let text = |length: usize| {
+        let around = "SELECT LENGTH('')".len();
+        format!("SELECT LENGTH('{}')", "x".repeat(length - around))
+    };
+    for (name, url) in mysql_family() {
+        let _limit = MaxAllowedPacket::set(&url, LIMIT);
+        let attempt = |sql: &str, vars: &[(&str, &str)], write: WriteMode| {
+            runtime().block_on(run(query(&url, sql, vars, write)))
+        };
+        let runs = |length: usize| match attempt(&text(length), &[], WriteMode::ReadOnly) {
+            Ok(_) => true,
+            Err(error) => {
+                assert_eq!(
+                    error.message,
+                    "the query is too long for the server to check, and this request is read-only",
+                    "{name}: {length} bytes: {:?}",
+                    error.details
+                );
+                assert_eq!(error.exit_code, Exit::Business, "{name}");
+                assert!(
+                    error.details[0].contains(&format!("max_allowed_packet is {LIMIT}")),
+                    "{name}: {:?}",
+                    error.details
+                );
+                false
+            }
+        };
+        // The two lengths meet at the longest query preman sends, which the server must still take.
+        let (mut fits, mut too_long) = (LIMIT * 49 / 100, LIMIT * 51 / 100);
+        assert!(runs(fits), "{name}: {fits} bytes run");
+        assert!(!runs(too_long), "{name}: {too_long} bytes are refused");
+        while too_long - fits > 1 {
+            let middle = usize::midpoint(fits, too_long);
+            if runs(middle) {
+                fits = middle;
+            } else {
+                too_long = middle;
+            }
+        }
+        eprintln!("{name}: up to {fits} of {LIMIT} bytes run");
+
+        let long = text(LIMIT * 9 / 10);
+        for (what, sql, vars, write) in [
+            ("a write", long.clone(), vec![], WriteMode::Commit),
+            (
+                "a read with a value",
+                format!("{long}, {{{{v}}}}"),
+                vec![("v", "1")],
+                WriteMode::ReadOnly,
+            ),
+        ] {
+            if let Err(error) = attempt(&sql, &vars, write) {
+                panic!("{name}: {what}: {} {:?}", error.message, error.details);
+            }
+        }
+    }
 }

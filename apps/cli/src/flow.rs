@@ -344,7 +344,7 @@ fn run_args(values: &Parsed) -> Result<FlowRunArgs, PremanError> {
                 ))
             })?,
         save: !values.flag("no-save"),
-        redis_read_only: defaults.redis_read_only,
+        sql_writes: defaults.sql_writes,
     })
 }
 

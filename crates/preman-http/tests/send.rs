@@ -154,3 +154,19 @@ fn given_refused_port_when_sent_with_callback_then_error_message_is_nodes() {
         [format!("connect ECONNREFUSED 127.0.0.1:{port} undefined")]
     );
 }
+
+#[test]
+fn given_a_method_request_files_refuse_when_sent_then_error_names_the_methods_and_nothing_is_sent()
+{
+    for method in ["SET", " set ", "FLUSHALL", "GET /x HTTP/1.1\\r\\nA: b"] {
+        let (port, received) = server("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        let code = format!(
+            "try {{ await pm.sendRequest({{ url: \"http://127.0.0.1:{port}/agent\", method: \"{method}\" }}); }} \
+             catch (err) {{ console.log(err.message); }}"
+        );
+        let outcome = run(code, Arc::new(Mutex::new(CookieJar::new())));
+        let said = texts(&outcome).join("\n");
+        assert!(said.starts_with("unsupported HTTP method \""), "{said}");
+        assert!(received.lock().unwrap().is_empty(), "{method} was sent");
+    }
+}

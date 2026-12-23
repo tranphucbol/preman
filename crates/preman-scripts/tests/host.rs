@@ -427,6 +427,9 @@ struct FakeHttp {
 }
 
 impl HttpPort for FakeHttp {
+    fn check_method(&self, raw: &str) -> Result<String, PremanError> {
+        Ok(raw.to_owned())
+    }
     fn resolve_url(&self, raw: &str) -> Result<String, PremanError> {
         Ok(if raw.contains("://") {
             raw.to_string()

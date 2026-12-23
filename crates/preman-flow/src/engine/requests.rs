@@ -47,7 +47,7 @@ impl RequestBridge {
             script_timeout_ms: args.script_timeout_ms,
             vars: args.vars.clone(),
             save: args.save,
-            redis_read_only: args.redis_read_only,
+            sql_writes: args.sql_writes,
             ..RunSelectionArgs::default()
         };
         Self {
