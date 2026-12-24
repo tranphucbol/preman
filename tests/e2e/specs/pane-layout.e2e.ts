@@ -99,6 +99,23 @@ function dragDivider(by: number): Promise<boolean> {
   );
 }
 
+/** One pointer event on the divider's middle, `x` and `y` away from it. */
+async function pointer(type: string, x = 0, y = 0): Promise<void> {
+  await browser.execute(
+    (selector: string, name: string, dx: number, dy: number) => {
+      const divider = document.querySelector(selector);
+      if (!divider) return;
+      const box = divider.getBoundingClientRect();
+      const at = { clientX: box.left + box.width / 2 + dx, clientY: box.top + box.height / 2 + dy };
+      divider.dispatchEvent(new PointerEvent(name, { bubbles: true, cancelable: true, ...at }));
+    },
+    DIVIDER,
+    type,
+    x,
+    y,
+  );
+}
+
 async function send(): Promise<void> {
   await $("#request-send").click();
   await expect($("#response-pane[data-status='done']")).toBeDisplayed();
@@ -271,6 +288,23 @@ describe("the response below or beside the request", () => {
       expect(await dragDivider(by)).toBe(true);
       await shareIs(share);
     }
+  });
+
+  it("givenADragUnderWay_whenTheViewChanges_thenItEndsAndNeitherShareJumps", async () => {
+    await open("Login");
+    const height = await requestShare();
+    await choose("beside");
+    const width = await requestShare();
+    await pointer("pointerdown");
+    await expect($(DIVIDER)).toHaveAttribute("data-separator", "active");
+    await invoke("e2e_menu", { id: "toggle-beside" });
+    await shows("below");
+    for (const away of [-200, -300]) await pointer("pointermove", 0, away);
+    await expect($(DIVIDER)).toHaveAttribute("data-separator", "inactive");
+    await pointer("pointerup", 0, -300);
+    await shareIs(height);
+    await choose("beside");
+    await shareIs(width);
   });
 
   it("givenBeside_whenChangingTabs_thenTheOtherTabNeverStandsBelowFirst", async () => {

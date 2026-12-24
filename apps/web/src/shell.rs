@@ -1015,7 +1015,9 @@ pub(crate) fn Handle(
 ) -> Element {
     let islands = use_context::<AppearanceStore>().islands();
     let mut state = use_signal(|| "inactive");
-    let mut last = use_signal(|| None::<f64>);
+    // Where the pointer was, and the axis the drag began along: a boundary that turns under the
+    // pointer ends it, or the other axis' coordinate would be taken for the distance moved.
+    let mut last = use_signal(|| None::<(bool, f64)>);
     let class = match (gutter && islands, column) {
         (true, false) => format!("{HANDLE_GUTTER_PAINT} {HANDLE_GUTTER_ROW}"),
         (true, true) => format!("{HANDLE_GUTTER_PAINT} {HANDLE_GUTTER_COLUMN}"),
@@ -1060,15 +1062,20 @@ pub(crate) fn Handle(
             onpointerdown: move |event| {
                 event.prevent_default();
                 dom::capture_pointer(&event);
-                last.set(Some(along(&event)));
+                last.set(Some((column, along(&event))));
                 state.set("active");
             },
             onpointermove: move |event| {
-                let Some(previous) = *last.peek() else {
+                let Some((began, previous)) = *last.peek() else {
                     return;
                 };
+                if began != column {
+                    last.set(None);
+                    state.set("inactive");
+                    return;
+                }
                 let at = along(&event);
-                last.set(Some(at));
+                last.set(Some((column, at)));
                 on_drag.call(at - previous);
             },
             onpointerup: move |_| {
