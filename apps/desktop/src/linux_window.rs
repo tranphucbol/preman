@@ -166,6 +166,11 @@ impl Area {
         self.width * self.height
     }
 
+    fn holds_the_middle_of(self, other: Self) -> bool {
+        let (x, y) = (other.x + other.width / 2.0, other.y + other.height / 2.0);
+        (self.x..self.x + self.width).contains(&x) && (self.y..self.y + self.height).contains(&y)
+    }
+
     fn shared_with(self, other: Self) -> f64 {
         let along = |start: f64, length: f64, other: f64, others: f64| {
             ((start + length).min(other + others) - start.max(other)).max(0.0)
@@ -176,7 +181,10 @@ impl Area {
 
 /// The monitor a window was stored on. The largest when its place is on none of them, or not known:
 /// the desktop decides then, and a size too large for its choice is made smaller there.
-fn monitor_of(place: Option<(f64, f64)>, size: (f64, f64), monitors: &[Area]) -> Option<Area> {
+///
+/// None when the place is on the X screen and on no monitor GDK knows. GDK leaves out a monitor
+/// without an output, which is how `xrandr` splits a wide screen in two.
+fn monitor_of(place: Option<(f64, f64)>, size: (f64, f64), monitors: &[Area], x_screen: Option<Area>) -> Option<Area> {
     let most = |of: &dyn Fn(Area) -> f64| {
         monitors
             .iter()
@@ -184,16 +192,20 @@ fn monitor_of(place: Option<(f64, f64)>, size: (f64, f64), monitors: &[Area]) ->
             .max_by(|one, other| of(*one).total_cmp(&of(*other)))
             .filter(|monitor| of(*monitor) > 0.0)
     };
-    place
-        .and_then(|(x, y)| {
-            let window = Area {
-                x,
-                y,
-                width: size.0,
-                height: size.1,
-            };
-            most(&|monitor| monitor.shared_with(window))
-        })
+    let window = place.map(|(x, y)| Area {
+        x,
+        y,
+        width: size.0,
+        height: size.1,
+    });
+    if let Some((window, screen)) = window.zip(x_screen)
+        && screen.shared_with(window) >= window.size()
+        && !monitors.iter().any(|monitor| monitor.holds_the_middle_of(window))
+    {
+        return None;
+    }
+    window
+        .and_then(|window| most(&|monitor| monitor.shared_with(window)))
         .or_else(|| most(&Area::size))
 }
 
@@ -223,6 +235,9 @@ const OPENING: Duration = Duration::from_secs(1);
 
 /// How long a window has to stay as it is before that counts as the user's doing.
 const REST: Duration = Duration::from_millis(300);
+
+/// How long a window may take to its place after the window manager gave its word on it.
+const ARRIVAL: Duration = Duration::from_millis(100);
 
 /// Where the user left the window. X11 tells a window its maximised size before it says that the
 /// window is maximised, so what came just before the desktop took the window is not the user's.
@@ -285,7 +300,7 @@ mod on_screen {
     use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
     use webkit2gtk::WebViewExt;
 
-    use super::{ANSWER, AltTap, Area, DoubleClick, Fit, OPENING, Placement, Rested, Shown};
+    use super::{ANSWER, ARRIVAL, AltTap, Area, DoubleClick, Fit, OPENING, Placement, Rested, Shown};
     use crate::store::WindowBounds;
     use crate::window::{MAIN_LABEL, TITLE};
 
@@ -314,6 +329,8 @@ mod on_screen {
         static HANGS: Cell<bool> = const { Cell::new(false) };
         /// The window's place and its size without the shadow, as the user left them.
         static BOUNDS: RefCell<Rested<WindowBounds>> = const { RefCell::new(Rested::NONE) };
+        /// Whether the place is about to be read again.
+        static LOOKS_AGAIN: Cell<bool> = const { Cell::new(false) };
         static FIT: Cell<Option<Fit>> = const { Cell::new(None) };
         /// When the window first came on the screen.
         static OPENED: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -361,10 +378,27 @@ mod on_screen {
             .collect();
         // Every window on Wayland is told it is at 0,0.
         let place = place.filter(|_| !display.backend().is_wayland());
-        let screen = super::monitor_of(place, stored, &monitors).map(|area| (area.width, area.height));
+        let x_screen = gdk::Screen::default().map(|screen| Area {
+            x: 0.0,
+            y: 0.0,
+            width: screen.width().into(),
+            height: screen.height().into(),
+        });
+        let screen = super::monitor_of(place, stored, &monitors, x_screen).map(|area| (area.width, area.height));
         let size = super::fitted_size(stored, least, screen);
         FIT.set(Fit::of(stored, size));
         size
+    }
+
+    /// Puts the window where the user left it. tauri does so while it builds the window, when there
+    /// is no shadow around it yet, so the shadow's corner lands there and not the window's.
+    pub fn put(window: &WebviewWindow<impl Runtime>, (x, y): (f64, f64)) -> tauri::Result<()> {
+        let gtk_window = window.gtk_window()?;
+        // Wayland tells no window its place and takes none.
+        if !gtk_window.display().backend().is_wayland() {
+            gtk_window.move_(x as i32, y as i32);
+        }
+        Ok(())
     }
 
     /// The frame of a window not built yet, for the page's first paint: it opens free and focused,
@@ -415,6 +449,19 @@ mod on_screen {
         BOUNDS.replace(Rested::NONE);
         OPENED.take();
         gtk_window.connect_size_allocate(|gtk_window, _| observe(gtk_window));
+        // The window manager's word on the place, which comes without a new size. Openbox gives it
+        // while the window is still on its way there, with no word after it, so it is read again.
+        gtk_window.connect_configure_event(|gtk_window, _| {
+            observe(gtk_window);
+            if !LOOKS_AGAIN.replace(true) {
+                let gtk_window = gtk_window.clone();
+                glib::timeout_add_local_once(ARRIVAL, move || {
+                    LOOKS_AGAIN.set(false);
+                    observe(&gtk_window);
+                });
+            }
+            false
+        });
         FILL.take();
         // On the content and not the window: tao clears a transparent window in a handler of its own,
         // connected after this one.
@@ -459,6 +506,13 @@ mod on_screen {
             if ALT.with_borrow_mut(|alt| alt.released(is_alt(event))) {
                 run(&app, APP_MENU);
             }
+            Propagation::Proceed
+        });
+        // A window manager that takes Alt and a press for itself takes the pointer with it, and that
+        // is all the window hears of the press.
+        gtk_window.add_events(gdk::EventMask::LEAVE_NOTIFY_MASK);
+        gtk_window.connect_leave_notify_event(|_, _| {
+            ALT.take();
             Propagation::Proceed
         });
         let app = window.app_handle().clone();
@@ -650,11 +704,8 @@ mod on_screen {
             |bounds| (bounds.width as i32, bounds.height as i32),
         );
         gtk_window.resize(width, height);
-        // Wayland tells no window its place and takes none.
-        if let Some((x, y)) = left.and_then(|bounds| bounds.x.zip(bounds.y))
-            && !gtk_window.display().backend().is_wayland()
-        {
-            gtk_window.move_(x as i32, y as i32);
+        if let Some(place) = left.and_then(|bounds| bounds.x.zip(bounds.y)) {
+            put(window, place)?;
         }
         if shown {
             gtk_window.show();
@@ -707,13 +758,11 @@ mod on_screen {
     /// Notes how the window is. A minimised one, or one off the screen, is not how it should reopen.
     fn observe(gtk_window: &gtk::ApplicationWindow) {
         let state = state(gtk_window);
-        let Some(surface) = gtk_window.window() else {
-            return;
-        };
         if !gtk_window.is_mapped() || state.contains(WindowState::ICONIFIED) {
             return;
         }
-        let ((x, y), (width, height)) = (surface.root_origin(), gtk_window.size());
+        // GTK's place and not the surface's, which has the shadow around the window in it.
+        let ((x, y), (width, height)) = (gtk_window.position(), gtk_window.size());
         let opened = OPENED.get().unwrap_or_else(Instant::now);
         OPENED.set(Some(opened));
         if let Some(fit) = FIT.get()
@@ -953,13 +1002,37 @@ mod tests {
     fn given_two_monitors_when_a_window_is_opened_then_the_one_it_was_on_limits_it() {
         let both = [LAPTOP, DESK];
         let large = (2200.0, 1200.0);
-        assert_eq!(monitor_of(Some((1400.0, 100.0)), large, &both), Some(DESK));
-        assert_eq!(monitor_of(Some((1200.0, 100.0)), large, &both), Some(DESK));
-        assert_eq!(monitor_of(Some((100.0, 100.0)), (900.0, 600.0), &both), Some(LAPTOP));
-        assert_eq!(monitor_of(None, large, &both), Some(DESK));
-        assert_eq!(monitor_of(Some((9000.0, 100.0)), large, &both), Some(DESK));
-        assert_eq!(monitor_of(Some((1400.0, 100.0)), large, &[LAPTOP]), Some(LAPTOP));
-        assert_eq!(monitor_of(None, large, &[]), None);
+        assert_eq!(monitor_of(Some((1400.0, 100.0)), large, &both, None), Some(DESK));
+        assert_eq!(monitor_of(Some((1200.0, 100.0)), large, &both, None), Some(DESK));
+        assert_eq!(
+            monitor_of(Some((100.0, 100.0)), (900.0, 600.0), &both, None),
+            Some(LAPTOP)
+        );
+        assert_eq!(monitor_of(None, large, &both, None), Some(DESK));
+        assert_eq!(monitor_of(Some((9000.0, 100.0)), large, &both, None), Some(DESK));
+        assert_eq!(monitor_of(Some((1400.0, 100.0)), large, &[LAPTOP], None), Some(LAPTOP));
+        assert_eq!(monitor_of(None, large, &[], None), None);
+    }
+
+    #[test]
+    fn given_a_screen_split_by_xrandr_when_a_window_was_on_the_part_gdk_leaves_out_then_nothing_limits_it() {
+        let split = Some(Area {
+            x: 0.0,
+            y: 0.0,
+            width: 3840.0,
+            height: 1440.0,
+        });
+        let large = (2200.0, 1200.0);
+        assert_eq!(monitor_of(Some((1400.0, 60.0)), large, &[LAPTOP], split), None);
+        assert_eq!(
+            monitor_of(Some((100.0, 100.0)), (900.0, 600.0), &[LAPTOP], split),
+            Some(LAPTOP)
+        );
+        // The screen shrinks when the monitor is unplugged.
+        assert_eq!(
+            monitor_of(Some((1400.0, 60.0)), large, &[LAPTOP], Some(LAPTOP)),
+            Some(LAPTOP)
+        );
     }
 
     #[test]

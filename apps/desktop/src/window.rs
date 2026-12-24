@@ -180,6 +180,9 @@ pub fn create<R: Runtime>(
             crate::on_menu,
             crate::page_answers,
         )?;
+        if let Some(place) = bounds.x.zip(bounds.y) {
+            linux_window::put(&window, place)?;
+        }
         crate::gtk_chrome::paint(&window, &painted)?;
     }
     Ok(window)
