@@ -227,17 +227,11 @@ impl Fit {
     }
 }
 
-/// How long the page may leave a question open before it counts as hanging.
-const ANSWER: Duration = Duration::from_secs(3);
-
 /// How long the desktop may still change the size a window opens with.
 const OPENING: Duration = Duration::from_secs(1);
 
 /// How long a window has to stay as it is before that counts as the user's doing.
 const REST: Duration = Duration::from_millis(300);
-
-/// How long a window may take to its place after the window manager gave its word on it.
-const ARRIVAL: Duration = Duration::from_millis(100);
 
 /// Where the user left the window. X11 tells a window its maximised size before it says that the
 /// window is maximised, so what came just before the desktop took the window is not the user's.
@@ -319,7 +313,7 @@ pub use on_screen::*;
 #[cfg(target_os = "linux")]
 mod on_screen {
     use std::cell::{Cell, RefCell};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use gtk::gdk;
     use gtk::gdk::{ModifierType, WindowState};
@@ -332,7 +326,7 @@ mod on_screen {
     use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
     use webkit2gtk::WebViewExt;
 
-    use super::{ANSWER, ARRIVAL, AltTap, Area, DoubleClick, Fit, Next, OPENING, Placement, Rested, Return, Shown};
+    use super::{AltTap, Area, DoubleClick, Fit, Next, OPENING, Placement, Rested, Return, Shown};
     use crate::store::WindowBounds;
     use crate::window::{MAIN_LABEL, TITLE};
 
@@ -344,6 +338,10 @@ mod on_screen {
     const EDIT_MENU: &str = "Edit";
     /// The class GTK gives a window whose frame it draws itself.
     const GTK_FRAME: &str = "csd";
+    /// How long the page may leave a question open before it counts as hanging.
+    const ANSWER: Duration = Duration::from_secs(3);
+    /// How long a window may take to its place after the window manager gave its word on it.
+    const ARRIVAL: Duration = Duration::from_millis(100);
     /// The states in which the desktop decides the window's size and not the user.
     const TAKEN: WindowState = WindowState::MAXIMIZED
         .union(WindowState::TILED)
