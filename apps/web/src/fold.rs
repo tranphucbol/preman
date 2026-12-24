@@ -7,6 +7,7 @@
 
 use dioxus::prelude::*;
 
+use crate::hooks::use_effect;
 use crate::{dom, motion};
 
 #[derive(Clone, Copy)]

@@ -1,0 +1,4 @@
+disallowed-methods = [
+  { path = "dioxus_hooks::use_effect", reason = "each call compiles its own copy; use crate::hooks::use_effect" },
+  { path = "dioxus_hooks::use_future", reason = "each call compiles its own copy; use crate::hooks::use_future" },
+]

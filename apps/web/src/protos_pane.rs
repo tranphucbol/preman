@@ -12,6 +12,7 @@ use protocol::{
 };
 
 use crate::controls::{Banner, BannerPresence, BannerTone, Button, IconButton, Tier, Variant, tone_tag};
+use crate::hooks::use_effect;
 use crate::icons::{self, CARET_SIZE, ICON_SIZE, glyph};
 use crate::model::protos::{
     CHECKING_LABEL, IN_WORKSPACE_LABEL, LINK_REASON, LinkState, MISSING_LABEL, OpenAt, SpecFlags, UNLINK_LABEL,

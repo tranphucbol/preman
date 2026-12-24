@@ -22,6 +22,7 @@ use crate::flow_editor::{
 };
 use crate::flow_packet::{PacketValue, packet_shown};
 use crate::flow_pick::{self, PathPicker, UseMenu};
+use crate::hooks::use_effect;
 use crate::icons::{self, ICON_SIZE, MARK_SIZE, glyph};
 use crate::menu::{ContextMenu, Entry};
 use crate::method::{

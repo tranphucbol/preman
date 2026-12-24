@@ -17,6 +17,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::Closure;
 
 use crate::controls::{Field, Tier, Variant, button_class};
+use crate::hooks::use_effect;
 use crate::icons::{self, glyph};
 use crate::model::tokens::{Slot, Target, TokenState, could_have_tokens, find_tokens, slots, token_at, token_state};
 use crate::popover;

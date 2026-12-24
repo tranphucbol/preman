@@ -7,6 +7,7 @@ use protocol::session::{Layout, SidebarSections};
 
 use crate::bridge;
 use crate::dom;
+use crate::hooks::use_effect;
 
 /// `App.tsx`'s `SIDEBAR_OPEN`, `SIDEBAR_MIN` and `SIDEBAR_MAX`, as shares of the row.
 pub const SIDEBAR_DEFAULT: f64 = 0.22;

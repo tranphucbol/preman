@@ -15,6 +15,7 @@ use protocol::{FieldEdit, SessionTab};
 
 use crate::bridge;
 use crate::dom;
+use crate::hooks::use_effect;
 use crate::model::tabs::SubTab;
 use crate::session::SessionStore;
 use crate::workspace::WorkspaceStore;

@@ -9,6 +9,7 @@ use protocol::history::{HistorySettings, HistoryStatus};
 use crate::bridge;
 use crate::controls::{Button, Switch, Tier, Variant};
 use crate::history_pane::HistoryFeed;
+use crate::hooks::use_effect;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::model::body::format_bytes;
 use crate::model::history::{BYTES_PER_MB, megabytes, parse_entries, parse_megabytes};

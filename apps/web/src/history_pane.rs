@@ -19,6 +19,7 @@ use crate::controls::{
 };
 use crate::dom;
 use crate::editor::CodeEditor;
+use crate::hooks::{use_effect, use_future};
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::method::{GRPC_CLASS, GRPC_LABEL, method_class};
 use crate::model::body::language_for;

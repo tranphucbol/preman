@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::bridge;
 use crate::dom;
 use crate::editor;
+use crate::hooks::{use_effect, use_future};
 use crate::layout::LayoutStore;
 use crate::model::agents::{self, apply_edits, revision};
 use crate::session::{self, SessionStore};

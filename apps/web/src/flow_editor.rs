@@ -25,6 +25,7 @@ use crate::flow_inspector::Inspector;
 use crate::flow_panels::{OutlinePanel, SettingsPanel, VariablesPanel};
 use crate::flow_problems::{ProblemsPopover, try_run};
 use crate::flow_toolbar::Toolbar;
+use crate::hooks::use_effect;
 use crate::icons::{self, ICON_SIZE, MARK_SIZE, glyph};
 use crate::menu::{ContextMenu, Entry};
 use crate::model::flow::edit::{Draft, new_id, starting};

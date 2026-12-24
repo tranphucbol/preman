@@ -11,6 +11,7 @@ use protocol::session::{DiagnosticsInfo, LogBatch, LogLine, ResourceSample};
 use crate::bridge;
 use crate::controls::{Button, CopyButton, CopyRead, IconButton, Tier, Variant, button_class};
 use crate::dom;
+use crate::hooks::{use_effect, use_future};
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::model::log::{
     LOG_HEIGHT_DEFAULT, LOG_HEIGHT_MIN, LogSegment, format_clock, level_class, level_name, matching_lines, remember,

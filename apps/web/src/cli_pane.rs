@@ -7,6 +7,7 @@ use protocol::cli::CliView;
 
 use crate::bridge;
 use crate::controls::{Button, CopyButton, CopyRead, Tier, Variant};
+use crate::hooks::use_future;
 use crate::model::cli::{CliTone, UPDATED_WITH_APP, cli_headline};
 use crate::settings::{PANEL, SettingRow, ViewFailure};
 

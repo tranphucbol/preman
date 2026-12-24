@@ -20,6 +20,7 @@ use crate::connections::{self, ResolvedRows};
 use crate::controls::{Button, CopyButton, CopyRead, Field, IconButton, Labelled, Switch, Variant};
 use crate::dom;
 use crate::editor::{self, CodeEditor, EditorEvent, FormatReply};
+use crate::hooks::use_effect;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::model::body::CodeLanguage;
 use crate::model::kafka::{number_or_text, text_or_absent};

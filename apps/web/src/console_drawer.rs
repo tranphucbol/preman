@@ -7,6 +7,7 @@ use protocol::{ConsoleLevel, ConsoleLine, HeaderPairs, SentRequest, SideRequestR
 
 use crate::controls::{CopyButton, CopyRead, IconButton};
 use crate::dom;
+use crate::hooks::use_effect;
 use crate::icons::{self, CARET_SIZE, ICON_SIZE, glyph};
 use crate::model::body::format_bytes;
 use crate::model::format::stringify_pretty;
