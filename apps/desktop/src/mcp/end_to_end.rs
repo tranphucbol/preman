@@ -786,6 +786,81 @@ fn given_a_flow_with_a_sql_write_when_an_agent_runs_it_then_the_write_is_refused
     );
 }
 
+/// Set by hand, as in `crates/preman-sql/tests/live.rs`.
+const MARIADB_URL: &str = "PREMAN_SQL_MARIADB_URL";
+const READ_ONLY: &str = "and this request is read-only";
+
+/// Runs `sql` against the connection `live` as an agent does: a draft with writes turned on.
+fn run_as_agent(serving: &Serving, sql: &str) -> Value {
+    let text = format!(
+        "$kind: sql-request\nname: Missing Column\nconnection: live\nquery: {}\nsettings:\n  mutationsEnabled: true\n",
+        json!(sql)
+    );
+    let (written, error) = serving.tool(
+        "write_request",
+        json!({ "request": "shop/Missing Column", "text": text }),
+    );
+    assert!(!error, "{written}");
+    let (run, error) = serving.tool(
+        "run",
+        json!({ "request": "shop/Missing Column", "environment": "local", "wait_seconds": 30 }),
+    );
+    assert!(!error, "{run}");
+    run
+}
+
+#[test]
+#[ignore = "needs a live MariaDB; set PREMAN_SQL_MARIADB_URL"]
+fn given_mariadb_when_an_agent_sends_writes_in_its_own_syntax_then_reads_run_and_none_gets_through() {
+    let Ok(url) = std::env::var(MARIADB_URL) else {
+        return;
+    };
+    let (dir, root) = fixture_named("sql-ws");
+    std::fs::write(
+        dir.path().join(".postman/connections.yaml"),
+        format!("live:\n  url: {url}\n"),
+    )
+    .unwrap();
+    let serving = serving_in(true, (dir, root));
+
+    for read in [
+        "SELECT VERSION()",
+        "SHOW TABLES",
+        "WITH x AS (SELECT 1 AS n) SELECT n FROM x",
+        "EXPLAIN SELECT 1",
+        "SELECT /*M!100100 SQL_NO_CACHE */ 1",
+    ] {
+        let run = run_as_agent(&serving, read);
+        assert_eq!(run["exitCode"], 0, "{read}: {run}");
+    }
+    for write in [
+        "CREATE TABLE preman_agent (id INT)",
+        "/*! CREATE TABLE preman_agent (id INT) */",
+        "/*M! CREATE TABLE preman_agent (id INT) */",
+        "/*M!100100 CREATE TABLE preman_agent (id INT) */",
+        "SET STATEMENT max_statement_time = 5 FOR CREATE TABLE preman_agent (id INT)",
+        "EXECUTE IMMEDIATE 'CREATE TABLE preman_agent (id INT)'",
+        "EXECUTE IMMEDIATE 'BEGIN NOT ATOMIC CREATE TABLE preman_agent (id INT); END'",
+        "CREATE SEQUENCE preman_agent",
+        "ANALYZE DELETE FROM preman_agent",
+        "INSERT INTO preman_agent VALUES (1) RETURNING id",
+        "DELETE FROM preman_agent RETURNING id",
+        "SELECT 1 INTO OUTFILE '/tmp/preman_agent'",
+        "SELECT 1 /*M! INTO OUTFILE '/tmp/preman_agent' */",
+    ] {
+        let run = run_as_agent(&serving, write);
+        assert_eq!(run["exitCode"], 3, "{write}: {run}");
+        let message = run["requests"][0]["failure"]["message"].as_str().unwrap();
+        assert!(message.ends_with(READ_ONLY), "{write}: {message}");
+    }
+    let left = run_as_agent(
+        &serving,
+        "SELECT COUNT(*) AS n FROM information_schema.tables WHERE table_name = 'preman_agent'",
+    );
+    let rows = left["requests"][0]["body"]["text"].as_str().unwrap();
+    assert!(rows.contains("\"rows\":[[0]]"), "{left}");
+}
+
 #[test]
 fn given_a_flow_name_that_is_not_there_when_run_then_the_flows_are_named() {
     let serving = serving_in(false, http_fixture());

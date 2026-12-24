@@ -12,9 +12,10 @@ use preman_errors::{Exit, PremanError, SourceLocation};
 use serde_json::Value;
 
 use crate::bind::Param;
+use crate::login::log_in;
 use crate::probe::{CertCheck, TlsFacts, engine_label, host_of};
-use crate::statement::{Refusal, refusal};
-use crate::tidb::{Kill, kill_for, server_label, tidb_version};
+use crate::statement::{Refusal, moves_a_sequence, refusal};
+use crate::tidb::{Kill, is_mariadb, kill_for, server_label, tidb_version};
 use crate::value::{self, Collector};
 use crate::{
     Column, Decision, Dialect, Ending, Finish, Query, SqlResult, Stop, WriteMode, ending_for,
@@ -26,14 +27,21 @@ const MYSQL_SCHEME: &str = "mysql";
 const SSL_MODE_PARAMS: [&str; 2] = ["ssl-mode", "sslmode"];
 /// MySQL's charset number for binary strings: such a column's bytes are not text.
 const BINARY_CHARSET: u16 = 63;
-/// The server ended the statement at `max_execution_time`, or a kill interrupted it.
-const TIMEOUT_CODES: [u16; 2] = [3024, 1317];
+/// The server ended the statement at `max_execution_time` or at MariaDB's `max_statement_time`, or
+/// a kill interrupted it.
+const TIMEOUT_CODES: [u16; 3] = [3024, 1969, 1317];
+/// The server does not have the variable a `SET` names.
+const UNKNOWN_VARIABLE_CODE: u16 = 1193;
+const MS_PER_SECOND: u64 = 1000;
 /// How long a kill on a second connection may take before preman stops waiting for it.
 const KILL_TIMEOUT: Duration = Duration::from_secs(2);
 /// The server knows the statement but does not prepare its kind.
 const NOT_PREPARABLE_CODE: u16 = 1295;
 /// The session variable and the prepared statement that check a read-only text.
 const CHECK_NAME: &str = "preman_check";
+/// Ends the transaction the check ran in. A server whose `completion_type` is not the default would
+/// close the connection or open another transaction after a bare `ROLLBACK`.
+const END_CHECK: &str = "ROLLBACK AND NO CHAIN NO RELEASE";
 /// The byte in front of a query's text that says the message is a query.
 const COMMAND_BYTES: u64 = 1;
 /// Makes a session read and print UTF-8, which is all preman sends, whatever `init_connect` or the
@@ -49,6 +57,8 @@ const TYPE_PREFIX: &str = "MYSQL_TYPE_";
 const VERSION_PROBE: &str = "SELECT VERSION()";
 /// The same, with the session's TLS version, when TLS is on.
 const VERSION_AND_TLS_PROBE: &str = "SELECT VERSION(), (SELECT VARIABLE_VALUE FROM performance_schema.session_status WHERE VARIABLE_NAME = 'Ssl_version')";
+/// The TLS version on MariaDB, whose `performance_schema` is off and empty by default.
+const MARIADB_TLS_PROBE: &str = "SHOW SESSION STATUS LIKE 'Ssl_version'";
 
 /// MySQL makes up a login method for a user it does not know, so that nobody can tell which exist.
 const UNSUPPORTED_LOGIN: &str = "MySQL asked for a login method preman does not support. It also does this for a user that does not exist, so check the user name.";
@@ -137,7 +147,7 @@ pub(crate) async fn execute<F: Finish>(
     let opts = options(query)?;
     let mut conn = stop
         .guard(async {
-            Conn::new(opts.clone())
+            log_in(&opts)
                 .await
                 .map_err(|error| not_connected(&error, query))
         })
@@ -186,8 +196,8 @@ pub(crate) async fn execute<F: Finish>(
 }
 
 /// A connection test (record 134): connect, read the version, and with TLS on the session's TLS
-/// version in the same statement, then close. A server without `performance_schema` gets the
-/// version alone.
+/// version in the same statement, then close. MariaDB is asked for the TLS version on its own; any
+/// other server without `performance_schema` gets the version alone.
 pub(crate) async fn probe(
     query: &Query,
     stop: &mut Stop<'_>,
@@ -196,7 +206,7 @@ pub(crate) async fn probe(
     let opts = options(query)?;
     let mut conn = stop
         .guard(async {
-            Conn::new(opts)
+            log_in(&opts)
                 .await
                 .map_err(|error| connect_failure(&error, query))
         })
@@ -210,17 +220,24 @@ pub(crate) async fn probe(
                     .map_err(|error| connect_failure(&error, query))?;
                 return Ok((version.unwrap_or_default(), None));
             }
-            match conn
+            let (version, tls_version) = match conn
                 .query_first::<(String, Option<String>), _>(VERSION_AND_TLS_PROBE)
                 .await
             {
-                Ok(row) => Ok(row.unwrap_or_default()),
+                Ok(row) => row.unwrap_or_default(),
                 Err(_) => conn
                     .query_first::<String, _>(VERSION_PROBE)
                     .await
                     .map(|version| (version.unwrap_or_default(), None))
-                    .map_err(|error| connect_failure(&error, query)),
+                    .map_err(|error| connect_failure(&error, query))?,
+            };
+            if tls_version.is_some() || !is_mariadb(&version) {
+                return Ok((version, tls_version));
             }
+            let status = conn
+                .query_first::<(String, String), _>(MARIADB_TLS_PROBE)
+                .await;
+            Ok((version, status.ok().flatten().map(|(_, value)| value)))
         })
         .await?;
     let _ = conn.disconnect().await;
@@ -289,6 +306,9 @@ async fn statement(
         match refusal(&query.bound.sql) {
             Some(Refusal::Write) => return Err(refused_write()),
             Some(Refusal::Comment(comment)) => return Err(refused_comment(comment)),
+            None if tidb_version(version).is_some() && moves_a_sequence(&query.bound.sql) => {
+                return Err(refused_write());
+            }
             None => {}
         }
     }
@@ -306,25 +326,16 @@ async fn send(
     let server = server_label(version);
     let tidb = tidb_version(version).is_some();
     let sql = &query.bound.sql;
-    if timeout_ms > 0 {
-        conn.query_drop(format!("SET SESSION max_execution_time = {timeout_ms}"))
+    let limit = if timeout_ms > 0 {
+        limit_time(conn, version, timeout_ms)
             .await
-            .map_err(|error| fail(error, &server))?;
-    }
+            .map_err(|error| fail(error, &server))?
+    } else {
+        None
+    };
     if query.settings.row_limit > 0 {
         let cap = query.settings.row_limit + ROW_LIMIT_PADDING;
         conn.query_drop(format!("SET SESSION sql_select_limit = {cap}"))
-            .await
-            .map_err(|error| fail(error, &server))?;
-    }
-    // Before the transaction, whose start clears the warnings the prepare may leave.
-    if query.write == WriteMode::ReadOnly && query.bound.params.is_empty() {
-        let check = prepare_only(sql);
-        // Sending a longer message would fail as if the server had gone away.
-        if check.len() as u64 + COMMAND_BYTES >= max_packet {
-            return Err(refused_too_long(sql.len(), max_packet));
-        }
-        holds_one_statement(conn, check)
             .await
             .map_err(|error| fail(error, &server))?;
     }
@@ -334,9 +345,21 @@ async fn send(
     } else {
         "START TRANSACTION"
     };
-    conn.query_drop(begin)
-        .await
-        .map_err(|error| fail(error, &server))?;
+    if query.write == WriteMode::ReadOnly && query.bound.params.is_empty() {
+        let check = format!("{begin}; {}", prepare_only(sql));
+        // Sending a longer message would fail as if the server had gone away.
+        if check.len() as u64 + COMMAND_BYTES >= max_packet {
+            return Err(refused_too_long(sql.len(), max_packet));
+        }
+        holds_one_statement(conn, check)
+            .await
+            .map_err(|error| fail(error, &server))?;
+        // A new transaction, whose start clears the warnings the prepare may have left.
+        conn.query_drop(format!("{END_CHECK}; {begin}")).await
+    } else {
+        conn.query_drop(begin).await
+    }
+    .map_err(|error| fail(error, &server))?;
     let collected = if query.bound.params.is_empty() {
         let result = conn
             .query_iter(sql.as_str())
@@ -353,6 +376,12 @@ async fn send(
     };
     let (columns, rows, rows_affected, truncated) =
         collected.map_err(|error| fail(error, &server))?;
+    // The timeout is the statement's. MariaDB would hold a commit to it too, which MySQL does not.
+    if limit == Some(TimeLimit::MaxStatementTime) && query.write != WriteMode::ReadOnly {
+        conn.query_drop("SET SESSION max_statement_time = DEFAULT")
+            .await
+            .map_err(|error| fail(error, &server))?;
+    }
     Ok(SqlResult {
         dialect: Dialect::Mysql,
         server,
@@ -365,12 +394,63 @@ async fn send(
     })
 }
 
-/// Sends `check`, the [`prepare_only`] message of a text, and fails unless the server itself reads
-/// that text as one statement. mysql_async lets every text query hold several and cannot turn that
-/// off, so a second one the classification missed would run. A prepare takes one only, and the
-/// statement itself waits for its execute; TiDB does run the subqueries that name no outer column
-/// while it prepares, so those run twice. The text is sent as text all the same, for the values the
-/// two protocols print differently.
+/// The variable a server ends a slow statement by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TimeLimit {
+    /// MySQL and TiDB, in milliseconds. MySQL holds only a `SELECT` to it.
+    MaxExecutionTime,
+    /// MariaDB, in seconds. It holds every statement to it, writes and commits included.
+    MaxStatementTime,
+}
+
+impl TimeLimit {
+    /// The likelier one first. A version string can be made up, by a proxy or by MariaDB's own
+    /// `--version`, so it only decides which one is asked for first.
+    fn candidates(version: &str) -> [Self; 2] {
+        if is_mariadb(version) {
+            [Self::MaxStatementTime, Self::MaxExecutionTime]
+        } else {
+            [Self::MaxExecutionTime, Self::MaxStatementTime]
+        }
+    }
+
+    fn set(self, timeout_ms: u64) -> String {
+        match self {
+            Self::MaxExecutionTime => format!("SET SESSION max_execution_time = {timeout_ms}"),
+            Self::MaxStatementTime => format!(
+                "SET SESSION max_statement_time = {}.{:03}",
+                timeout_ms / MS_PER_SECOND,
+                timeout_ms % MS_PER_SECOND
+            ),
+        }
+    }
+}
+
+/// Has the server itself end a statement at `timeout_ms`, and says by which variable. A server that
+/// knows neither still runs the statement: [`Stop`] ends that one a moment later, with a kill from a
+/// second connection, so the request keeps its timeout.
+async fn limit_time(
+    conn: &mut Conn,
+    version: &str,
+    timeout_ms: u64,
+) -> Result<Option<TimeLimit>, mysql_async::Error> {
+    for limit in TimeLimit::candidates(version) {
+        match conn.query_drop(limit.set(timeout_ms)).await {
+            Ok(()) => return Ok(Some(limit)),
+            Err(mysql_async::Error::Server(error)) if error.code == UNKNOWN_VARIABLE_CODE => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
+/// Sends `check`, a transaction's start and the [`prepare_only`] of a text, and fails unless the
+/// server itself reads that text as one statement. mysql_async lets every text query hold several
+/// and cannot turn that off, so a second one the classification missed would run. A prepare takes
+/// one only, and the statement itself waits for its execute. A server may work out a part of the
+/// text while it prepares it, as TiDB does with the subqueries that name no outer column, so the
+/// prepare stands in a transaction like the statement's own. The text is sent as text all the same,
+/// for the values the two protocols print differently.
 async fn holds_one_statement(conn: &mut Conn, check: String) -> Result<(), mysql_async::Error> {
     match conn.query_drop(check).await {
         Err(mysql_async::Error::Server(error)) if error.code == NOT_PREPARABLE_CODE => Ok(()),
@@ -523,7 +603,7 @@ async fn kill(opts: &Opts, server_version: &str, connection_id: u64) {
         return;
     };
     let attempt = async {
-        if let Ok(mut killer) = Conn::new(opts.clone()).await {
+        if let Ok(mut killer) = log_in(opts).await {
             let _ = killer.query_drop(sql).await;
             let _ = killer.disconnect().await;
         }
@@ -589,6 +669,9 @@ fn error_position(message: &str) -> Option<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::{TcpListener, TcpStream};
+
     use super::*;
 
     #[test]
@@ -625,6 +708,199 @@ mod tests {
     }
 
     #[test]
+    fn given_a_version_when_a_time_limit_is_chosen_then_the_servers_own_variable_comes_first() {
+        for (version, first) in [
+            ("8.4.3", "SET SESSION max_execution_time = 1500"),
+            (
+                "8.0.11-TiDB-v8.5.1",
+                "SET SESSION max_execution_time = 1500",
+            ),
+            ("10.11.20-MariaDB", "SET SESSION max_statement_time = 1.500"),
+            (
+                "5.5.5-10.11.20-MariaDB-log",
+                "SET SESSION max_statement_time = 1.500",
+            ),
+        ] {
+            let [likelier, other] = TimeLimit::candidates(version);
+            assert_eq!(likelier.set(1_500), first, "{version}");
+            assert_ne!(likelier, other, "{version}");
+        }
+        assert_eq!(
+            TimeLimit::MaxStatementTime.set(7),
+            "SET SESSION max_statement_time = 0.007"
+        );
+    }
+
+    /// A server's answer that all went well, and the greeting it opens a connection with.
+    const OK: &[u8] = &[0, 0, 0, 2, 0, 0, 0];
+    const GREETING: &[u8] = b"\x0a8.4.3\0\x01\0\0\0saltsalt\0\x01\xa2\x2d\x02\0\x08\0\x15\
+          \0\0\0\0\0\0\0\0\0\0saltsaltsalt\0mysql_native_password\0";
+
+    async fn put(stream: &mut TcpStream, sequence: u8, payload: &[u8]) {
+        let length = u32::try_from(payload.len()).unwrap().to_le_bytes();
+        let head = [length[0], length[1], length[2], sequence];
+        stream.write_all(&[&head, payload].concat()).await.unwrap();
+    }
+
+    async fn take(stream: &mut TcpStream) -> Option<Vec<u8>> {
+        let mut head = [0; 4];
+        stream.read_exact(&mut head).await.ok()?;
+        let length = u32::from_le_bytes([head[0], head[1], head[2], 0]);
+        let mut payload = vec![0; length as usize];
+        stream.read_exact(&mut payload).await.ok()?;
+        Some(payload)
+    }
+
+    fn fake_options(port: u16) -> OptsBuilder {
+        // With both sizes given, mysql_async asks the server nothing of its own.
+        OptsBuilder::default()
+            .ip_or_hostname("127.0.0.1")
+            .tcp_port(port)
+            .prefer_socket(false)
+            .user(Some("shop"))
+            .pass(Some("pw"))
+            .max_allowed_packet(Some(1024 * 1024))
+            .wait_timeout(Some(60))
+    }
+
+    /// Just enough of a MySQL server to answer `SET`: it has only the variables in `knows`. Returns
+    /// a connection to it and the statements it got, once that connection is closed.
+    async fn server_with(
+        knows: &'static [&'static str],
+    ) -> (Conn, tokio::task::JoinHandle<Vec<String>>) {
+        const COM_QUERY: u8 = 3;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            put(&mut stream, 0, GREETING).await;
+            take(&mut stream).await.unwrap();
+            put(&mut stream, 2, OK).await;
+            let mut statements = Vec::new();
+            while let Some(command) = take(&mut stream).await {
+                if command[0] != COM_QUERY {
+                    break;
+                }
+                let sql = String::from_utf8(command[1..].to_vec()).unwrap();
+                if knows.iter().any(|name| sql.contains(name)) {
+                    put(&mut stream, 1, OK).await;
+                } else {
+                    let error = [
+                        &[0xff][..],
+                        &UNKNOWN_VARIABLE_CODE.to_le_bytes(),
+                        b"#HY000no",
+                    ];
+                    put(&mut stream, 1, &error.concat()).await;
+                }
+                statements.push(sql);
+            }
+            statements
+        });
+        (Conn::new(fake_options(port)).await.unwrap(), server)
+    }
+
+    #[tokio::test]
+    async fn given_a_server_without_a_variable_when_time_is_limited_then_the_other_one_is_tried() {
+        const MYSQL_SETS: &str = "SET SESSION max_execution_time = 1500";
+        const MARIADB_SETS: &str = "SET SESSION max_statement_time = 1.500";
+        for (version, knows, limit, sent) in [
+            (
+                "8.4.3",
+                &["max_execution_time"][..],
+                Some(TimeLimit::MaxExecutionTime),
+                &[MYSQL_SETS][..],
+            ),
+            (
+                "10.11.20-MariaDB",
+                &["max_statement_time"],
+                Some(TimeLimit::MaxStatementTime),
+                &[MARIADB_SETS],
+            ),
+            // The version string of a proxy, or one the server was told to give.
+            (
+                "8.0.30",
+                &["max_statement_time"],
+                Some(TimeLimit::MaxStatementTime),
+                &[MYSQL_SETS, MARIADB_SETS],
+            ),
+            (
+                "10.11.20-MariaDB",
+                &["max_execution_time"],
+                Some(TimeLimit::MaxExecutionTime),
+                &[MARIADB_SETS, MYSQL_SETS],
+            ),
+            ("5.6.51", &[], None, &[MYSQL_SETS, MARIADB_SETS]),
+        ] {
+            let (mut conn, server) = server_with(knows).await;
+            let limited = limit_time(&mut conn, version, 1_500).await;
+            assert_eq!(limited.unwrap(), limit, "{version}, {knows:?}");
+            conn.disconnect().await.unwrap();
+            assert_eq!(server.await.unwrap(), sent, "{version}, {knows:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn given_a_login_of_mariadbs_own_when_the_server_asks_for_it_then_the_client_answers() {
+        const SWITCH: u8 = 0xfe;
+        const NONCE: [u8; 32] = [7; 32];
+        const PARSEC_SALT: &[u8] = b"P\x00saltsaltsaltsaltsa";
+        for (plugin, salt, password, proof) in [
+            ("client_ed25519", None, "pw", 64),
+            ("parsec", Some(PARSEC_SALT), "pw", 96),
+            // The driver gives up in the middle of the first login, so there is a second one.
+            ("parsec", Some(PARSEC_SALT), "", 96),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                loop {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    put(&mut stream, 0, GREETING).await;
+                    take(&mut stream).await.unwrap();
+                    let switch = [&[SWITCH], plugin.as_bytes(), &[0], &NONCE].concat();
+                    put(&mut stream, 2, &switch).await;
+                    let mut answer = take(&mut stream).await.unwrap();
+                    let mut sequence = 4;
+                    if let Some(salt) = salt {
+                        assert!(answer.is_empty(), "{plugin}");
+                        put(&mut stream, sequence, salt).await;
+                        match take(&mut stream).await {
+                            Some(proof) if proof.len() > 1 => answer = proof,
+                            _ => continue,
+                        }
+                        sequence += 2;
+                    }
+                    put(&mut stream, sequence, OK).await;
+                    return answer.len();
+                }
+            });
+            let opts = fake_options(port).pass(Some(password));
+            let conn = log_in(&Opts::from(opts)).await;
+            assert!(conn.is_ok(), "{plugin}: {:?}", conn.err());
+            assert_eq!(server.await.unwrap(), proof, "{plugin}");
+        }
+    }
+
+    #[test]
+    fn given_each_servers_timeout_error_when_read_then_it_is_the_requests_timeout() {
+        let query = read_only("mysql://root:pw@db/shop", String::new());
+        for (code, state) in [(3024, "HY000"), (1969, "70100"), (1317, "70100")] {
+            let ended = mysql_async::Error::Server(mysql_async::ServerError {
+                code,
+                message: "Query execution was interrupted".to_owned(),
+                state: state.to_owned(),
+            });
+            let failed = failure(&ended, &query, "MariaDB 10.11.20", 300);
+            assert_eq!(failed.message, timed_out(300).message, "{code}");
+            assert_eq!(failed.exit_code, Exit::Transport, "{code}");
+            // With no timeout in the request, the limit is the server's own.
+            let failed = failure(&ended, &query, "MariaDB 10.11.20", 0);
+            assert_eq!(failed.exit_code, Exit::Business, "{code}");
+        }
+    }
+
+    #[test]
     fn given_server_messages_when_read_then_line_and_column_follow() {
         assert_eq!(
             error_position("You have an error in your SQL syntax; ... near 'FORM' at line 3"),
@@ -649,6 +925,86 @@ mod tests {
         );
     }
 
+    /// The statements `send` puts on the wire for `write` over a server that takes them all.
+    async fn sent(version: &str, write: WriteMode) -> Vec<String> {
+        let (mut conn, server) = server_with(&[""]).await;
+        let mut query = read_only("mysql://root:pw@db/shop", "SELECT 1".to_owned());
+        query.write = write;
+        send(&mut conn, &query, version, u64::MAX, 1_500)
+            .await
+            .unwrap();
+        conn.disconnect().await.unwrap();
+        server.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn given_a_read_when_checked_then_no_text_of_the_request_stands_outside_a_transaction() {
+        let check = prepare_only("SELECT 1");
+        for (version, begin) in [
+            ("8.4.3", "START TRANSACTION READ ONLY"),
+            ("10.11.20-MariaDB", "START TRANSACTION READ ONLY"),
+            ("8.0.11-TiDB-v8.5.1", "START TRANSACTION"),
+        ] {
+            let statements = sent(version, WriteMode::ReadOnly).await;
+            let after_settings = &statements[statements.len() - 3..];
+            assert_eq!(
+                after_settings,
+                [
+                    format!("{begin}; {check}"),
+                    format!("{END_CHECK}; {begin}"),
+                    "SELECT 1".to_owned(),
+                ],
+                "{version}"
+            );
+        }
+    }
+
+    /// The other servers refuse it in the read-only transaction by themselves.
+    #[tokio::test]
+    async fn given_a_read_that_moves_a_sequence_when_the_server_is_tidb_then_it_is_never_sent() {
+        const TIDB: &str = "8.0.11-TiDB-v8.5.1";
+        for (version, sql, runs) in [
+            (TIDB, "SELECT NEXTVAL(s)", false),
+            (TIDB, "SELECT NEXT VALUE FOR s", false),
+            (TIDB, "SELECT SETVAL(s, 500)", false),
+            (TIDB, "SELECT nextval FROM t", true),
+            ("10.11.20-MariaDB", "SELECT NEXTVAL(s)", true),
+        ] {
+            let (mut conn, server) = server_with(&[""]).await;
+            let query = read_only("mysql://root:pw@db/shop", sql.to_owned());
+            let answer = statement(&mut conn, &query, version, u64::MAX, 1_500).await;
+            conn.disconnect().await.unwrap();
+            let statements = server.await.unwrap();
+            if runs {
+                assert!(answer.is_ok(), "{version}: {sql}");
+                assert_eq!(statements.last().unwrap(), sql, "{version}");
+            } else {
+                assert_eq!(answer.unwrap_err().message, crate::WRITE_REFUSED, "{sql}");
+                assert!(statements.is_empty(), "{sql}: {statements:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn given_a_write_on_mariadb_when_its_rows_are_read_then_the_limit_ends_before_a_commit() {
+        const WITHOUT_LIMIT: &str = "SET SESSION max_statement_time = DEFAULT";
+        for (version, write, lifted) in [
+            ("10.11.20-MariaDB", WriteMode::Commit, true),
+            ("10.11.20-MariaDB", WriteMode::Hold, true),
+            ("8.4.3", WriteMode::Commit, false),
+        ] {
+            let statements = sent(version, write).await;
+            let last = if lifted { WITHOUT_LIMIT } else { "SELECT 1" };
+            assert_eq!(statements.last().unwrap(), last, "{version} {write:?}");
+        }
+    }
+
+    const LIVE_URLS: [&str; 3] = [
+        "PREMAN_SQL_MYSQL_URL",
+        "PREMAN_SQL_TIDB_URL",
+        "PREMAN_SQL_MARIADB_URL",
+    ];
+
     fn read_only(url: &str, sql: String) -> Query {
         Query {
             url: preman_sql_url::ResolvedUrl::literal(url),
@@ -666,11 +1022,11 @@ mod tests {
 
     /// The classification is left out here: a second statement must not run without it either.
     #[tokio::test]
-    #[ignore = "needs live servers; set PREMAN_SQL_MYSQL_URL and PREMAN_SQL_TIDB_URL"]
+    #[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
     async fn given_no_classification_when_a_read_only_text_holds_two_statements_then_neither_runs()
     {
         const TABLE: &str = "preman_live_second";
-        for name in ["PREMAN_SQL_MYSQL_URL", "PREMAN_SQL_TIDB_URL"] {
+        for name in LIVE_URLS {
             let Ok(url) = std::env::var(name) else {
                 continue;
             };
@@ -717,12 +1073,12 @@ mod tests {
     /// As above, on a session something set to another charset or `sql_mode` after it opened. The
     /// server's own reading must decide in every one of them, so the table stays.
     #[tokio::test]
-    #[ignore = "needs live servers; set PREMAN_SQL_MYSQL_URL and PREMAN_SQL_TIDB_URL"]
+    #[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
     async fn given_no_classification_when_the_session_was_changed_then_the_checked_text_is_what_runs()
      {
         const TABLE: &str = "preman_live_session";
         const UNKNOWN_CHARSET: u16 = 1115;
-        for name in ["PREMAN_SQL_MYSQL_URL", "PREMAN_SQL_TIDB_URL"] {
+        for name in LIVE_URLS {
             let Ok(url) = std::env::var(name) else {
                 continue;
             };

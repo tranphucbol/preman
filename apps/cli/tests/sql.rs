@@ -8,8 +8,10 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
-const LIVE_URLS: [(&str, &str, &str); 3] = [
+const LIVE_URLS: [(&str, &str, &str); 4] = [
     ("mysql", "mysqlUrl", "PREMAN_SQL_MYSQL_URL"),
+    // MariaDB behind a `mysql://` connection: the server says which one it is.
+    ("mysql", "mysqlUrl", "PREMAN_SQL_MARIADB_URL"),
     ("tidb", "tidbUrl", "PREMAN_SQL_TIDB_URL"),
     ("postgres", "postgresUrl", "PREMAN_SQL_POSTGRES_URL"),
 ];
@@ -537,7 +539,7 @@ fn given_a_value_token_in_the_select_list_when_linted_then_it_warns() {
 
 /// Every request on each live server whose url is set, the way a user runs them.
 #[test]
-#[ignore = "needs MySQL, TiDB or Postgres seeded from seed.sql; set PREMAN_SQL_*_URL"]
+#[ignore = "needs MySQL, MariaDB, TiDB or Postgres seeded from seed.sql; set PREMAN_SQL_*_URL"]
 fn given_live_servers_when_the_shop_runs_then_each_answers_as_sqlite_does() {
     let mut ran = 0;
     for (connection, variable, env) in LIVE_URLS {

@@ -274,3 +274,12 @@ fn given_cancel_when_statement_runs_then_it_stops() {
     assert_eq!(error.message, "cancelled");
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }
+
+#[test]
+fn given_the_longest_timeout_a_file_can_hold_when_run_then_the_statement_runs() {
+    let (_dir, url) = database();
+    let mut long = query(&url, "SELECT 1", &[], WriteMode::ReadOnly);
+    long.settings.timeout_ms = u64::MAX;
+    let result = runtime().block_on(run(long)).unwrap();
+    assert_eq!(result.rows.len(), 1);
+}

@@ -18,8 +18,9 @@ serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"
 tokio = { workspace = true, features = ["rt", "time", "macros", "sync"] }
 url.workspace = true
 # The rustls flavour only, on ring like preman-tls: the default features would add flate2's zlib
-# and the derive macros, which nothing here uses.
-mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12"] }
+# and the derive macros, which nothing here uses. The client_* two are MariaDB's own logins: without
+# them mysql_async panics when a server asks for one.
+mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12", "client_ed25519", "client_parsec"] }
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
 # Takes the ClientConfig preman-tls builds, so Postgres trusts what HTTP and gRPC trust.
@@ -32,7 +33,7 @@ sqlformat = { version = "0.5", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "macros"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "macros", "net", "io-util"] }
 
 [lints]
 workspace = true
