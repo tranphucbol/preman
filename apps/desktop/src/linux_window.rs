@@ -370,6 +370,9 @@ mod on_screen {
         static ADDRESS: RefCell<Option<glib::GString>> = const { RefCell::new(None) };
         /// The window's place and its size without the shadow, as the user left them.
         static BOUNDS: RefCell<Rested<WindowBounds>> = const { RefCell::new(Rested::NONE) };
+        /// The place the window was made for. GTK keeps it less the shadow, so it is asked for again
+        /// when the title bar changes before the window was ever on the screen.
+        static OPENS_AT: Cell<Option<(f64, f64)>> = const { Cell::new(None) };
         static GOES_BACK_TO: Cell<Option<Return<WindowBounds>>> = const { Cell::new(None) };
         /// The window is about to go back there, and how it is until then is nobody's choice.
         static GOES_BACK: Cell<bool> = const { Cell::new(false) };
@@ -439,6 +442,7 @@ mod on_screen {
     /// Puts the window where the user left it. tauri does so while it builds the window, when there
     /// is no shadow around it yet, so the shadow's corner lands there and not the window's.
     pub fn put(window: &WebviewWindow<impl Runtime>, place: (f64, f64)) -> tauri::Result<()> {
+        OPENS_AT.set(Some(place));
         place_at(&window.gtk_window()?, place);
         Ok(())
     }
@@ -501,6 +505,7 @@ mod on_screen {
 
         BOUNDS.replace(Rested::NONE);
         GOES_BACK_TO.set(None);
+        OPENS_AT.set(None);
         OPENED.take();
         gtk_window.connect_size_allocate(|gtk_window, _| observe(gtk_window));
         // The window manager's word on the place, which comes without a new size. Openbox gives it
@@ -782,8 +787,8 @@ mod on_screen {
             |bounds| (bounds.width as i32, bounds.height as i32),
         );
         gtk_window.resize(width, height);
-        if let Some(place) = left.and_then(|bounds| bounds.x.zip(bounds.y)) {
-            put(window, place)?;
+        if let Some(place) = left.map_or_else(|| OPENS_AT.get(), |bounds| bounds.x.zip(bounds.y)) {
+            place_at(&gtk_window, place);
         }
         if shown {
             gtk_window.show();
