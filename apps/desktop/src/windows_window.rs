@@ -146,7 +146,7 @@ mod on_screen {
     use windows::Win32::Graphics::Dwm::{
         DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
     };
-    use windows::Win32::Graphics::Gdi::ValidateRect;
+    use windows::Win32::Graphics::Gdi::{ClientToScreen, ValidateRect};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
     use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -154,19 +154,19 @@ mod on_screen {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
         ReleaseCapture, SendInput, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_CONTROL,
-        VK_ESCAPE, VK_F4, VK_LBUTTON, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RMENU, VK_SHIFT, VK_SPACE,
+        VK_F4, VK_LBUTTON, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RMENU, VK_SHIFT, VK_SPACE,
     };
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, EndMenu, FindWindowExW, GWL_STYLE, GetClientRect, GetParent, GetWindowLongW,
-        GetWindowRect, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW, IsZoomed,
-        KillTimer, LoadCursorW, MF_SYSMENU, PostMessageW, RegisterClassExW, SC_CLOSE, SC_KEYMENU, SC_MAXIMIZE,
-        SC_MINIMIZE, SC_MOVE, SC_RESTORE, SM_CXSIZEFRAME, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SetTimer, SetWindowPos, WINDOW_EX_STYLE, WM_APP, WM_DPICHANGED,
-        WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_NCACTIVATE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
-        WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_SIZE, WM_STYLECHANGED, WM_SYSCOMMAND,
-        WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_UNINITMENUPOPUP, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_SIZEBOX,
-        WS_VISIBLE,
+        CreateWindowExW, DefWindowProcW, EnableMenuItem, FindWindowExW, GWL_STYLE, GetClientRect, GetParent,
+        GetSystemMenu, GetWindowLongW, GetWindowRect, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+        HWND_TOP, IDC_ARROW, IsZoomed, KillTimer, LoadCursorW, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, PostMessageW,
+        RegisterClassExW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SM_CXSIZEFRAME,
+        SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SetMenuDefaultItem,
+        SetTimer, SetWindowPos, TPM_RETURNCMD, TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_DPICHANGED, WM_ERASEBKGND,
+        WM_KEYDOWN, WM_KEYUP, WM_NCACTIVATE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+        WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_SIZE, WM_STYLECHANGED, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP,
+        WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_SIZEBOX, WS_VISIBLE,
     };
     use windows::core::{BOOL, Interface, PCWSTR, w};
 
@@ -205,6 +205,7 @@ mod on_screen {
         Page(bool),
         Tell,
         LayOut,
+        WindowMenu,
         /// The page's process is still there, though it was to end.
         NotEnded(windows::core::Error),
     }
@@ -269,6 +270,7 @@ mod on_screen {
             Work::Page(answers) => page(&app, answers),
             Work::Tell => tell(&app),
             Work::LayOut => lay_out(),
+            Work::WindowMenu => open_window_menu(),
             Work::NotEnded(cause) => {
                 let line = format!("the hanging page's process could not be ended: {cause}");
                 app.state::<Shell>().note(Level::Warn, &line);
@@ -429,9 +431,44 @@ mod on_screen {
     }
 
     /// The menu Windows has for a window, as `Alt+Space` opens it.
-    pub fn window_menu<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
-        system_command(window.hwnd()?, SC_KEYMENU, LPARAM(' ' as isize));
+    pub fn window_menu<R: Runtime>(_: &WebviewWindow<R>) -> tauri::Result<()> {
+        later(Work::WindowMenu);
         Ok(())
+    }
+
+    /// Windows' own menu of the window, below the bar's left end. Asked to open it for a key, Windows
+    /// does so as part of a menu bar, and after `Escape` that bar, which preman does not have,
+    /// swallows the next key.
+    fn open_window_menu() {
+        let window = WINDOW.get();
+        let shown = now();
+        let free = !shown.maximized && !shown.full_screen;
+        let entries = [
+            (SC_RESTORE, shown.maximized),
+            (SC_MOVE, free),
+            (SC_SIZE, free),
+            (SC_MINIMIZE, true),
+            (SC_MAXIMIZE, free),
+            (SC_CLOSE, true),
+        ];
+        // SAFETY: plain calls on this thread's own window. The menu is Windows', which keeps it.
+        let picked = unsafe {
+            let menu = GetSystemMenu(window, false);
+            for (entry, works) in entries {
+                let state = if works { MF_ENABLED } else { MF_GRAYED };
+                let _ = EnableMenuItem(menu, entry, MF_BYCOMMAND | state);
+            }
+            let _ = SetMenuDefaultItem(menu, SC_CLOSE, 0);
+            let mut at = POINT::default();
+            if super::frame(shown).title_bar {
+                at.y = (BAR_HEIGHT.get() * f64::from(GetDpiForWindow(window)) / DPI).round() as i32;
+            }
+            let _ = ClientToScreen(window, &mut at);
+            TrackPopupMenu(menu, TPM_RETURNCMD, at.x, at.y, None, window, None).0
+        };
+        if picked != 0 {
+            system_command(window, picked as u32, LPARAM(0));
+        }
     }
 
     fn system_command(hwnd: HWND, command: u32, detail: LPARAM) {
@@ -646,12 +683,6 @@ mod on_screen {
                 lay_out();
                 later(Work::Tell);
             }
-            // Escape closes the window's menu, yet Windows would go on as if a menu bar had the keys
-            // and swallow the next one.
-            WM_UNINITMENUPOPUP if (lparam.0 as u32 >> 16) == MF_SYSMENU.0 && is_down(VK_ESCAPE) => {
-                // SAFETY: a call without arguments, on the thread whose menu it is.
-                let _ = unsafe { EndMenu() };
-            }
             _ => {}
         }
         answer
@@ -704,7 +735,7 @@ mod on_screen {
             if !repeated && key == VK_F4.0 {
                 system_command(WINDOW.get(), SC_CLOSE, LPARAM(0));
             } else if !repeated {
-                system_command(WINDOW.get(), SC_KEYMENU, LPARAM(' ' as isize));
+                later(Work::WindowMenu);
             }
             return true;
         }
