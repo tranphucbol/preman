@@ -88,6 +88,7 @@ const MENU_CHECK_FOR_UPDATES: &str = "check-for-updates";
 const MENU_CREATE_WORKSPACE: &str = "create-workspace";
 const MENU_IMPORT: &str = "import-command";
 const MENU_COPY_COMMAND: &str = "copy-command";
+const MENU_TOGGLE_BESIDE: &str = "toggle-beside";
 const MENU_MIGRATE: &str = "migrate-postman";
 /// `CREATE_WORKSPACE_ASK`'s title in `App.tsx`.
 const CREATE_WORKSPACE_TITLE: &str = "Create new workspace";
@@ -140,6 +141,7 @@ const REQUEST_BESIDE: &str = "contents *:col-start-1 *:row-start-2 *:min-w-0";
 const DIVIDER_BESIDE: &str = "col-start-2 row-start-2";
 /// Clipped along its width: the running request's bar moves past both ends of its pane.
 const RESPONSE_CELL: &str = "col-start-3 row-start-2 flex min-h-0 min-w-0 flex-col overflow-x-clip";
+const TOO_NARROW: &str = "Too narrow to show beside";
 
 /// The appearance preferences and the one way to change them.
 #[derive(Clone, Copy)]
@@ -429,6 +431,10 @@ pub fn App() -> Element {
                 MENU_COPY_COMMAND => {
                     let mut command_open = session.command_open;
                     command_open.toggle();
+                }
+                MENU_TOGGLE_BESIDE => {
+                    let mut beside = layout.beside;
+                    beside.toggle();
                 }
                 _ => {}
             }
@@ -1715,6 +1721,14 @@ fn StatusBar(sidebar_open: Signal<bool>) -> Element {
     let mut console_open = session.console_open;
     let lines = session.runs.read().console_len();
     let open = sidebar_open();
+    let mut beside = use_context::<LayoutStore>().beside;
+    let shown_beside = use_context::<ExchangeRoom>().beside;
+    let request_in_front = use_memo(move || {
+        let tabs = workspace.tabs.read();
+        let active = tabs.active.as_deref().and_then(|id| tabs.get(id));
+        (session.overlay)().is_none() && active.is_some_and(|tab| tab.kind == DocumentKind::Request)
+    });
+    let no_room = beside() && !shown_beside();
     rsx! {
         footer { class: "flex h-tab shrink-0 items-center gap-2 px-2 {surface}",
             IconButton {
@@ -1735,6 +1749,22 @@ fn StatusBar(sidebar_open: Signal<bool>) -> Element {
                 span { id: "status-console-count", class: "text-2xs text-ink-faint", "{lines}" }
             }
             crate::mcp_chip::McpChip {}
+            if no_room && request_in_front() {
+                span { id: "status-beside", class: "text-2xs text-ink-faint", "{TOO_NARROW}" }
+            }
+            IconButton {
+                id: "toggle-beside",
+                label: if no_room {
+                    "Beside the request when there is room (Cmd+J)"
+                } else if beside() {
+                    "Show the response below the request (Cmd+J)"
+                } else {
+                    "Show the response beside the request (Cmd+J)"
+                },
+                active: Some(beside()),
+                onclick: move |_| beside.toggle(),
+                {glyph(icons::SPLIT_COLUMNS, ICON_SIZE, "")}
+            }
             IconButton {
                 id: "toggle-console",
                 label: "Console",

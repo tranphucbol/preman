@@ -1,0 +1,411 @@
+import { $, browser, expect } from "@wdio/globals";
+import { Key } from "webdriverio";
+import { closeAll, closeSettings, invoke, loadSample, MOD, open, waitForTree } from "../support.js";
+
+// The response below the request, or beside it (record 142). The bounds are `model/exchange.rs`'s:
+// each pane keeps 360 px beside the other, and a response under 740 px draws its header short.
+const FIXTURE_ROW_COUNT = 7;
+const HTTP_NODES = 10;
+const RESPONSE_NODES = 5;
+const ROOMY = { width: 1440, height: 900 };
+/** With the sidebar open the exchange has about 700 px here, under two panes of 360. */
+const CRAMPED = { width: 900, height: 700 };
+/** Beside, the response has under 740 px here wherever the divider was left. */
+const HALVED = { width: 1200, height: 800 };
+const PANE_MIN_PX = 360;
+const EDGE_SLACK_PX = 2;
+const SHARE_SLACK = 0.01;
+const KEY_STEP = 0.05;
+const DEFAULT_HEIGHT_SHARE = 0.55;
+const DEFAULT_WIDTH_SHARE = 0.5;
+const SCROLLED_PX = 60;
+const GRAB_PX = 3;
+const MARK = "caretwashere";
+const SWITCH = "#toggle-beside";
+const DIVIDER = "[role=separator][aria-label='Resize the response']";
+const BODY = "#request-editor [data-editor='json-template'] .cm-content";
+const RESPONSE_SCROLLER = "#body-viewer .cm-scroller";
+
+type View = "beside" | "below";
+
+interface Panes {
+  view: string | null;
+  whole: DOMRect;
+  sections: DOMRect;
+  response: DOMRect;
+}
+
+function panes(): Promise<Panes> {
+  return browser.execute(() => {
+    const box = (selector: string): DOMRect =>
+      (document.querySelector(selector)?.getBoundingClientRect().toJSON() ?? {}) as DOMRect;
+    return {
+      view: document.querySelector("[data-view]")?.getAttribute("data-view") ?? null,
+      whole: box("[data-view]"),
+      sections: box("#request-sections"),
+      response: box("#response-pane"),
+    };
+  });
+}
+
+async function shows(view: View): Promise<void> {
+  await expect($("[data-view]")).toHaveAttribute("data-view", view);
+}
+
+async function choose(view: View): Promise<void> {
+  const pressed = view === "beside" ? "true" : "false";
+  if ((await $(SWITCH).getAttribute("aria-pressed")) !== pressed) await $(SWITCH).click();
+  await expect($(SWITCH)).toHaveAttribute("aria-pressed", pressed);
+}
+
+/** What the request takes of the exchange, along the axis the view divides. */
+async function requestShare(): Promise<number> {
+  const { view, whole, response } = await panes();
+  return view === "beside" ? (response.left - whole.left) / whole.width : (response.top - whole.top) / whole.height;
+}
+
+async function shareIs(share: number): Promise<void> {
+  await browser.waitUntil(async () => Math.abs((await requestShare()) - share) < SHARE_SLACK, {
+    timeoutMsg: `the request never took ${share} of the exchange`,
+  });
+}
+
+async function press(...keys: string[]): Promise<void> {
+  await browser.execute((selector: string) => document.querySelector<HTMLElement>(selector)?.focus(), DIVIDER);
+  for (const key of keys) await browser.keys(key);
+}
+
+/** Presses 3 px after the line and moves `by`; false when something else is under that point. The
+ * driver sends every event to what is under the pointer, so the moves a captured pointer brings
+ * the divider are dispatched here. */
+function dragDivider(by: number): Promise<boolean> {
+  return browser.execute(
+    (selector: string, offset: number, distance: number) => {
+      const divider = document.querySelector(selector);
+      if (!divider) return false;
+      const box = divider.getBoundingClientRect();
+      const [x, y] = [box.left + offset, box.top + box.height / 2];
+      if (document.elementFromPoint(x, y) !== divider) return false;
+      const fire = (type: string, clientX: number): boolean =>
+        divider.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX, clientY: y }));
+      fire("pointerdown", x);
+      fire("pointermove", x + distance);
+      fire("pointerup", x + distance);
+      return true;
+    },
+    DIVIDER,
+    GRAB_PX,
+    by,
+  );
+}
+
+async function send(): Promise<void> {
+  await $("#request-send").click();
+  await expect($("#response-pane[data-status='done']")).toBeDisplayed();
+}
+
+describe("the response below or beside the request", () => {
+  let original = ROOMY;
+
+  before(async () => {
+    await closeSettings();
+    await waitForTree(FIXTURE_ROW_COUNT);
+    original = await browser.getWindowSize();
+    await browser.setWindowSize(ROOMY.width, ROOMY.height);
+    await loadSample("http-ws", HTTP_NODES);
+    await closeAll();
+  });
+
+  afterEach(async () => {
+    await browser.setWindowSize(ROOMY.width, ROOMY.height);
+    await choose("below");
+    await closeAll();
+  });
+
+  after(async () => {
+    await browser.setWindowSize(original.width, original.height);
+    await loadSample("ws", FIXTURE_ROW_COUNT);
+    await waitForTree(FIXTURE_ROW_COUNT);
+  });
+
+  it("givenANewProfile_whenARequestOpens_thenTheResponseIsBelowIt", async () => {
+    await open("Login");
+    await shows("below");
+    await expect($(SWITCH)).toHaveAttribute("aria-pressed", "false");
+    await expect($(SWITCH)).toHaveAttribute(
+      "aria-label",
+      expect.stringContaining("Show the response beside the request"),
+    );
+    const { sections, response } = await panes();
+    expect(response.top).toBeGreaterThanOrEqual(sections.bottom);
+    expect(Math.abs(response.left - sections.left)).toBeLessThan(EDGE_SLACK_PX);
+    await shareIs(DEFAULT_HEIGHT_SHARE);
+  });
+
+  it("givenARequest_whenTheSwitchIsPressed_thenTheResponseStandsBesideIt", async () => {
+    await open("Login");
+    await choose("beside");
+    await shows("beside");
+    await expect($(SWITCH)).toHaveAttribute(
+      "aria-label",
+      expect.stringContaining("Show the response below the request"),
+    );
+    await expect($(DIVIDER)).toHaveAttribute("aria-orientation", "vertical");
+    const { whole, sections, response } = await panes();
+    expect(response.left).toBeGreaterThanOrEqual(sections.right);
+    expect(Math.abs(response.top - sections.top)).toBeLessThan(EDGE_SLACK_PX);
+    expect(Math.abs(response.bottom - whole.bottom)).toBeLessThan(EDGE_SLACK_PX);
+    // The address and Send keep the whole width.
+    const head = await $("#request-head").getSize("width");
+    expect(Math.abs(head - whole.width)).toBeLessThan(EDGE_SLACK_PX);
+    await expect($("#status-beside")).not.toBeExisting();
+  });
+
+  it("givenAnEditedBody_whenTheViewChanges_thenTextCaretAndFocusStay", async () => {
+    await open("Login");
+    await $(BODY).click();
+    await browser.keys([MOD, Key.Home]);
+    await browser.keys(Key.ArrowRight);
+    await browser.keys(MARK);
+    await browser.execute((selector: string) => {
+      const editor = document.querySelector<HTMLElement>(selector);
+      const seen = window as unknown as { kept: Element | null; blurs: number };
+      seen.kept = editor;
+      seen.blurs = 0;
+      editor?.addEventListener("blur", () => (seen.blurs += 1));
+    }, BODY);
+
+    // The menu's line, since a click on the switch takes the focus as a click on any button does.
+    for (const view of ["beside", "below", "beside"] as const) {
+      await invoke("e2e_menu", { id: "toggle-beside" });
+      await shows(view);
+    }
+    const after = await browser.execute((selector: string) => {
+      const editor = document.querySelector(selector);
+      const seen = window as unknown as { kept: Element | null; blurs: number };
+      return { same: editor === seen.kept, focused: document.activeElement === editor, blurs: seen.blurs };
+    }, BODY);
+    expect(after).toEqual({ same: true, focused: true, blurs: 0 });
+    // What is typed next lands where the caret was left.
+    await browser.keys("!");
+    await expect($(BODY)).toHaveText(expect.stringContaining(`{${MARK}!`));
+  });
+
+  it("givenBesideWithoutRoom_whenTheWindowGrows_thenItReturnsByItself", async () => {
+    await open("Login");
+    await choose("beside");
+    await shows("beside");
+    await browser.setWindowSize(CRAMPED.width, CRAMPED.height);
+    await shows("below");
+    // The choice stands, and the window says why it does not show.
+    await expect($(SWITCH)).toHaveAttribute("aria-pressed", "true");
+    await expect($(SWITCH)).toHaveAttribute(
+      "aria-label",
+      expect.stringContaining("Beside the request when there is room"),
+    );
+    await expect($("#status-beside")).toHaveText("Too narrow to show beside");
+    await closeAll();
+    await expect($("#status-beside")).not.toBeExisting();
+    await open("Login");
+    await browser.setWindowSize(ROOMY.width, ROOMY.height);
+    await shows("beside");
+    await expect($("#status-beside")).not.toBeExisting();
+  });
+
+  it("givenBeside_whenTheCommandColumnLeavesNoRoom_thenItShowsBelowUntilThatCloses", async () => {
+    await browser.setWindowSize(HALVED.width, HALVED.height);
+    await open("Login");
+    await choose("beside");
+    await shows("beside");
+    await $("#request-command").click();
+    await expect($("#command-pane")).toBeDisplayed();
+    await shows("below");
+    await $("#request-command").click();
+    await shows("beside");
+  });
+
+  it("givenTheDivider_whenArrowsHomeAndEndArePressed_thenItMovesWithinItsLimits", async () => {
+    await open("Login");
+    await choose("beside");
+    await shareIs(DEFAULT_WIDTH_SHARE);
+    await press(Key.ArrowRight);
+    await shareIs(DEFAULT_WIDTH_SHARE + KEY_STEP);
+    await press(Key.End);
+    await browser.waitUntil(async () => Math.abs((await panes()).response.width - PANE_MIN_PX) < EDGE_SLACK_PX, {
+      timeoutMsg: "End never left the response its least width",
+    });
+    await press(Key.Home);
+    await browser.waitUntil(async () => Math.abs((await panes()).sections.width - PANE_MIN_PX) < EDGE_SLACK_PX, {
+      timeoutMsg: "Home never left the request its least width",
+    });
+  });
+
+  it("givenBothViewsResized_whenSwitching_thenEachKeepsItsOwnShare", async () => {
+    await open("Login");
+    await press(Key.ArrowUp);
+    await shareIs(DEFAULT_HEIGHT_SHARE - KEY_STEP);
+    await choose("beside");
+    const width = await requestShare();
+    await press(Key.ArrowRight, Key.ArrowRight);
+    await shareIs(width + 2 * KEY_STEP);
+    await choose("below");
+    await shareIs(DEFAULT_HEIGHT_SHARE - KEY_STEP);
+    await choose("beside");
+    await shareIs(width + 2 * KEY_STEP);
+    await press(Key.ArrowLeft, Key.ArrowLeft);
+    await choose("below");
+    await press(Key.ArrowDown);
+    await shareIs(DEFAULT_HEIGHT_SHARE);
+  });
+
+  it("givenTheDivider_whenDraggedFromJustBesideTheLine_thenItFollowsThePointer", async () => {
+    await open("Login");
+    await choose("beside");
+    const start = await requestShare();
+    const { whole } = await panes();
+    const moved = 80;
+    for (const [by, share] of [
+      [moved, start + moved / whole.width],
+      [-moved, start],
+    ] as const) {
+      expect(await dragDivider(by)).toBe(true);
+      await shareIs(share);
+    }
+  });
+
+  it("givenBeside_whenChangingTabs_thenTheOtherTabNeverStandsBelowFirst", async () => {
+    await open("Login", "Profile");
+    await choose("beside");
+    await browser.execute(() => {
+      const seen = window as unknown as { views: (string | null)[]; watching: MutationObserver };
+      seen.views = [];
+      seen.watching = new MutationObserver((records) => {
+        for (const record of records) {
+          if (record.type === "attributes") seen.views.push(record.oldValue);
+        }
+        seen.views.push(document.querySelector("[data-view]")?.getAttribute("data-view") ?? null);
+      });
+      seen.watching.observe(document.body, {
+        subtree: true,
+        childList: true,
+        attributeFilter: ["data-view"],
+        attributeOldValue: true,
+      });
+    });
+    for (const name of ["Login", "Profile"]) await open(name);
+    const views = await browser.execute(() => {
+      const seen = window as unknown as { views: (string | null)[]; watching: MutationObserver };
+      seen.watching.disconnect();
+      return seen.views;
+    });
+    expect(views).toContain("beside");
+    expect(views).not.toContain("below");
+  });
+
+  it("givenTheMenuLineAndThePalette_whenChosen_thenTheViewChangesOnce", async () => {
+    await open("Login");
+    await invoke("e2e_menu", { id: "toggle-beside" });
+    await shows("beside");
+    await browser.keys([MOD, "k"]);
+    await $("#palette-input").setValue("response beside");
+    await $("#palette-rows [data-id='beside']").click();
+    await shows("below");
+  });
+});
+
+describe("a response with little width", () => {
+  before(async () => {
+    await closeSettings();
+    await waitForTree(FIXTURE_ROW_COUNT);
+    await browser.setWindowSize(ROOMY.width, ROOMY.height);
+    await loadSample("responses", RESPONSE_NODES);
+    await closeAll();
+  });
+
+  afterEach(async () => {
+    await browser.setWindowSize(ROOMY.width, ROOMY.height);
+    await choose("below");
+    await closeAll();
+  });
+
+  after(async () => {
+    await loadSample("ws", FIXTURE_ROW_COUNT);
+    await waitForTree(FIXTURE_ROW_COUNT);
+  });
+
+  it("givenAScrolledBody_whenTheViewChanges_thenItStaysWhereItWas", async () => {
+    await open("Large Body");
+    await send();
+    await expect($("#body-viewer .cm-line")).toBeDisplayed();
+    const top = (): Promise<number> =>
+      browser.execute((selector: string) => document.querySelector(selector)?.scrollTop ?? -1, RESPONSE_SCROLLER);
+    await browser.execute(
+      (selector: string, px: number) => document.querySelector(selector)?.scrollTo({ top: px }),
+      RESPONSE_SCROLLER,
+      SCROLLED_PX,
+    );
+    expect(await top()).toBe(SCROLLED_PX);
+    for (const view of ["beside", "below"] as const) {
+      await choose(view);
+      await shows(view);
+      expect(await top()).toBe(SCROLLED_PX);
+    }
+  });
+
+  it("givenAWideResponse_whenItBecomesNarrow_thenItsHeaderKeepsEveryActionByName", async () => {
+    await open("Created");
+    await send();
+    const save = $("#response-save-example");
+    await expect(save).toHaveText("Save as example");
+    await expect($("#response-size")).toBeDisplayed();
+    const size = await $("#response-size").getText();
+
+    // Both ways a pane gets narrow: beside the request, and below it in a small window.
+    for (const narrow of [
+      async () => {
+        await browser.setWindowSize(HALVED.width, HALVED.height);
+        await choose("beside");
+      },
+      async () => {
+        await choose("below");
+        await browser.setWindowSize(CRAMPED.width, CRAMPED.height);
+      },
+    ]) {
+      await narrow();
+      await expect($("#response-size")).not.toBeExisting();
+      await expect($("#response-summary")).toHaveAttribute("title", size);
+      await expect(save).toHaveText("");
+      await expect(save).toHaveAttribute("aria-label", "Save as example");
+      await expect($("#response-tab-timeline")).toBeDisplayed();
+    }
+    await browser.setWindowSize(ROOMY.width, ROOMY.height);
+    await expect(save).toHaveText("Save as example");
+    await expect($("#response-size")).toHaveText(size);
+  });
+
+  it("givenARunningRequestBeside_whenItsBarMoves_thenItStaysInItsPane", async () => {
+    await open("Event Stream");
+    await choose("beside");
+    await $("#request-send").click();
+    await expect($(".inflight-bar")).toBeExisting();
+    // The bar travels from left of its pane to right of it; the cell cuts it at both edges.
+    const clip = await browser.execute(() => {
+      const cell = document.querySelector("#response-pane")?.parentElement;
+      return cell ? getComputedStyle(cell).overflowX : "";
+    });
+    expect(clip).toBe("clip");
+    await $("#request-cancel").click();
+  });
+
+  it("givenAnEventStreamBeside_whenItRuns_thenItsCountIsLeftToTheToolbarUnderIt", async () => {
+    await browser.setWindowSize(HALVED.width, HALVED.height);
+    await choose("beside");
+    await open("Event Stream");
+    await $("#request-send").click();
+    const summary = $("#response-summary");
+    await expect(summary).toHaveAttribute("title", expect.stringMatching(/events?, /));
+    await expect(summary).not.toHaveText(expect.stringMatching(/event/));
+    await expect($("#response-pane")).toHaveText(expect.stringMatching(/\d events?/));
+    await $("#request-cancel").click();
+  });
+});

@@ -367,7 +367,16 @@ describe("the app's lifecycle and the data it keeps", () => {
     expect(file).toEqual(expect.arrayContaining(["Close Tab", "Force Close Tab"]));
     expect(menus.map(([title]) => title).slice(-4)).toEqual(["File", "Edit", "View", "Window"]);
     const view = menus.find(([title]) => title === "View")?.[1] ?? [];
-    expect(view).toEqual(expect.arrayContaining(["Reload", "Force Reload", "Actual Size", "Zoom In", "Zoom Out"]));
+    expect(view).toEqual(
+      expect.arrayContaining([
+        "Reload",
+        "Force Reload",
+        "Toggle Response Beside Request",
+        "Actual Size",
+        "Zoom In",
+        "Zoom Out",
+      ]),
+    );
     if (process.platform === "darwin") {
       const app = menus[0]?.[1] ?? [];
       expect(app).toContain("Check for Updates…");

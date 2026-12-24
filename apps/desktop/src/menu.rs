@@ -19,6 +19,7 @@ const COPY_COMMAND: &str = "copy-command";
 pub const RELOAD: &str = "reload";
 pub const FORCE_RELOAD: &str = "force-reload";
 pub const TOGGLE_DEVTOOLS: &str = "toggle-devtools";
+const TOGGLE_BESIDE: &str = "toggle-beside";
 pub const RESET_ZOOM: &str = "reset-zoom";
 pub const ZOOM_IN: &str = "zoom-in";
 pub const ZOOM_OUT: &str = "zoom-out";
@@ -114,6 +115,8 @@ fn view_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Submenu<R>> {
         builder
     };
     builder
+        .separator()
+        .item(&item(TOGGLE_BESIDE, "Toggle Response Beside Request", "CmdOrCtrl+J")?)
         .separator()
         .item(&item(RESET_ZOOM, "Actual Size", "CmdOrCtrl+0")?)
         .item(&item(ZOOM_IN, "Zoom In", "CmdOrCtrl+=")?)

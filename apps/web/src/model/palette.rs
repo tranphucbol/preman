@@ -75,11 +75,12 @@ const CHARACTER_SCORE: i64 = 1;
 const GAP_PENALTY: i64 = 1;
 
 /// `PALETTE_COMMANDS` in `App.tsx`, in the order ties break.
-pub const COMMANDS: [(&str, &str, &str); 18] = [
+pub const COMMANDS: [(&str, &str, &str); 19] = [
     ("search", "Search the workspace", "⌘⇧F"),
     ("variables", "Variables", "command"),
     ("protos", "Protos", "command"),
     ("sidebar", "Toggle sidebar", "⌘B"),
+    ("beside", "Toggle response beside request", "⌘J"),
     ("console", "Toggle console", "command"),
     ("save", "Save", "⌘S"),
     ("send", "Send", "⌘↵"),
