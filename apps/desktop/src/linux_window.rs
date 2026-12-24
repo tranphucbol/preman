@@ -271,6 +271,35 @@ impl<T: Copy + PartialEq> Rested<T> {
     }
 }
 
+/// Where a window goes back to whose title bar changed while the desktop had taken it. The window
+/// manager works that out from a window with the other title bar, and is off by the bar or the shadow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Return<T> {
+    to: T,
+    since: Instant,
+    /// The window came back maximised, which X11 says only after the window is on the screen.
+    taken: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Next<T> {
+    Wait(Return<T>),
+    GoBack(T),
+    /// The window came back free, so there is nothing to go back from.
+    Over,
+}
+
+impl<T> Return<T> {
+    fn next(self, taken: bool, at: Instant) -> Next<T> {
+        match (taken, self.taken) {
+            (true, _) => Next::Wait(Self { taken: true, ..self }),
+            (false, true) => Next::GoBack(self.to),
+            (false, false) if at.duration_since(self.since) < OPENING => Next::Wait(self),
+            (false, false) => Next::Over,
+        }
+    }
+}
+
 /// The size to open with: at least the minimum, and no larger than the screen. Earlier versions
 /// stored the shadow and the title bar with the size, so theirs grew at every start.
 fn fitted_size(stored: (f64, f64), least: (f64, f64), screen: Option<(f64, f64)>) -> (f64, f64) {
@@ -300,7 +329,7 @@ mod on_screen {
     use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
     use webkit2gtk::WebViewExt;
 
-    use super::{ANSWER, ARRIVAL, AltTap, Area, DoubleClick, Fit, OPENING, Placement, Rested, Shown};
+    use super::{ANSWER, ARRIVAL, AltTap, Area, DoubleClick, Fit, Next, OPENING, Placement, Rested, Return, Shown};
     use crate::store::WindowBounds;
     use crate::window::{MAIN_LABEL, TITLE};
 
@@ -312,6 +341,10 @@ mod on_screen {
     const EDIT_MENU: &str = "Edit";
     /// The class GTK gives a window whose frame it draws itself.
     const GTK_FRAME: &str = "csd";
+    /// The states in which the desktop decides the window's size and not the user.
+    const TAKEN: WindowState = WindowState::MAXIMIZED
+        .union(WindowState::TILED)
+        .union(WindowState::FULLSCREEN);
 
     thread_local! {
         /// The last press in the page, which a window menu has to be asked with.
@@ -329,6 +362,9 @@ mod on_screen {
         static HANGS: Cell<bool> = const { Cell::new(false) };
         /// The window's place and its size without the shadow, as the user left them.
         static BOUNDS: RefCell<Rested<WindowBounds>> = const { RefCell::new(Rested::NONE) };
+        static GOES_BACK_TO: Cell<Option<Return<WindowBounds>>> = const { Cell::new(None) };
+        /// The window is about to go back there, and how it is until then is nobody's choice.
+        static GOES_BACK: Cell<bool> = const { Cell::new(false) };
         /// Whether the place is about to be read again.
         static LOOKS_AGAIN: Cell<bool> = const { Cell::new(false) };
         static FIT: Cell<Option<Fit>> = const { Cell::new(None) };
@@ -394,13 +430,16 @@ mod on_screen {
 
     /// Puts the window where the user left it. tauri does so while it builds the window, when there
     /// is no shadow around it yet, so the shadow's corner lands there and not the window's.
-    pub fn put(window: &WebviewWindow<impl Runtime>, (x, y): (f64, f64)) -> tauri::Result<()> {
-        let gtk_window = window.gtk_window()?;
+    pub fn put(window: &WebviewWindow<impl Runtime>, place: (f64, f64)) -> tauri::Result<()> {
+        place_at(&window.gtk_window()?, place);
+        Ok(())
+    }
+
+    fn place_at(gtk_window: &gtk::ApplicationWindow, (x, y): (f64, f64)) {
         // Wayland tells no window its place and takes none.
         if !gtk_window.display().backend().is_wayland() {
             gtk_window.move_(x as i32, y as i32);
         }
-        Ok(())
     }
 
     /// The frame of a window not built yet, for the page's first paint: it opens free and focused,
@@ -449,6 +488,7 @@ mod on_screen {
         bind_shortcuts(&gtk_window, window.app_handle(), run);
 
         BOUNDS.replace(Rested::NONE);
+        GOES_BACK_TO.set(None);
         OPENED.take();
         gtk_window.connect_size_allocate(|gtk_window, _| observe(gtk_window));
         // The window manager's word on the place, which comes without a new size. Openbox gives it
@@ -703,7 +743,15 @@ mod on_screen {
         let shown = gtk_window.is_visible();
         // A maximized window stays maximized through this, and has to know what to go back to.
         observe(&gtk_window);
-        let left = BOUNDS.with_borrow(Rested::now);
+        let pending = GOES_BACK_TO.get().map(|back| back.to);
+        let left = pending.or_else(|| BOUNDS.with_borrow(Rested::now));
+        if pending.is_some() || state(&gtk_window).intersects(TAKEN) {
+            GOES_BACK_TO.set(left.map(|to| Return {
+                to,
+                since: Instant::now(),
+                taken: false,
+            }));
+        }
         gtk_window.hide();
         gtk_window.unrealize();
         if on {
@@ -808,8 +856,15 @@ mod on_screen {
     /// Notes how the window is. A minimised one, or one off the screen, is not how it should reopen.
     fn observe(gtk_window: &gtk::ApplicationWindow) {
         let state = state(gtk_window);
-        if !gtk_window.is_mapped() || state.contains(WindowState::ICONIFIED) {
+        if !gtk_window.is_mapped() || state.contains(WindowState::ICONIFIED) || GOES_BACK.get() {
             return;
+        }
+        if let Some(back) = GOES_BACK_TO.take() {
+            match back.next(state.intersects(TAKEN), Instant::now()) {
+                Next::Wait(back) => GOES_BACK_TO.set(Some(back)),
+                Next::GoBack(to) => return go_back(gtk_window, to),
+                Next::Over => {}
+            }
         }
         // GTK's place and not the surface's, which has the shadow around the window in it.
         let ((x, y), (width, height)) = (gtk_window.position(), gtk_window.size());
@@ -824,7 +879,7 @@ mod on_screen {
             }));
         }
         BOUNDS.with_borrow_mut(|bounds| {
-            if state.intersects(WindowState::MAXIMIZED | WindowState::TILED | WindowState::FULLSCREEN) {
+            if state.intersects(TAKEN) {
                 bounds.taken(Instant::now());
             } else {
                 let free = WindowBounds {
@@ -836,6 +891,29 @@ mod on_screen {
                 bounds.free(free, Instant::now());
             }
         });
+    }
+
+    fn go_back(gtk_window: &gtk::ApplicationWindow, to: WindowBounds) {
+        GOES_BACK.set(true);
+        let gtk_window = gtk_window.clone();
+        glib::idle_add_local_once(move || {
+            GOES_BACK.set(false);
+            gtk_window.resize(to.width as i32, to.height as i32);
+            // A window pulled off the top of the screen is in the user's hand.
+            if let Some(place) = to.x.zip(to.y)
+                && !is_held(&gtk_window)
+            {
+                place_at(&gtk_window, place);
+            }
+        });
+    }
+
+    fn is_held(gtk_window: &gtk::ApplicationWindow) -> bool {
+        let pointer = gtk_window.display().default_seat().and_then(|seat| seat.pointer());
+        gtk_window.window().zip(pointer).is_some_and(|(surface, pointer)| {
+            let (_, _, _, held) = surface.device_position(&pointer);
+            held.contains(gdk::ModifierType::BUTTON1_MASK)
+        })
     }
 
     fn state(gtk_window: &gtk::ApplicationWindow) -> WindowState {
@@ -1106,5 +1184,31 @@ mod tests {
             (900.0, 600.0)
         );
         assert_eq!(fitted_size((3000.0, 800.0), least, None), (3000.0, 800.0));
+    }
+
+    #[test]
+    fn given_a_title_bar_changed_while_maximised_when_the_window_is_free_again_then_it_goes_back() {
+        let since = Instant::now();
+        let back = Return {
+            to: 7,
+            since,
+            taken: false,
+        };
+        // X11 shows the window free at first, and maximised right after.
+        assert_eq!(back.next(false, since), Next::Wait(back));
+        let maximised = Return { taken: true, ..back };
+        assert_eq!(back.next(true, since), Next::Wait(maximised));
+        assert_eq!(maximised.next(false, since + OPENING * 9), Next::GoBack(7));
+    }
+
+    #[test]
+    fn given_a_title_bar_changed_while_tiled_when_the_window_came_back_free_then_nothing_moves_it_later() {
+        let since = Instant::now();
+        let back = Return {
+            to: 7,
+            since,
+            taken: false,
+        };
+        assert_eq!(back.next(false, since + OPENING), Next::Over);
     }
 }
