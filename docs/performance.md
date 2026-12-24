@@ -165,6 +165,9 @@ One bar on Linux ([decision 141](decisions/141-one-bar-on-linux-drawn-by-the-pag
 of wasm, 5,417,267B, and 45,020B in all, 6,392,115B, on top of the figures above. Both lines hold:
 349,901B are left under the wasm line and 161,485B under the whole page.
 
+The same bar on Windows ([decision 143](decisions/143-one-bar-on-windows.md)) adds 1,983B of wasm and
+3,119B in all, measured between two builds on Windows. Both lines hold.
+
 The mock's route table has no row for a workspace with no examples, which is the common case: a
 request without a `.resources` folder of examples costs one `stat`. The 1000-example row reads a
 folder and a file per request, on up to eight threads as the catalog does.
