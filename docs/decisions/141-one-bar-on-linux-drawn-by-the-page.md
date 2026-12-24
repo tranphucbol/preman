@@ -60,6 +60,8 @@ it is hidden, so the shell needs its own accelerators either way, and one list t
 
 - Changing the setting makes the window blink, and on Wayland the compositor places it anew. On X11
   preman puts it back where it was.
+- No automatic test covers a switch while the window is maximised. Without the code for it GNOME on X11
+  gives the window back too small, and the headless box has Openbox. Try it on GNOME after a change there.
 - A hang is noticed only after a press or a key: the shell then asks the page, and three seconds
   without an answer count as a hang. WebKit's own signal for it, `is-web-process-responsive`, had not
   come 15 seconds after a click on a stopped page (WebKitGTK 2.52 and 2.54). `Ctrl+R` ends the

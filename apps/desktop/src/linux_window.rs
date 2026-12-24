@@ -215,17 +215,11 @@ impl Fit {
     }
 }
 
-/// How long the page may leave a question open before it counts as hanging.
-const ANSWER: Duration = Duration::from_secs(3);
-
 /// How long the desktop may still change the size a window opens with.
 const OPENING: Duration = Duration::from_secs(1);
 
 /// How long a window has to stay as it is before that counts as the user's doing.
 const REST: Duration = Duration::from_millis(300);
-
-/// How long a window may take to its place after the window manager gave its word on it.
-const ARRIVAL: Duration = Duration::from_millis(100);
 
 /// Where the user left the window. X11 tells a window its maximised size before it says that the
 /// window is maximised, so what came just before the desktop took the window is not the user's.
@@ -307,7 +301,7 @@ pub use on_screen::*;
 #[cfg(target_os = "linux")]
 mod on_screen {
     use std::cell::{Cell, RefCell};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use gtk::gdk;
     use gtk::gdk::{ModifierType, WindowState};
@@ -320,7 +314,7 @@ mod on_screen {
     use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
     use webkit2gtk::WebViewExt;
 
-    use super::{ANSWER, ARRIVAL, Area, DoubleClick, Fit, Next, OPENING, Placement, Rested, Return, Shown};
+    use super::{Area, DoubleClick, Fit, Next, OPENING, Placement, Rested, Return, Shown};
     use crate::store::WindowBounds;
     use crate::window::{AltTap, MAIN_LABEL, TITLE};
 
@@ -329,6 +323,10 @@ mod on_screen {
     const EDIT_MENU: &str = "Edit";
     /// The class GTK gives a window whose frame it draws itself.
     const GTK_FRAME: &str = "csd";
+    /// How long the page may leave a question open before it counts as hanging.
+    const ANSWER: Duration = Duration::from_secs(3);
+    /// How long a window may take to its place after the window manager gave its word on it.
+    const ARRIVAL: Duration = Duration::from_millis(100);
     /// The states in which the desktop decides the window's size and not the user.
     const TAKEN: WindowState = WindowState::MAXIMIZED
         .union(WindowState::TILED)
@@ -357,6 +355,9 @@ mod on_screen {
         static ADDRESS: RefCell<Option<glib::GString>> = const { RefCell::new(None) };
         /// The window's place and its size without the shadow, as the user left them.
         static BOUNDS: RefCell<Rested<WindowBounds>> = const { RefCell::new(Rested::NONE) };
+        /// The place the window was made for. GTK keeps it less the shadow, so it is asked for again
+        /// when the title bar changes before the window was ever on the screen.
+        static OPENS_AT: Cell<Option<(f64, f64)>> = const { Cell::new(None) };
         static GOES_BACK_TO: Cell<Option<Return<WindowBounds>>> = const { Cell::new(None) };
         /// The window is about to go back there, and how it is until then is nobody's choice.
         static GOES_BACK: Cell<bool> = const { Cell::new(false) };
@@ -421,6 +422,7 @@ mod on_screen {
     /// Puts the window where the user left it. tauri does so while it builds the window, when there
     /// is no shadow around it yet, so the shadow's corner lands there and not the window's.
     pub fn put(window: &WebviewWindow<impl Runtime>, place: (f64, f64)) -> tauri::Result<()> {
+        OPENS_AT.set(Some(place));
         place_at(&window.gtk_window()?, place);
         Ok(())
     }
@@ -483,6 +485,7 @@ mod on_screen {
 
         BOUNDS.replace(Rested::NONE);
         GOES_BACK_TO.set(None);
+        OPENS_AT.set(None);
         OPENED.take();
         gtk_window.connect_size_allocate(|gtk_window, _| observe(gtk_window));
         // The window manager's word on the place, which comes without a new size. Openbox gives it
@@ -764,8 +767,8 @@ mod on_screen {
             |bounds| (bounds.width as i32, bounds.height as i32),
         );
         gtk_window.resize(width, height);
-        if let Some(place) = left.and_then(|bounds| bounds.x.zip(bounds.y)) {
-            put(window, place)?;
+        if let Some(place) = left.map_or_else(|| OPENS_AT.get(), |bounds| bounds.x.zip(bounds.y)) {
+            place_at(&gtk_window, place);
         }
         if shown {
             gtk_window.show();

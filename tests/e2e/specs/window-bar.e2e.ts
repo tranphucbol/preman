@@ -611,6 +611,7 @@ linux("the one bar of a Linux window", () => {
       if (saved().systemTitleBar === true && (await $(SWITCH).isExisting())) await $(SWITCH).click();
       await closeSettings();
       await invoke("e2e_set_bounds", { ...plain });
+      await browser.pause(REST_MS);
     }
   });
 

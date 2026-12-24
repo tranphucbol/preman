@@ -38,6 +38,8 @@ const BOUNDS_REST_MS = 400;
 const ON_THE_SECOND = { x: MONITORS.first.width + 220, y: 50, width: MONITORS.first.width + 220, height: 1000 };
 /** GTK's own border where nothing composites the screen. */
 const BORDER_PX = 5;
+/** Of a monitor that is not there any more: no screen these suites run on has the room. */
+const TOO_LARGE = { x: 0, y: 0, width: 6000, height: 4000 };
 const RECORDED_BOUNDS = { x: 153, y: 110, width: 1080, height: 700 };
 const MENU_RETRY_MS = 500;
 // HOST_RESPAWN_LIMIT in hosts.ts and hosts.rs.
@@ -283,6 +285,20 @@ describe("the app's lifecycle and the data it keeps", () => {
       expect(width).toBeGreaterThanOrEqual(ON_THE_SECOND.width - 2 * BORDER_PX);
       await quit(app);
     });
+  });
+
+  it("givenAWindowStoredLargerThanTheScreen_whenLaunchedAndQuit_thenItFitsAndTheStoredSizeStays", async function () {
+    // The size is there again the day its monitor is (record 141).
+    if (process.platform !== "linux") this.skip();
+    const profile = throwawayProfile();
+    writeFileSync(join(profile, STATE_FILE), JSON.stringify({ version: 1, window: TOO_LARGE }));
+    const app = await start({ [PROFILE_ENV]: profile, [WORKSPACE_ENV]: workspaceCopy() });
+    await waitForTree(app.browser);
+    const [width, screen] = await app.browser.execute(() => [window.innerWidth, window.screen.width] as const);
+    expect(width).toBeLessThanOrEqual(screen);
+    await quit(app);
+    const { width: storedWidth, height: storedHeight } = readState(profile).window as typeof TOO_LARGE;
+    expect([storedWidth, storedHeight]).toEqual([TOO_LARGE.width, TOO_LARGE.height]);
   });
 
   it("givenTheVariableForTheSystemTitleBar_whenLaunched_thenTheDesktopDrawsItAndTheSettingStays", async function () {
