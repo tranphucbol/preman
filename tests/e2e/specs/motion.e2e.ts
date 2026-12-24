@@ -397,4 +397,37 @@ describe("the ported motion", () => {
     ]);
     expect(slides).toBe(0);
   });
+
+  it("givenADialogOpening_whenItsMotionStarts_thenItGrowsInPlace", async () => {
+    // A CSS transition, which `held` does not see: it is stopped at its start from inside the page.
+    const drawn = await browser.executeAsync((done: (boxes: Box[]) => void) => {
+      const box = (element: Element): Box => {
+        const rect = element.getBoundingClientRect();
+        return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+      };
+      const read = (): void => {
+        const dialog = document.querySelector("#ask-dialog");
+        if (!dialog) {
+          setTimeout(read, 0);
+          return;
+        }
+        const motion = dialog.getAnimations();
+        for (const each of motion) {
+          each.pause();
+          each.currentTime = 0;
+        }
+        const first = box(dialog);
+        for (const each of motion) each.finish();
+        done([first, box(dialog)]);
+      };
+      document.querySelector<HTMLElement>("#create-node")?.click();
+      read();
+    });
+    const [first, last] = drawn as [Box, Box];
+    expect(first.width).toBeLessThan(last.width);
+    expect(Math.abs(centre(first) - centre(last))).toBeLessThan(TOLERANCE_PX);
+    expect(Math.abs(first.top + first.height / 2 - (last.top + last.height / 2))).toBeLessThan(TOLERANCE_PX);
+    await browser.keys("Escape");
+    await expect($("#ask-dialog")).not.toBeExisting();
+  });
 });
