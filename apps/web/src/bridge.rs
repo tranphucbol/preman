@@ -6,6 +6,7 @@
 //! the page then runs on its defaults rather than failing.
 
 use appearance::preferences::Preferences;
+use appearance::system_mode::SystemMode;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -56,6 +57,9 @@ pub const HOST_FAILURE_EVENT: &str = "host-failure";
 /// The updater moved to another phase (`UpdateStatus`).
 pub const UPDATE_STATE_EVENT: &str = "update-state";
 
+/// The system changed between light and dark (`SystemMode`).
+pub const SYSTEM_MODE_EVENT: &str = "system-mode";
+
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
@@ -67,6 +71,8 @@ thread_local! {
 #[serde(rename_all = "camelCase", default)]
 pub struct Boot {
     pub preferences: Preferences,
+    /// The mode the first frame was painted for.
+    pub system_mode: SystemMode,
     /// The space the window's own controls take at the start of the title bar; 0 when it has a
     /// native frame.
     pub title_bar_gutter: f64,
@@ -147,6 +153,11 @@ pub fn control_window(action: &str) {
     let args = js_sys::Object::new();
     let _ = js_sys::Reflect::set(&args, &JsValue::from_str("action"), &JsValue::from_str(action));
     let _ = tauri_invoke_now("control_window", args.into());
+}
+
+/// The mode the system is in as far as the shell knows.
+pub async fn system_mode() -> Result<SystemMode, EngineError> {
+    invoke_json("system_mode", JsValue::UNDEFINED).await
 }
 
 pub async fn page_ready() -> Result<(), String> {

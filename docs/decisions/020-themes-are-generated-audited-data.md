@@ -1,6 +1,6 @@
 # 020: Themes are generated, audited data
 
-Status: Accepted, amended by 072
+Status: Accepted, amended by 072 and 140 (following the OS is a choice, off by default)
 
 ## Decision
 
@@ -9,9 +9,10 @@ colours, plus a variant and a shadow. `packages/desktop/src/renderer/appearance/
 module per theme and `index.ts` collects them; `apply.ts` writes them onto
 `document.documentElement.style` as custom properties.
 
-Forty-two of the forty-three are generated from vendored palette JSON by
+Forty-two of the forty-four are generated from vendored palette JSON by
 `packages/desktop/scripts/generate-themes.ts`, run by hand. `preman-dark` is hand-written, ships
-first in the list, and is byte-identical to what `app.css` said before this work.
+first in the list, and is byte-identical to what `app.css` said before this work. `preman-light`,
+its light partner, is hand-written too and came with 140.
 
 Every theme, generated or not, must pass `auditTheme` in `packages/desktop/scripts/audit.ts`. The
 generator refuses to emit a violating theme, and `test/renderer/themes.test.ts` re-runs the same

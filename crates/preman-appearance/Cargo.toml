@@ -16,7 +16,7 @@ required-features = ["generator"]
 
 [features]
 default = ["generator"]
-# The palette converter and the audit. The page carries only the 43 converted themes, so it builds
+# The palette converter and the audit. The page carries only the 44 bundled themes, so it builds
 # without this and without serde_json.
 generator = ["serde", "dep:serde_json"]
 # The stored preferences as JSON: the shell reads the file, the page receives it.

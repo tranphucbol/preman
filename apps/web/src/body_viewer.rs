@@ -79,7 +79,7 @@ async fn search_body(
 #[component]
 pub fn BodyViewer(body: ResponseBody, #[props(default)] history: Option<i64>) -> Element {
     let store = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (store.preferences)().theme().variant);
+    let variant = use_memo(move || store.variant());
     let handle = body.handle.clone();
     let mut view = use_signal(|| seed_view(&body));
     let mut formatted = use_signal(|| None::<String>);

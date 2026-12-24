@@ -300,7 +300,7 @@ pub fn CodeMockPane(mock: String, on_dismiss: EventHandler<()>) -> Element {
     let examples = use_context::<MockStore>();
     let session = use_context::<SessionStore>();
     let appearance = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (appearance.preferences)().theme().variant);
+    let variant = use_memo(move || appearance.variant());
     let key = mock;
     let mut view = use_signal(|| View::Calls);
     let mut text = use_signal(String::new);
@@ -808,7 +808,7 @@ fn StateView(mock: String, text: String, count: Signal<String>, kept: bool) -> E
     let store = use_context::<CodeMockStore>();
     let session_store = use_context::<SessionStore>();
     let appearance = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (appearance.preferences)().theme().variant);
+    let variant = use_memo(move || appearance.variant());
     let mut values = use_signal(|| None::<Result<Vec<MockStateValue>, String>>);
     let mut session = use_signal(|| SHARED_SESSION.to_owned());
     let mut picked = use_signal(|| None::<String>);

@@ -3,6 +3,7 @@
 use appearance::apply::preference_declarations;
 use appearance::color::rgb;
 use appearance::preferences::Preferences;
+use appearance::system_mode::SystemMode;
 use protocol::session::Layout;
 use serde::Serialize;
 use tauri::window::Color;
@@ -23,6 +24,10 @@ const E2E_SIZE: (f64, f64) = (1200.0, 800.0);
 /// `e2e` build has it, so the page itself never imports test code.
 #[cfg(feature = "e2e")]
 const E2E_PLUGIN_SCRIPT: &str = include_str!("../e2e/generated/wdio-plugin.js");
+/// Writes down every canvas the page is painted on, from before its first script, so a spec can say
+/// that a wrong theme was never on it.
+#[cfg(feature = "e2e")]
+const E2E_CANVASES_SCRIPT: &str = include_str!("../e2e/canvases.js");
 /// How far the traffic lights sit from the window's left edge, and how tall they are: the bar is
 /// what centres them vertically.
 #[cfg(any(target_os = "macos", test))]
@@ -38,6 +43,7 @@ const OPAQUE: u8 = 255;
 #[serde(rename_all = "camelCase")]
 struct Boot<'a> {
     preferences: &'a Preferences,
+    system_mode: SystemMode,
     title_bar_gutter: f64,
     layout: &'a Layout,
 }
@@ -69,17 +75,18 @@ fn gutter() -> f64 {
 /// every custom property already written, so the first frame the webview paints is the chosen
 /// theme rather than `app.css`'s literals corrected once the wasm has loaded. ADR-022's synchronous
 /// preload read, in the shape a webview offers it.
-pub fn boot_script(preferences: &Preferences, layout: &Layout) -> String {
+pub fn boot_script(preferences: &Preferences, system_mode: SystemMode, layout: &Layout) -> String {
+    let painted = preferences.painted(system_mode);
     let boot = Boot {
         preferences,
+        system_mode,
         title_bar_gutter: gutter(),
         layout,
     };
-    let declarations: Vec<(String, Option<String>)> =
-        preference_declarations(preferences.theme(), &preferences.appearance())
-            .into_iter()
-            .map(|declaration| (declaration.name, declaration.value))
-            .collect();
+    let declarations: Vec<(String, Option<String>)> = preference_declarations(painted.theme(), &painted.appearance())
+        .into_iter()
+        .map(|declaration| (declaration.name, declaration.value))
+        .collect();
     let boot = serde_json::to_string(&boot).unwrap_or_else(|_| "{}".to_owned());
     let declarations = serde_json::to_string(&declarations).unwrap_or_else(|_| "[]".to_owned());
     format!(
@@ -107,17 +114,19 @@ pub fn boot_script(preferences: &Preferences, layout: &Layout) -> String {
 pub fn create<R: Runtime>(
     app: &AppHandle<R>,
     preferences: &Preferences,
+    system_mode: SystemMode,
     layout: &Layout,
     bounds: WindowBounds,
 ) -> tauri::Result<WebviewWindow<R>> {
+    let painted = preferences.painted(system_mode);
     let builder = WebviewWindowBuilder::new(app, MAIN_LABEL, WebviewUrl::default())
         .title(TITLE)
         .inner_size(bounds.width, bounds.height)
         .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
-        .background_color(background(preferences))
+        .background_color(background(&painted))
         // Shown once the page has painted (`page_ready`), as Electron's `ready-to-show`.
         .visible(false)
-        .initialization_script(boot_script(preferences, layout));
+        .initialization_script(boot_script(preferences, system_mode, layout));
     let builder = match (bounds.x, bounds.y) {
         (Some(x), Some(y)) => builder.position(x, y),
         _ => builder,
@@ -127,6 +136,7 @@ pub fn create<R: Runtime>(
         None => builder.inner_size(E2E_SIZE.0, E2E_SIZE.1),
         Some(_) => builder,
     }
+    .initialization_script(E2E_CANVASES_SCRIPT)
     .initialization_script(E2E_PLUGIN_SCRIPT);
     // No `traffic_light_position`: tao would re-apply that first value on every redraw and undo a
     // live move, so `traffic_lights` places the buttons instead (ADR-029).
@@ -136,9 +146,9 @@ pub fn create<R: Runtime>(
         .hidden_title(true);
     let window = builder.build()?;
     #[cfg(target_os = "macos")]
-    crate::traffic_lights::attach(&window, traffic_light_position(preferences.bar_height_px()))?;
+    crate::traffic_lights::attach(&window, traffic_light_position(painted.bar_height_px()))?;
     #[cfg(target_os = "linux")]
-    crate::gtk_chrome::paint(&window, preferences)?;
+    crate::gtk_chrome::paint(&window, &painted)?;
     Ok(window)
 }
 
@@ -158,7 +168,8 @@ pub fn bounds<R: Runtime>(window: &WebviewWindow<R>) -> Option<WindowBounds> {
     })
 }
 
-/// Repaints what the page's stylesheet does not reach after a preference changed: the background,
+/// Repaints what the page's stylesheet does not reach after a preference or the system's mode
+/// changed, from the painted preferences and not the stored ones: the background,
 /// on macOS the window buttons, which centre in a bar whose height is the density's, and on Linux
 /// the title bar and the menus GTK draws.
 pub fn apply_chrome<R: Runtime>(app: &AppHandle<R>, preferences: &Preferences) -> tauri::Result<()> {
@@ -246,11 +257,23 @@ mod tests {
 
     #[test]
     fn boot_script_carries_preferences_and_every_token() {
-        let script = boot_script(&Preferences::default(), &Layout::default());
+        let script = boot_script(&Preferences::default(), SystemMode::Dark, &Layout::default());
         assert!(script.starts_with("window.__PREMAN_BOOT__ = {\"preferences\":{\"themeId\":\"preman-dark\""));
         assert!(script.contains(r##"["--color-canvas","#0e1016"]"##));
         assert!(script.contains(r##"["--color-frame","#20232c"]"##));
         assert!(script.contains(r#"["--font-user-mono",null]"#));
         assert_eq!(background(&Preferences::default()), Color(0x20, 0x23, 0x2c, OPAQUE));
+    }
+
+    #[test]
+    fn given_following_when_the_window_starts_in_light_then_the_stored_theme_stays_and_the_light_one_is_painted() {
+        let mut preferences = Preferences::default();
+        preferences.follow(true);
+        let script = boot_script(&preferences, SystemMode::Light, &Layout::default());
+        assert!(script.contains(r#""themeId":"preman-dark""#));
+        assert!(script.contains(r#""systemMode":"light""#));
+        assert!(script.contains(r#"["color-scheme","light"]"#));
+        let dark = boot_script(&preferences, SystemMode::Dark, &Layout::default());
+        assert!(dark.contains(r#"["color-scheme","dark"]"#));
     }
 }

@@ -1,5 +1,5 @@
 //! Port of `renderer/appearance/islands.ts`: the frame the islands float on, derived from a theme
-//! so every one of the 43 gets a frame that still reads.
+//! so every one of the 44 gets a frame that still reads.
 
 use crate::color::{BLACK, Rgb, WHITE, contrast, mix, parse_color, rgb, target, to_hex};
 use crate::theme::{Theme, Variant};

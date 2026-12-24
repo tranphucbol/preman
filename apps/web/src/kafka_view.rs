@@ -395,7 +395,7 @@ fn preview_json(message: &KafkaMessageRow) -> Value {
 #[component]
 fn RecordDetail(handle: Option<String>, message: KafkaMessageRow) -> Element {
     let store = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (store.preferences)().theme().variant);
+    let variant = use_memo(move || store.variant());
     let seq = message.seq;
     let whole = use_resource(use_reactive!(|handle| async move {
         let handle = handle?;

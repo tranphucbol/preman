@@ -17,7 +17,7 @@ const MARKER = "e2e diagnostics marker";
 const SAMPLE_TIMEOUT_MS = 5_000;
 // `gap-2` in the row: a button beside the text and not across the pane from it.
 const GAP_BESIDE_PX = 8;
-const THEME_COUNT = 43;
+const THEME_COUNT = 44;
 
 // Out of the default (47825) and below the OS's ephemeral range.
 const MCP_PORT_FLOOR = 20_000;

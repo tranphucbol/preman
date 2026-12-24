@@ -16,7 +16,7 @@
  * cannot tokenize is a document preman did not produce.
  *
  * The tags are returned by name and resolved through the same `HIGHLIGHT_STYLE` table every other
- * language goes through, so this inherits all 43 themes and the contrast audit with them. No colour
+ * language goes through, so this inherits all 44 themes and the contrast audit with them. No colour
  * is named in this file, which is the rule in `docs/design-system.md` and is why there is no theme
  * work to do when one is added.
  */

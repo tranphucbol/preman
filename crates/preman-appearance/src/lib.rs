@@ -14,6 +14,7 @@ pub mod oklab;
 #[cfg(feature = "serde")]
 pub mod preferences;
 pub mod sql_mark;
+pub mod system_mode;
 pub mod theme;
 pub mod themes;
 

@@ -17,6 +17,7 @@
     "front.ts",
     "held.ts",
     "launch.ts",
+    "portal.ts",
     "specs/**/*.ts",
     "live/**/*.ts",
     "perf/**/*.ts",

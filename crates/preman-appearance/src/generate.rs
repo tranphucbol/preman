@@ -1021,24 +1021,32 @@ pub fn convert(palette: &Value, overrides: &Overrides) -> Result<Theme, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::themes::{PREMAN_DARK, PREMAN_LIGHT};
 
     #[test]
-    fn given_preman_dark_when_its_flow_is_derived_then_it_is_the_hand_written_one() {
-        let theme = crate::themes::preman_dark();
-        let token = |name: &str| rgb(theme.color(name).unwrap_or_default());
-        let flow = flow_surfaces(
-            token("canvas"),
-            token("panel"),
-            token("control"),
-            token("line"),
-            token("line-strong"),
-            true,
-        );
-        let derived: Vec<&str> = flow.colors.iter().map(String::as_str).collect();
-        let written: Vec<&str> = theme.flow.iter().map(|c| c.as_ref()).collect();
-        assert_eq!(derived, written, "{} | {}", flow.shadow_node, flow.shadow_node_lift);
-        assert_eq!(flow.shadow_node, theme.shadow_node);
-        assert_eq!(flow.shadow_node_lift, theme.shadow_node_lift);
+    fn given_a_theme_by_hand_when_its_flow_is_derived_then_it_is_the_hand_written_one() {
+        for theme in [&PREMAN_DARK, &PREMAN_LIGHT] {
+            let token = |name: &str| rgb(theme.color(name).unwrap_or_default());
+            let flow = flow_surfaces(
+                token("canvas"),
+                token("panel"),
+                token("control"),
+                token("line"),
+                token("line-strong"),
+                theme.variant == Variant::Dark,
+            );
+            let derived: Vec<&str> = flow.colors.iter().map(String::as_str).collect();
+            let written: Vec<&str> = theme.flow.iter().map(|c| c.as_ref()).collect();
+            assert_eq!(derived, written, "{} | {}", flow.shadow_node, flow.shadow_node_lift);
+            assert_eq!(flow.shadow_node, theme.shadow_node);
+            assert_eq!(flow.shadow_node_lift, theme.shadow_node_lift);
+        }
+    }
+
+    #[test]
+    fn given_preman_light_when_its_floating_shadow_is_derived_then_it_is_the_hand_written_one() {
+        let canvas = rgb(PREMAN_LIGHT.color("canvas").unwrap_or_default());
+        assert_eq!(shadow_for(canvas, false), PREMAN_LIGHT.shadow_float);
     }
 
     #[test]
@@ -1070,11 +1078,12 @@ mod tests {
     }
 
     #[test]
-    fn given_preman_dark_when_its_brands_are_derived_then_they_are_the_hand_written_ones() {
-        let theme = crate::themes::preman_dark();
-        let derived = brand_colours(|name| rgb(theme.color(name).unwrap_or_default()));
-        let written: Vec<&str> = theme.brands.iter().map(|c| c.as_ref()).collect();
-        assert_eq!(derived.to_vec(), written);
+    fn given_a_theme_by_hand_when_its_brands_are_derived_then_they_are_the_hand_written_ones() {
+        for theme in [&PREMAN_DARK, &PREMAN_LIGHT] {
+            let derived = brand_colours(|name| rgb(theme.color(name).unwrap_or_default()));
+            let written: Vec<&str> = theme.brands.iter().map(|c| c.as_ref()).collect();
+            assert_eq!(derived.to_vec(), written, "{}", theme.id);
+        }
     }
 
     #[test]

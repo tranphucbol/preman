@@ -327,7 +327,7 @@ pub fn SqlQueryPane(node_id: String, data: Value) -> Element {
     let workspace = use_context::<WorkspaceStore>();
     let session = use_context::<SessionStore>();
     let store = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (store.preferences)().theme().variant);
+    let variant = use_memo(move || store.variant());
     let mut format_requests = use_signal(|| 0u32);
     let mut format_reply = use_signal(|| None::<FormatReply>);
     let query = read_query(&data);

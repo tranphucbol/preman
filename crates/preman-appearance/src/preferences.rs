@@ -12,8 +12,9 @@ use crate::apply::{Appearance, DEFAULT_EDITOR_FONT_SIZE};
 use crate::density::{DEFAULT_DENSITY, Density};
 use crate::islands::{WindowStyle, window_background};
 use crate::sql_mark::SqlMark;
-use crate::theme::Theme;
-use crate::themes::{DEFAULT_THEME_ID, theme};
+use crate::system_mode::SystemMode;
+use crate::theme::{Theme, Variant};
+use crate::themes::{DEFAULT_THEME_ID, partner, theme, themes};
 
 /// The Settings pane's bounds on the editor font size (`SettingsPane.tsx`).
 pub const MIN_EDITOR_FONT_PX: f64 = 9.0;
@@ -22,6 +23,8 @@ pub const MAX_EDITOR_FONT_PX: f64 = 24.0;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Preferences {
+    /// The one theme in use while the system is not followed. Following leaves it alone, so
+    /// turning that off restores it, and an older preman paints it.
     pub theme_id: String,
     pub density: Density,
     pub window_style: WindowStyle,
@@ -30,6 +33,11 @@ pub struct Preferences {
     pub font_sans: Option<String>,
     pub alert_position: AlertPosition,
     pub sql_mark: SqlMark,
+    pub follow_system: bool,
+    /// The theme for each side while the system is followed, null until it first is. Written as
+    /// null and not left out, because the shell merges a save into the stored keys.
+    pub light_theme_id: Option<String>,
+    pub dark_theme_id: Option<String>,
 }
 
 impl Default for Preferences {
@@ -43,14 +51,76 @@ impl Default for Preferences {
             font_sans: None,
             alert_position: AlertPosition::BottomRight,
             sql_mark: SqlMark::Label,
+            follow_system: false,
+            light_theme_id: None,
+            dark_theme_id: None,
         }
     }
 }
 
 impl Preferences {
-    /// The bundled theme these preferences name, or the default one.
+    /// The bundled theme `theme_id` names, or the default one. While the system is followed this
+    /// is not what is on screen: ask [`Preferences::painted`] first.
     pub fn theme(&self) -> &'static Theme {
         theme(&self.theme_id)
+    }
+
+    /// The theme for one side: the stored one, or for an id that is missing, unknown or of the
+    /// other variant, the single theme or its partner.
+    pub fn side_theme(&self, side: Variant) -> &'static Theme {
+        let stored = match side {
+            Variant::Light => &self.light_theme_id,
+            Variant::Dark => &self.dark_theme_id,
+        };
+        let single = self.theme();
+        themes()
+            .find(|each| each.variant == side && Some(each.id.as_ref()) == stored.as_deref())
+            .unwrap_or_else(|| {
+                if single.variant == side {
+                    single
+                } else {
+                    partner(single)
+                }
+            })
+    }
+
+    /// The side in use. A mode nobody can read keeps the single theme's, so turning following on
+    /// there changes nothing.
+    pub fn side(&self, mode: SystemMode) -> Variant {
+        mode.side().unwrap_or(self.theme().variant)
+    }
+
+    /// These preferences with `theme_id` the theme to paint in this mode, which is what the
+    /// window, its title bar and the page take their colours from. Never the ones to save.
+    pub fn painted(&self, mode: SystemMode) -> Preferences {
+        let mut painted = self.clone();
+        if self.follow_system {
+            painted.theme_id = self.side_theme(self.side(mode)).id.to_string();
+        }
+        painted
+    }
+
+    /// Turns following on or off. On fills both sides, so a later change to one leaves the other.
+    pub fn follow(&mut self, on: bool) {
+        if on {
+            self.light_theme_id = Some(self.side_theme(Variant::Light).id.to_string());
+            self.dark_theme_id = Some(self.side_theme(Variant::Dark).id.to_string());
+        }
+        self.follow_system = on;
+    }
+
+    /// Picks the single theme and forgets the pair, so following starts from this theme.
+    pub fn pick_theme(&mut self, id: String) {
+        self.theme_id = id;
+        self.light_theme_id = None;
+        self.dark_theme_id = None;
+    }
+
+    pub fn pick_side_theme(&mut self, side: Variant, id: String) {
+        match side {
+            Variant::Light => self.light_theme_id = Some(id),
+            Variant::Dark => self.dark_theme_id = Some(id),
+        }
     }
 
     pub fn appearance(&self) -> Appearance {
@@ -127,9 +197,99 @@ impl<'de> Deserialize<'de> for SqlMark {
     }
 }
 
+impl Serialize for SystemMode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for SystemMode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(SystemMode::parse(&String::deserialize(deserializer)?))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn using(theme_id: &str) -> Preferences {
+        Preferences {
+            theme_id: theme_id.to_owned(),
+            ..Preferences::default()
+        }
+    }
+
+    fn following(theme_id: &str) -> Preferences {
+        let mut preferences = using(theme_id);
+        preferences.follow(true);
+        preferences
+    }
+
+    #[test]
+    fn given_following_when_the_system_switches_both_ways_then_each_side_paints_its_own_theme() {
+        let preferences = following("nord-dark");
+        assert_eq!(preferences.painted(SystemMode::Light).theme_id, "nord-light");
+        assert_eq!(preferences.painted(SystemMode::Dark).theme_id, "nord-dark");
+        assert_eq!(preferences.painted(SystemMode::Light).theme_id, "nord-light");
+        assert_eq!(preferences.theme_id, "nord-dark");
+    }
+
+    #[test]
+    fn given_following_off_when_the_system_switches_then_the_single_theme_stays() {
+        for mode in SystemMode::ALL {
+            assert_eq!(using("nord-dark").painted(mode), using("nord-dark"));
+        }
+    }
+
+    #[test]
+    fn given_no_preference_when_following_then_light_and_an_unreadable_mode_keeps_the_theme_in_use() {
+        assert_eq!(
+            following("nord-dark").painted(SystemMode::NoPreference).theme_id,
+            "nord-light"
+        );
+        for id in ["nord-dark", "nord-light"] {
+            assert_eq!(following(id).painted(SystemMode::Unreadable).theme_id, id);
+        }
+    }
+
+    #[test]
+    fn given_following_turned_off_when_on_again_then_the_single_theme_was_exact_and_the_pair_is_back() {
+        let mut preferences = following("nord-dark");
+        preferences.pick_side_theme(Variant::Light, "ayu-light".to_owned());
+        preferences.follow(false);
+        assert_eq!(preferences.painted(SystemMode::Light).theme_id, "nord-dark");
+        preferences.follow(true);
+        assert_eq!(preferences.painted(SystemMode::Light).theme_id, "ayu-light");
+        assert_eq!(preferences.painted(SystemMode::Dark).theme_id, "nord-dark");
+    }
+
+    #[test]
+    fn given_a_single_theme_picked_while_off_when_following_then_the_pair_starts_from_it() {
+        let mut preferences = following("nord-dark");
+        preferences.follow(false);
+        preferences.pick_theme("gruvbox-light".to_owned());
+        preferences.follow(true);
+        assert_eq!(preferences.side_theme(Variant::Light).id, "gruvbox-light");
+        assert_eq!(preferences.side_theme(Variant::Dark).id, "gruvbox-dark");
+    }
+
+    #[test]
+    fn given_a_side_with_an_unknown_id_or_the_wrong_variant_when_painted_then_the_partner() {
+        for stored in ["gone", "ayu-dark"] {
+            let mut preferences = following("nord-dark");
+            preferences.light_theme_id = Some(stored.to_owned());
+            assert_eq!(preferences.painted(SystemMode::Light).theme_id, "nord-light");
+        }
+    }
+
+    #[test]
+    fn given_a_file_from_before_following_when_read_then_it_is_off_with_no_pair() {
+        let stored = r#"{"themeId":"nord-light","density":"default","windowStyle":"islands","editorFontSize":12.0,"fontMono":null,"fontSans":null,"alertPosition":"bottom-right","sqlMark":"label"}"#;
+        let read: Preferences = serde_json::from_str(stored).unwrap_or_default();
+        assert_eq!(read, using("nord-light"));
+        assert_eq!(read.painted(SystemMode::Dark).theme_id, "nord-light");
+    }
 
     #[test]
     fn given_electron_file_when_read_then_fields_and_unknowns_resolve() {
@@ -170,7 +330,7 @@ mod tests {
         let json = serde_json::to_string(&Preferences::default()).unwrap_or_default();
         assert_eq!(
             json,
-            r#"{"themeId":"preman-dark","density":"default","windowStyle":"islands","editorFontSize":12.0,"fontMono":null,"fontSans":null,"alertPosition":"bottom-right","sqlMark":"label"}"#
+            r#"{"themeId":"preman-dark","density":"default","windowStyle":"islands","editorFontSize":12.0,"fontMono":null,"fontSans":null,"alertPosition":"bottom-right","sqlMark":"label","followSystem":false,"lightThemeId":null,"darkThemeId":null}"#
         );
         assert_eq!(Preferences::default().window_background(), "#20232c");
         assert_eq!(Preferences::default().bar_height_px(), 40.0);

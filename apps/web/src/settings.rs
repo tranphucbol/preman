@@ -7,9 +7,10 @@
 use appearance::alerts::AlertPosition;
 use appearance::density::Density;
 use appearance::fonts::{MONO_SUGGESTIONS, SANS_SUGGESTIONS, sanitise_family};
-use appearance::islands::WindowStyle;
+use appearance::islands::{WindowStyle, window_background};
 use appearance::preferences::{MAX_EDITOR_FONT_PX, MIN_EDITOR_FONT_PX, Preferences, clamp_editor_font_size};
 use appearance::sql_mark::SqlMark;
+use appearance::theme::{Theme, Variant as ThemeVariant};
 use appearance::themes::themes;
 use dioxus::prelude::*;
 use protocol::flow::{FlowDefaults, ScriptsWrite};
@@ -24,10 +25,12 @@ use crate::controls::{
 };
 use crate::diagnostics_pane::{DiagnosticsSection, ResourcesSection};
 use crate::hooks::use_effect;
-use crate::icons::{self, ICON_SIZE, glyph};
+use crate::icons::{self, ICON_SIZE, MARK_SIZE, glyph};
 use crate::method::{SQL_CLASS, SQL_LABEL};
 use crate::model::response::Tone;
-use crate::model::settings::{GROUPS, SettingsView, dark_then_light, flows_summary, variant_note};
+use crate::model::settings::{
+    GROUPS, SettingsView, dark_then_light, flows_summary, mode_note, partner_first, side_label, variant_note,
+};
 use crate::session::{Failure, SessionStore};
 use crate::shell::AppearanceStore;
 use crate::style::is_font_available;
@@ -533,6 +536,8 @@ const SKETCH_SCALE: f64 = 0.5;
 const SKETCH_ROWS: usize = 3;
 /// Wide enough for the longest theme name beside its swatches.
 const THEME_FIELD: &str = "w-full max-w-sm";
+/// The light and the dark theme side by side while each has room for its name and its swatches.
+const SIDES: &str = "grid grid-cols-[repeat(auto-fit,minmax(15rem,1fr))] gap-4";
 
 #[component]
 fn AppearanceSection() -> Element {
@@ -544,16 +549,13 @@ fn AppearanceSection() -> Element {
         edit(&mut next);
         store.commit(next);
     };
+    let mode = (store.system_mode)();
     let (ordered, first_light) = dark_then_light(themes(), |theme| theme.variant);
     let theme_choices: Vec<SelectChoice> = ordered
         .into_iter()
         .map(|theme| SelectChoice {
             detail: variant_note(&theme.name, theme.variant).map(str::to_owned),
-            swatches: SWATCHES
-                .iter()
-                .map(|token| theme.color(token).unwrap_or_default().to_string())
-                .collect(),
-            ..SelectChoice::new(theme.id.to_string(), theme.name.to_string())
+            ..theme_choice(theme)
         })
         .collect();
 
@@ -664,16 +666,33 @@ fn AppearanceSection() -> Element {
                 }
             }
         }
-        SettingRow { title: "Theme", hint: "None follow the system's light or dark mode.",
-            div { class: THEME_FIELD,
-                Select {
-                    id: "settings-theme",
-                    label: "Theme",
-                    value: preferences.theme_id.clone(),
-                    choices: theme_choices,
-                    full: true,
-                    separator_before: first_light,
-                    on_change: move |id: String| change(&|next| next.theme_id = id.clone()),
+        SettingRow { title: "Theme", on_top: true,
+            div { class: PANEL,
+                Switch {
+                    id: "settings-follow-system",
+                    title: "Follow the system's light or dark mode",
+                    detail: preferences.follow_system.then(|| mode_note(mode, preferences.side(mode))),
+                    checked: preferences.follow_system,
+                    on_change: move |on| change(&|next| next.follow(on)),
+                }
+                if preferences.follow_system {
+                    div { class: SIDES,
+                        for side in [ThemeVariant::Light, ThemeVariant::Dark] {
+                            SideTheme { key: "{side_label(side)}", side }
+                        }
+                    }
+                } else {
+                    div { class: THEME_FIELD,
+                        Select {
+                            id: "settings-theme",
+                            label: "Theme",
+                            value: preferences.theme_id.clone(),
+                            choices: theme_choices,
+                            full: true,
+                            separator_before: first_light,
+                            on_change: move |id: String| change(&|next| next.pick_theme(id.clone())),
+                        }
+                    }
                 }
             }
         }
@@ -692,6 +711,135 @@ fn AppearanceSection() -> Element {
                             span { class: "text-xs text-ink", "{sql_mark_label(mark)}" }
                             span { class: "text-2xs text-ink-faint", "{sql_mark_detail(mark)}" }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn theme_choice(theme: &Theme) -> SelectChoice {
+    SelectChoice {
+        swatches: SWATCHES
+            .iter()
+            .map(|token| theme.color(token).unwrap_or_default().to_owned())
+            .collect(),
+        ..SelectChoice::new(theme.id.to_string(), theme.name.to_string())
+    }
+}
+
+/// The theme one of the system's modes gets: what it looks like, whether it is the one on screen,
+/// and the list to change it from. Changing it leaves the other side alone.
+#[component]
+fn SideTheme(side: ThemeVariant) -> Element {
+    let store = use_context::<AppearanceStore>();
+    let preferences = (store.preferences)();
+    let theme = preferences.side_theme(side);
+    let label = side_label(side);
+    let in_use = preferences.side((store.system_mode)()) == side;
+    let (listed, note) = partner_first(&preferences, side);
+    let choices: Vec<SelectChoice> = listed
+        .into_iter()
+        .enumerate()
+        .map(|(at, theme)| SelectChoice {
+            note: (at == 0).then_some(note),
+            ..theme_choice(theme)
+        })
+        .collect();
+    let id = format!("settings-theme-{}", label.to_lowercase());
+    rsx! {
+        div { class: "flex min-w-0 flex-col gap-1.5",
+            div { class: "flex items-center gap-1.5 text-2xs",
+                span { class: "text-ink-dim", "{label}" }
+                if in_use {
+                    span { id: "{id}-in-use", class: "flex items-center gap-1 text-ink",
+                        {glyph(icons::CHECK, MARK_SIZE, "text-accent")}
+                        "In use"
+                    }
+                }
+            }
+            {theme_sketch(theme, preferences.window_style)}
+            Select {
+                id,
+                label: "{label} theme",
+                value: theme.id.to_string(),
+                choices,
+                full: true,
+                separator_before: 1,
+                on_change: move |id: String| {
+                    let mut next = (store.preferences)();
+                    next.pick_side_theme(side, id);
+                    store.commit(next);
+                },
+            }
+        }
+    }
+}
+
+/// A small window in the theme's own colours, since the theme that waits for the other mode is
+/// not on screen: a list of requests beside a request line and a body.
+fn theme_sketch(theme: &Theme, style: WindowStyle) -> Element {
+    let islands = style == WindowStyle::Islands;
+    let colour = |token: &str| {
+        theme
+            .color(token)
+            .or_else(|| theme.syntax_color(token))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let mark = |token: &str, width: u32| {
+        rsx! { span { class: "h-[3px] shrink-0 rounded-full", style: "width:{width}px;background:{colour(token)}" } }
+    };
+    let ground = window_background(theme, style);
+    let canvas = colour("canvas");
+    let list = if islands {
+        format!("background:{canvas}")
+    } else {
+        format!(
+            "background:{};border-right:1px solid {}",
+            colour("panel"),
+            colour("line")
+        )
+    };
+    let selected = colour("selected");
+    rsx! {
+        div {
+            aria_hidden: "true",
+            class: "flex h-16 overflow-hidden rounded-sm border border-line-strong",
+            class: if islands { "gap-1 p-1" },
+            style: "background:{ground}",
+            div { class: "w-[30%] py-1.5", class: if islands { "rounded-xs" }, style: list,
+                for (row , (verb , ink)) in [("method-get", "ink-faint"), ("method-post", "ink-dim"), ("method-grpc", "ink-faint")]
+                    .into_iter()
+                    .enumerate()
+                {
+                    div {
+                        key: "{row}",
+                        class: "flex h-3.5 items-center gap-1 px-1.5",
+                        style: if row == 1 { "background:{selected}" },
+                        {mark(verb, 10)}
+                        {mark(ink, 24)}
+                    }
+                }
+            }
+            div {
+                class: "flex min-w-0 flex-1 flex-col gap-1.5 px-2 py-1.5",
+                class: if islands { "rounded-xs" },
+                style: "background:{canvas}",
+                div { class: "flex gap-1",
+                    span {
+                        class: "h-3 flex-1 rounded-xs border",
+                        style: "border-color:{colour(\"line-strong\")};background:{colour(\"control\")}",
+                    }
+                    span { class: "h-3 w-6 rounded-xs", style: "background:{colour(\"accent\")}" }
+                }
+                for (row , (first , second)) in [(("property", 26), ("string", 44)), (("property", 18), ("number", 16)), (("property", 32), ("atom", 20))]
+                    .into_iter()
+                    .enumerate()
+                {
+                    div { key: "{row}", class: "flex gap-1",
+                        {mark(first.0, first.1)}
+                        {mark(second.0, second.1)}
                     }
                 }
             }
