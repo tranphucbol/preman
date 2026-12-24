@@ -19,6 +19,7 @@ use crate::model::reflection::CHOOSE_PROTO_ID;
 use crate::search_pane::SearchStore;
 use crate::session::{ImportAsk, Overlay, SessionStore, open_node};
 use crate::shell::{ask_create_environment, ask_create_workspace, save_active, send_active};
+use crate::shortcuts;
 use crate::workspace::WorkspaceStore;
 
 /// No scrim or modal motion: Cmd+K is pressed a hundred times a day (decision 26).
@@ -75,7 +76,13 @@ fn PaletteBody(sidebar_open: Signal<bool>) -> Element {
     let items = use_memo(move || {
         let environments = workspace.environments.read();
         palette_items(
-            commands(),
+            commands()
+                .into_iter()
+                .map(|mut command| {
+                    command.detail = command.detail.map(|keys| shortcuts::shown(&keys));
+                    command
+                })
+                .collect(),
             environments.iter().map(|environment| environment.name.as_str()),
             &workspace.tree.read().nodes,
         )

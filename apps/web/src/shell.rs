@@ -1625,7 +1625,7 @@ fn VacantEditor() -> Element {
         };
     }
     let hint = if workspace.root.read().is_none() {
-        NO_WORKSPACE_HINT
+        &shortcuts::shown(NO_WORKSPACE_HINT)
     } else if workspace.tree.read().nodes.is_empty() {
         NO_REQUESTS_HINT
     } else {
@@ -1659,7 +1659,7 @@ fn StatusBar(sidebar_open: Signal<bool>) -> Element {
         footer { class: "flex h-tab shrink-0 items-center gap-2 px-2 {surface}",
             IconButton {
                 id: "toggle-sidebar",
-                label: if open { "Hide the sidebar (Cmd+B)" } else { "Show the sidebar (Cmd+B)" },
+                label: if open { shortcuts::shown("Hide the sidebar (Cmd+B)") } else { shortcuts::shown("Show the sidebar (Cmd+B)") },
                 active: Some(open),
                 onclick: move |_| sidebar_open.toggle(),
                 {glyph(icons::SIDEBAR, ICON_SIZE, "")}

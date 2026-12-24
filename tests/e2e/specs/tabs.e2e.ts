@@ -60,9 +60,9 @@ async function menuItems(): Promise<string[]> {
   return items;
 }
 
-/** A menu item's text carries its shortcut (`Close Tab ⌘W`); the label is what a spec names. */
+/** A menu item's text carries its shortcut (`Close Tab ⌘W`, `Ctrl+W` on Linux); the label is what a spec names. */
 function withoutShortcut(text: string): string {
-  return text.replace(/\s*[⌘⌥].*$/s, "").trim();
+  return text.replace(/\s*(?:[⌘⌥]|Ctrl\+).*$/s, "").trim();
 }
 
 /** `pickItem` matches the whole text, so it cannot reach an item that shows a shortcut. */

@@ -34,6 +34,7 @@ use crate::model::tabs::{SubTab, SubTabEntry};
 use crate::request_editor::{SAVE_LABEL, SAVED_LABEL, apply};
 use crate::session::{Failure, SessionStore};
 use crate::shell::AppearanceStore;
+use crate::shortcuts;
 use crate::token_box::{ClickedToken, TokenBox, session_environment};
 use crate::workspace::WorkspaceStore;
 
@@ -186,7 +187,7 @@ pub fn RunControls(node_id: String, dirty: bool) -> Element {
         }
         IconButton {
             id: "request-save",
-            label: if dirty { SAVE_LABEL } else { SAVED_LABEL },
+            label: if dirty { shortcuts::shown(SAVE_LABEL) } else { SAVED_LABEL.into() },
             disabled: !dirty,
             onclick: {
                 let node_id = node_id.clone();
@@ -353,7 +354,7 @@ pub fn SqlQueryPane(node_id: String, data: Value) -> Element {
                 div { class: "ml-auto flex shrink-0 items-center gap-1",
                     IconButton {
                         id: "sql-format",
-                        label: FORMAT_LABEL,
+                        label: shortcuts::shown(FORMAT_LABEL),
                         onclick: move |_| format_requests += 1,
                         {glyph(icons::FORMAT, ICON_SIZE, "")}
                     }

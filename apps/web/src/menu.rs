@@ -11,6 +11,7 @@ use dioxus::prelude::*;
 use crate::dom;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::popover::{self, Align, Anchor, MENU_PADDING_PX, PROBE_CLASS, Rect, Side};
+use crate::shortcuts;
 
 const CONTENT_CLASS: &str = "surface-enter fixed z-menu w-max min-w-44 rounded-popover border border-line-strong bg-panel p-1 shadow-popover outline-none";
 const ITEM_CLASS: &str = "flex h-control cursor-default select-none items-center gap-2 rounded-sm px-2 text-xs text-ink outline-none data-highlighted:bg-hover data-disabled:text-ink-faint";
@@ -204,7 +205,7 @@ fn row_body(icon: Element, label: &str, shortcut: Option<&'static str>, checked:
         {icon}
         "{label}"
         if let Some(keys) = shortcut {
-            span { class: SHORTCUT_CLASS, "{keys}" }
+            span { class: SHORTCUT_CLASS, {shortcuts::shown(keys)} }
         }
         if caret {
             {glyph(icons::CARET_RIGHT, ICON_SIZE, SUBMENU_CARET_CLASS)}

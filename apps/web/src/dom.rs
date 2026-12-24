@@ -60,6 +60,13 @@ pub fn focus(selector: &str) {
     }
 }
 
+/// Whether the page runs on `platform`: `Mac`, `Linux` or `Win`.
+pub fn runs_on(platform: &str) -> bool {
+    web_sys::window()
+        .and_then(|window| window.navigator().platform().ok())
+        .is_some_and(|name| name.starts_with(platform))
+}
+
 /// Clicks the element when it is a closed combobox, so its list opens as a press would open it.
 pub fn open_combobox(selector: &str) {
     if let Some(element) = query(selector)

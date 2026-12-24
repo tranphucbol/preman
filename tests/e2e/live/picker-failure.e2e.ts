@@ -108,7 +108,9 @@ describe("the method picker's Not loaded row", () => {
 
     // No editor that takes a line stands in yet: the file would open at its top, and the label
     // promises no more than that (record 093).
-    await expect($("#method-picker-open-file")).toHaveText(expect.stringMatching(/^Open broken\.proto\s*⌘↵$/));
+    await expect($("#method-picker-open-file")).toHaveText(
+      expect.stringMatching(/^Open broken\.proto\s*(?:⌘↵|Ctrl\+Enter)$/),
+    );
     await expect($("#method-picker-reveal-file")).toBeDisplayed();
     await expect($("#method-picker-retry")).toBeDisplayed();
     // The filter keeps the focus: the picker is a command palette and its keys still apply.
@@ -136,7 +138,7 @@ describe("the method picker's Not loaded row", () => {
     await browser.keys("ArrowUp");
     await browser.keys("ArrowDown");
     await expect($("#method-picker-rows [data-kind=proto][aria-selected=true]")).toBeExisting();
-    const label = new RegExp(`^Open broken\\.proto at ${BROKEN_LINE}:(\\d+)\\s*⌘↵$`);
+    const label = new RegExp(`^Open broken\\.proto at ${BROKEN_LINE}:(\\d+)\\s*(?:⌘↵|Ctrl\\+Enter)$`);
     await expect($("#method-picker-open-file")).toHaveText(expect.stringMatching(label));
     const column = label.exec(await $("#method-picker-open-file").getText())?.[1];
     expect(column).toBeDefined();
