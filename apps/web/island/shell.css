@@ -70,7 +70,9 @@
 .caption-buttons > button {
   width: 46px;
   color: var(--color-ink);
-  font: 10px "Segoe Fluent Icons", "Segoe MDL2 Assets";
+  font:
+    10px "Segoe Fluent Icons",
+    "Segoe MDL2 Assets";
   transition: background-color var(--duration-press) ease-out;
 }
 

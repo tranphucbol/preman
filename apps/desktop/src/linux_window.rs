@@ -92,6 +92,9 @@ fn frame(shown: Shown, placement: &Placement) -> Frame {
         // Tauri compiles the inspector into debug builds only.
         developer_tools: cfg!(debug_assertions),
         title_bar,
+        caption_buttons: false,
+        over: None,
+        pressed: false,
     }
 }
 
