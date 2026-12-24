@@ -553,18 +553,23 @@ linux("the one bar of a Linux window", () => {
 
   it("givenAWindowTheUserPlaced_whenTheTitleBarIsSwitchedAndBack_thenItStaysWhereItWas", async () => {
     const plain = await invoke<Record<string, number>>("e2e_bounds");
-    await invoke("e2e_set_bounds", PLACED);
-    await expectPlaced();
-    await $("#open-settings").click();
-    await $("#settings-tab-appearance").click();
-    await $(SWITCH).click();
-    await expect($(BUTTONS)).not.toBeExisting();
-    await expectPlaced();
-    await $(SWITCH).click();
-    await expect($(BUTTONS)).toBeDisplayed();
-    await expectPlaced();
-    await closeSettings();
-    await invoke("e2e_set_bounds", { ...plain });
+    try {
+      await invoke("e2e_set_bounds", PLACED);
+      await expectPlaced();
+      await $("#open-settings").click();
+      await $("#settings-tab-appearance").click();
+      await $(SWITCH).click();
+      await expect($(BUTTONS)).not.toBeExisting();
+      await expectPlaced();
+      await $(SWITCH).click();
+      await expect($(BUTTONS)).toBeDisplayed();
+      await expectPlaced();
+    } finally {
+      // The next test starts from preman's own bar with Settings closed, whatever this one found.
+      if (saved().systemTitleBar === true && (await $(SWITCH).isExisting())) await $(SWITCH).click();
+      await closeSettings();
+      await invoke("e2e_set_bounds", { ...plain });
+    }
   });
 
   it("givenAMaximizedWindow_whenTheTitleBarIsSwitchedAndItIsRestored_thenItHasItsOwnSizeAgain", async () => {
