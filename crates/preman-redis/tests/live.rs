@@ -111,6 +111,36 @@ fn given_a_live_server_when_every_kind_is_read_then_it_reads_as_written() {
     assert_eq!(send(&url, CLEAN).value(), 6);
 }
 
+/// Any node of a cluster with three masters, which announces addresses this machine can reach.
+const CLUSTER_URL: &str = "PREMAN_REDIS_CLUSTER_URL";
+
+#[test]
+#[ignore = "needs a cluster: see CLUSTER_URL"]
+fn given_a_live_cluster_when_one_node_is_named_then_the_keys_of_every_node_are_reached() {
+    let Ok(url) = std::env::var(CLUSTER_URL) else {
+        return;
+    };
+    // Their slots, 15495, 3300 and 7365, belong to the three masters of an evenly split cluster.
+    for tag in ["a", "b", "c"] {
+        let key = format!("preman:live:{{{tag}}}");
+        for (text, expected) in [
+            (format!("SET {key}:s {tag}"), json!("OK")),
+            (format!("GET {key}:s"), json!(tag)),
+            (format!("HSET {key}:h a 1"), json!(1)),
+            (format!("HGETALL {key}:h"), json!({"a": "1"})),
+            (
+                format!("EVAL \"return redis.call('GET', KEYS[1])\" 1 {key}:s"),
+                json!(tag),
+            ),
+            (format!("DEL {key}:s {key}:h"), json!(2)),
+        ] {
+            let result = send(&url, &text);
+            assert!(result.failure().is_none(), "{:?}", result.failure());
+            assert_eq!(result.value(), expected, "{text}");
+        }
+    }
+}
+
 /// The server must have been started with `rename-command HELLO ""` and without a password.
 const NO_HELLO_URL: &str = "PREMAN_REDIS_NO_HELLO_URL";
 

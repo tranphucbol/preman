@@ -19,6 +19,7 @@ use crate::controls::{
 };
 use crate::editor::{CodeEditor, EditorEvent};
 use crate::history_pane::clock;
+use crate::hooks::use_effect;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::method::method_class;
 use crate::mock_pane::{CallsView, MockStore};

@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::dom;
+use crate::hooks::use_effect;
 use crate::icons::{self, glyph};
 use crate::model::response::{status_text, status_tone, tone_tag_class};
 use crate::model::suggest::Offer;

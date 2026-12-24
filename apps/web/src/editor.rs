@@ -15,6 +15,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
+use crate::hooks::{use_effect, use_future};
 use crate::model::body::CodeLanguage;
 use crate::model::suggest::{NameEntry, ScriptContext, VariableNames};
 

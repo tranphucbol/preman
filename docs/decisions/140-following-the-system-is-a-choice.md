@@ -57,5 +57,5 @@ paints nothing.
   person sees. `follow-portal.e2e.ts` runs the app against a portal of its own, on Linux only, and
   reads the menu bar's colour off the display. No spec changes the mode of a real macOS or
   Windows.
-- The page grew by about 23 KB for following and 1.5 KB for preman Light. The whole page is now
-  6,550,554 bytes of the 6,553,600 allowed, so the next feature has to make room first.
+- The page grew by about 23 KB for following and 1.5 KB for preman Light. `docs/performance.md` has
+  what is left under the limits.

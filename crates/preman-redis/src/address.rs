@@ -30,6 +30,17 @@ pub struct Address {
     pub password: Option<String>,
     /// The database selected after connecting; 0 when the url names none.
     pub database: u32,
+    /// The password as the url writes it, `p%40ss` for `p@ss`.
+    written_password: Option<String>,
+    /// How to show the host and the port when a server named them and not the url.
+    announced: Option<Announced>,
+}
+
+/// An address a server named, its passwords masked: it can repeat one there.
+#[derive(Clone, PartialEq, Eq)]
+struct Announced {
+    host: String,
+    authority: String,
 }
 
 /// Leaves the password out, so an address can stand in an assertion or a log.
@@ -37,7 +48,7 @@ impl fmt::Debug for Address {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Address")
             .field("tls", &self.tls)
-            .field("host", &self.host)
+            .field("host", &self.shown_host())
             .field("port", &self.port)
             .field("user", &self.user)
             .field("password", &self.password.as_ref().map(|_| MASKED_PASSWORD))
@@ -49,10 +60,44 @@ impl fmt::Debug for Address {
 impl Address {
     /// `host:port`, for an error to name the server without its login.
     pub fn authority(&self) -> String {
-        if self.host.contains(':') {
-            format!("[{}]:{}", self.host, self.port)
-        } else {
-            format!("{}:{}", self.host, self.port)
+        match &self.announced {
+            Some(announced) => announced.authority.clone(),
+            None => join_port(&self.host, self.port),
+        }
+    }
+
+    /// The password in the forms a server may have it in: decoded, and as the url writes it.
+    pub(crate) fn passwords(&self) -> impl Iterator<Item = String> {
+        [&self.password, &self.written_password]
+            .into_iter()
+            .flatten()
+            .cloned()
+    }
+
+    fn shown_host(&self) -> &str {
+        self.announced
+            .as_ref()
+            .map_or(&self.host, |announced| &announced.host)
+    }
+
+    /// This server's login, TLS and database at another address, one that a server named.
+    pub(crate) fn announced_at(&self, host: &str, port: u16, secrets: &Secrets) -> Self {
+        Self {
+            host: host.to_owned(),
+            port,
+            announced: Some(Announced {
+                host: secrets.hide(host),
+                authority: secrets.hide(&join_port(host, port)),
+            }),
+            ..self.clone()
+        }
+    }
+
+    /// `text` from a library, which may quote the host, with the host as it may be shown.
+    pub(crate) fn hide_host(&self, text: &str) -> String {
+        match &self.announced {
+            Some(announced) => text.replace(&self.host, &announced.host),
+            None => text.to_owned(),
         }
     }
 
@@ -101,11 +146,11 @@ impl Address {
                 .parse()
                 .map_err(|_| refuse("has a port that is not a port number".to_owned()))?,
         };
-        let (user, password) = match login {
-            None | Some("") | Some(":") => (None, None),
+        let (user, password, written_password) = match login {
+            None | Some("") | Some(":") => (None, None, None),
             Some(login) => {
                 // redis-cli reads a lone word as the password, other clients as the user.
-                let Some((user, password)) = login.split_once(PASSWORD_START) else {
+                let Some((user, written)) = login.split_once(PASSWORD_START) else {
                     return Err(PremanError::new(format!(
                         "connection url \"{}\" has one word before the @, which could be a user or a password",
                         shown_url(url)
@@ -116,9 +161,13 @@ impl Address {
                 };
                 let user = percent_decode(user)
                     .ok_or_else(|| refuse("has a user that is not UTF-8".to_owned()))?;
-                let password = percent_decode(password)
+                let password = percent_decode(written)
                     .ok_or_else(|| refuse("has a password that is not UTF-8".to_owned()))?;
-                (Some(user).filter(|user| !user.is_empty()), Some(password))
+                (
+                    Some(user).filter(|user| !user.is_empty()),
+                    Some(password),
+                    Some(written.to_owned()),
+                )
             }
         };
         Ok(Self {
@@ -128,6 +177,8 @@ impl Address {
             user,
             password,
             database,
+            written_password,
+            announced: None,
         })
     }
 }
@@ -148,6 +199,14 @@ fn split_scheme(url: &str) -> Option<(bool, &str)> {
         Some((true, rest))
     } else {
         None
+    }
+}
+
+fn join_port(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
     }
 }
 
@@ -185,6 +244,24 @@ fn percent_decode(text: &str) -> Option<String> {
         }
     }
     String::from_utf8(out).ok()
+}
+
+/// The passwords a run holds, to mask in what a server says.
+pub(crate) struct Secrets(Vec<String>);
+
+impl Secrets {
+    pub fn new(mut values: Vec<String>) -> Self {
+        // One password can hold another: masking the short one first would leave the rest of the
+        // long one.
+        values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        Self(values)
+    }
+
+    pub fn hide(&self, text: &str) -> String {
+        self.0
+            .iter()
+            .fold(text.to_owned(), |text, secret| hide(&text, secret))
+    }
 }
 
 /// `text` with every occurrence of `secret` masked, and the start of one it was cut in. An empty

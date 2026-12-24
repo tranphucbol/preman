@@ -10,6 +10,7 @@ use protocol::{EngineCall, TextPreview};
 
 use crate::controls::{Banner, BannerPresence, BannerTone};
 use crate::editor::{CodeEditor, Unresolved};
+use crate::hooks::use_effect;
 use crate::model::body::CodeLanguage;
 use crate::session::SessionStore;
 use crate::shell::AppearanceStore;

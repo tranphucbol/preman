@@ -9,6 +9,7 @@ use protocol::{EngineCall, GrepMatch, GrepResult, MatchPlace};
 
 use crate::bridge;
 use crate::dom;
+use crate::hooks::use_effect;
 use crate::model::search::{describe_field_path, section_for, summary};
 use crate::session::open_node;
 use crate::shell::AppearanceStore;

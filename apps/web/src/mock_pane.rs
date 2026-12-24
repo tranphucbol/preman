@@ -18,6 +18,7 @@ use crate::controls::{
 use crate::dom;
 use crate::editor::CodeEditor;
 use crate::history_pane::clock;
+use crate::hooks::use_effect;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::method::method_class;
 use crate::model::body::{format_bytes, language_for};

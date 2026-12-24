@@ -8,6 +8,7 @@ use protocol::history::{HistoryEntry, HistoryQuery, HistoryRow};
 use crate::bridge;
 use crate::controls::{Button, Tier, Variant};
 use crate::history_pane::{HistoryFeed, clock, row_tag};
+use crate::hooks::use_effect;
 use crate::icons::{self, CARET_SIZE, ICON_SIZE, glyph};
 use crate::menu::{ContextMenu, Entry};
 use crate::model::history::{
