@@ -134,18 +134,21 @@ mod on_screen {
         COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
         COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
-        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE, ICoreWebView2, ICoreWebView2Controller,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE, COREWEBVIEW2_PROCESS_KIND,
+        COREWEBVIEW2_PROCESS_KIND_RENDERER, ICoreWebView2, ICoreWebView2_2, ICoreWebView2Controller,
+        ICoreWebView2Environment8,
     };
     use webview2_com::{
-        AcceleratorKeyPressedEventHandler, CallDevToolsProtocolMethodCompletedHandler, ExecuteScriptCompletedHandler,
-        ProcessFailedEventHandler, ZoomFactorChangedEventHandler,
+        AcceleratorKeyPressedEventHandler, ExecuteScriptCompletedHandler, ProcessFailedEventHandler,
+        ZoomFactorChangedEventHandler,
     };
-    use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows::Win32::Foundation::{COLORREF, CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
         DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
     };
     use windows::Win32::Graphics::Gdi::ValidateRect;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
     use windows::Win32::UI::Controls::WM_MOUSELEAVE;
     use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -164,9 +167,11 @@ mod on_screen {
         WM_NCMOUSEMOVE, WM_PAINT, WM_SIZE, WM_STYLECHANGED, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
         WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_SIZEBOX, WS_VISIBLE,
     };
-    use windows::core::{BOOL, PCWSTR, w};
+    use windows::core::{BOOL, Interface, PCWSTR, w};
 
     use super::{Held, Shown};
+    use crate::Shell;
+    use crate::diagnostics::Level;
     use crate::store::WindowBounds;
     use crate::window::AltTap;
 
@@ -199,6 +204,8 @@ mod on_screen {
         Page(bool),
         Tell,
         LayOut,
+        /// The page's process is still there, though it was to end.
+        NotEnded(windows::core::Error),
     }
 
     type Do = Rc<dyn Fn(Work)>;
@@ -261,6 +268,11 @@ mod on_screen {
             Work::Page(answers) => page(&app, answers),
             Work::Tell => tell(&app),
             Work::LayOut => lay_out(),
+            Work::NotEnded(cause) => {
+                let line = format!("the hanging page's process could not be ended: {cause}");
+                app.state::<Shell>().note(Level::Warn, &line);
+                page(&app, false);
+            }
         })));
         // SAFETY: `hwnd` is this thread's own window, and the procedure lives as long as the program.
         unsafe { SetWindowSubclass(hwnd, Some(window_proc), WINDOW_SUBCLASS, 0) }
@@ -852,15 +864,44 @@ mod on_screen {
         Ok(())
     }
 
-    /// The page did not answer in time. Chromium ends its process even in the middle of a script.
+    /// The page did not answer in time. A page in the middle of a script takes no message to stop
+    /// either, so its process is ended from outside, and the webview then says that it is gone.
     fn end_page() {
         stop_waiting();
         ENDING.set(true);
-        if let Some(webview) = webview() {
-            let ended = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
-            // SAFETY: the webview calls the handler on this thread, and it owns all it uses.
-            let _ = unsafe { webview.CallDevToolsProtocolMethod(w!("Page.crash"), w!("{}"), &ended) };
+        if let Some(webview) = webview()
+            && let Err(cause) = end_renderers(&webview)
+        {
+            ENDING.set(false);
+            later(Work::NotEnded(cause));
         }
+    }
+
+    /// Only preman's own pages: every profile folder has a browser of its own.
+    fn end_renderers(webview: &ICoreWebView2) -> windows::core::Result<()> {
+        // SAFETY: questions to a webview that is alive, each writing to a local. The handle is of a
+        // process the webview named just now, and it is closed here.
+        unsafe {
+            let environment: ICoreWebView2Environment8 = webview.cast::<ICoreWebView2_2>()?.Environment()?.cast()?;
+            let processes = environment.GetProcessInfos()?;
+            let mut count = 0;
+            processes.Count(&mut count)?;
+            for index in 0..count {
+                let process = processes.GetValueAtIndex(index)?;
+                let mut kind = COREWEBVIEW2_PROCESS_KIND::default();
+                process.Kind(&mut kind)?;
+                if kind != COREWEBVIEW2_PROCESS_KIND_RENDERER {
+                    continue;
+                }
+                let mut id = 0;
+                process.ProcessId(&mut id)?;
+                let handle = OpenProcess(PROCESS_TERMINATE, false, id as u32)?;
+                let ended = TerminateProcess(handle, 1);
+                let _ = CloseHandle(handle);
+                ended?;
+            }
+        }
+        Ok(())
     }
 
     /// The page has painted: a new one, or the one that was late.
