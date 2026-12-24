@@ -284,17 +284,20 @@ struct Return<T> {
 #[derive(Debug, PartialEq)]
 enum Next<T> {
     Wait(Return<T>),
-    GoBack(T),
+    /// Mutter names a maximised window free for a moment as it comes back, so an early one keeps what
+    /// a later one goes back to.
+    GoBack(T, Option<Return<T>>),
     /// The window came back free, so there is nothing to go back from.
     Over,
 }
 
-impl<T> Return<T> {
+impl<T: Copy> Return<T> {
     fn next(self, taken: bool, at: Instant) -> Next<T> {
+        let early = at.duration_since(self.since) < OPENING;
         match (taken, self.taken) {
             (true, _) => Next::Wait(Self { taken: true, ..self }),
-            (false, true) => Next::GoBack(self.to),
-            (false, false) if at.duration_since(self.since) < OPENING => Next::Wait(self),
+            (false, true) => Next::GoBack(self.to, early.then_some(Self { taken: false, ..self })),
+            (false, false) if early => Next::Wait(self),
             (false, false) => Next::Over,
         }
     }
@@ -345,6 +348,11 @@ mod on_screen {
     const TAKEN: WindowState = WindowState::MAXIMIZED
         .union(WindowState::TILED)
         .union(WindowState::FULLSCREEN);
+    const WHOLE_SCREEN: WindowState = WindowState::MAXIMIZED.union(WindowState::FULLSCREEN);
+    const ALL_EDGES: WindowState = WindowState::TOP_TILED
+        .union(WindowState::RIGHT_TILED)
+        .union(WindowState::BOTTOM_TILED)
+        .union(WindowState::LEFT_TILED);
 
     thread_local! {
         /// The last press in the page, which a window menu has to be asked with.
@@ -436,10 +444,14 @@ mod on_screen {
     }
 
     fn place_at(gtk_window: &gtk::ApplicationWindow, (x, y): (f64, f64)) {
-        // Wayland tells no window its place and takes none.
-        if !gtk_window.display().backend().is_wayland() {
+        if !on_wayland(gtk_window) {
             gtk_window.move_(x as i32, y as i32);
         }
+    }
+
+    /// Wayland tells no window its place and takes none.
+    fn on_wayland(gtk_window: &gtk::ApplicationWindow) -> bool {
+        gtk_window.display().backend().is_wayland()
     }
 
     /// The frame of a window not built yet, for the page's first paint: it opens free and focused,
@@ -862,12 +874,21 @@ mod on_screen {
         if let Some(back) = GOES_BACK_TO.take() {
             match back.next(state.intersects(TAKEN), Instant::now()) {
                 Next::Wait(back) => GOES_BACK_TO.set(Some(back)),
-                Next::GoBack(to) => return go_back(gtk_window, to),
+                Next::GoBack(to, still) => {
+                    GOES_BACK_TO.set(still);
+                    return go_back(gtk_window, to);
+                }
                 Next::Over => {}
             }
         }
         // GTK's place and not the surface's, which has the shadow around the window in it.
-        let ((x, y), (width, height)) = (gtk_window.position(), gtk_window.size());
+        // On Wayland it is only the shadow's width, which a later X11 session would take for a place.
+        let (x, y) = if on_wayland(gtk_window) {
+            (0, 0)
+        } else {
+            gtk_window.position()
+        };
+        let (width, height) = gtk_window.size();
         let opened = OPENED.get().unwrap_or_else(Instant::now);
         OPENED.set(Some(opened));
         if let Some(fit) = FIT.get()
@@ -896,16 +917,43 @@ mod on_screen {
     fn go_back(gtk_window: &gtk::ApplicationWindow, to: WindowBounds) {
         GOES_BACK.set(true);
         let gtk_window = gtk_window.clone();
-        glib::idle_add_local_once(move || {
+        let since = Instant::now();
+        glib::idle_add_local_once(move || ask_for(&gtk_window, to, since));
+    }
+
+    /// Asks for the bounds until the window has them, for `OPENING` at most: a request that crosses
+    /// the window manager's news of another shadow comes out larger or smaller by that shadow.
+    fn ask_for(gtk_window: &gtk::ApplicationWindow, to: WindowBounds, since: Instant) {
+        let place = to.x.zip(to.y).filter(|_| !on_wayland(gtk_window));
+        let has_them = gtk_window.size() == (to.width as i32, to.height as i32)
+            && place.is_none_or(|(x, y)| gtk_window.position() == (x as i32, y as i32));
+        let asked = since.elapsed() >= ARRIVAL;
+        // A window pulled off the top of the screen is in the user's hand.
+        let held = is_held(gtk_window);
+        if state(gtk_window).intersects(TAKEN)
+            || !gtk_window.is_mapped()
+            || (asked && (has_them || held || since.elapsed() >= OPENING))
+        {
             GOES_BACK.set(false);
-            gtk_window.resize(to.width as i32, to.height as i32);
-            // A window pulled off the top of the screen is in the user's hand.
-            if let Some(place) = to.x.zip(to.y)
-                && !is_held(&gtk_window)
-            {
-                place_at(&gtk_window, place);
-            }
-        });
+            return observe(gtk_window);
+        }
+        let (width, height) = (to.width as i32, to.height as i32);
+        let shown = gtk_window.size();
+        gtk_window.resize(width, height);
+        // GTK sends no request for the size it asked for last, and the switch asked for this one.
+        // The surface has the shadow around the window in it.
+        if !on_wayland(gtk_window)
+            && let Some(surface) = gtk_window.window()
+        {
+            surface.resize(width + surface.width() - shown.0, height + surface.height() - shown.1);
+        }
+        if let Some(place) = place
+            && !held
+        {
+            place_at(gtk_window, place);
+        }
+        let gtk_window = gtk_window.clone();
+        glib::timeout_add_local_once(ARRIVAL, move || ask_for(&gtk_window, to, since));
     }
 
     fn is_held(gtk_window: &gtk::ApplicationWindow) -> bool {
@@ -917,9 +965,40 @@ mod on_screen {
     }
 
     fn state(gtk_window: &gtk::ApplicationWindow) -> WindowState {
-        gtk_window
+        let state = gtk_window
             .window()
-            .map_or(WindowState::empty(), |surface| surface.state())
+            .map_or(WindowState::empty(), |surface| surface.state());
+        without_stale_tiles(state, on_wayland(gtk_window))
+    }
+
+    /// GNOME on X11 goes on naming a window tiled at all four edges after it was maximised under
+    /// the desktop's title bar and restored. No X11 window manager tiles a window that way without
+    /// maximising it, so there it is a free window. A tiling Wayland desktop does, and is believed.
+    fn without_stale_tiles(state: WindowState, wayland: bool) -> WindowState {
+        let stale = !wayland && state.contains(ALL_EDGES) && !state.intersects(WHOLE_SCREEN);
+        if stale {
+            state.difference(ALL_EDGES.union(WindowState::TILED))
+        } else {
+            state
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn given_every_edge_tiled_when_read_on_x11_then_only_a_window_that_fills_the_screen_is_taken() {
+            let all = ALL_EDGES.union(WindowState::TILED);
+            let half = all.difference(WindowState::RIGHT_TILED);
+
+            assert!(!without_stale_tiles(all, false).intersects(TAKEN));
+            assert!(without_stale_tiles(all, true).intersects(TAKEN));
+            assert!(without_stale_tiles(half, false).intersects(TAKEN));
+            for whole in [WindowState::MAXIMIZED, WindowState::FULLSCREEN] {
+                assert_eq!(without_stale_tiles(all | whole, false), all | whole);
+            }
+        }
     }
 }
 
@@ -1198,7 +1277,24 @@ mod tests {
         assert_eq!(back.next(false, since), Next::Wait(back));
         let maximised = Return { taken: true, ..back };
         assert_eq!(back.next(true, since), Next::Wait(maximised));
-        assert_eq!(maximised.next(false, since + OPENING * 9), Next::GoBack(7));
+        assert_eq!(maximised.next(false, since + OPENING * 9), Next::GoBack(7, None));
+    }
+
+    #[test]
+    fn given_a_window_named_free_for_a_moment_when_it_is_restored_later_then_it_still_goes_back() {
+        let since = Instant::now();
+        let maximised = Return {
+            to: 7,
+            since,
+            taken: true,
+        };
+        let Next::GoBack(7, Some(still)) = maximised.next(false, since) else {
+            panic!("an early free state keeps where to go back to");
+        };
+        let Next::Wait(again) = still.next(true, since) else {
+            panic!("the window is maximised after all");
+        };
+        assert_eq!(again.next(false, since + OPENING * 9), Next::GoBack(7, None));
     }
 
     #[test]
