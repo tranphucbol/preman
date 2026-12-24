@@ -152,6 +152,72 @@ impl AltTap {
     }
 }
 
+/// The part of a monitor a window may use, or a window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Area {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl Area {
+    fn size(self) -> f64 {
+        self.width * self.height
+    }
+
+    fn shared_with(self, other: Self) -> f64 {
+        let along = |start: f64, length: f64, other: f64, others: f64| {
+            ((start + length).min(other + others) - start.max(other)).max(0.0)
+        };
+        along(self.x, self.width, other.x, other.width) * along(self.y, self.height, other.y, other.height)
+    }
+}
+
+/// The monitor a window was stored on. The largest when its place is on none of them, or not known:
+/// the desktop decides then, and a size too large for its choice is made smaller there.
+fn monitor_of(place: Option<(f64, f64)>, size: (f64, f64), monitors: &[Area]) -> Option<Area> {
+    let most = |of: &dyn Fn(Area) -> f64| {
+        monitors
+            .iter()
+            .copied()
+            .max_by(|one, other| of(*one).total_cmp(&of(*other)))
+            .filter(|monitor| of(*monitor) > 0.0)
+    };
+    place
+        .and_then(|(x, y)| {
+            let window = Area {
+                x,
+                y,
+                width: size.0,
+                height: size.1,
+            };
+            most(&|monitor| monitor.shared_with(window))
+        })
+        .or_else(|| most(&Area::size))
+}
+
+/// A stored size the window could not open with, and the one it got. Until the user chooses
+/// another, the stored one stays, for the day its monitor is back.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Fit {
+    asked: (f64, f64),
+    got: (f64, f64),
+}
+
+impl Fit {
+    fn of(asked: (f64, f64), got: (f64, f64)) -> Option<Self> {
+        (asked != got).then_some(Self { asked, got })
+    }
+
+    fn stored(self, size: (f64, f64)) -> (f64, f64) {
+        if size == self.got { self.asked } else { size }
+    }
+}
+
+/// How long the desktop may still change the size a window opens with.
+const OPENING: Duration = Duration::from_secs(1);
+
 /// How long a window has to stay as it is before that counts as the user's doing.
 const REST: Duration = Duration::from_millis(300);
 
@@ -215,7 +281,7 @@ mod on_screen {
     use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
     use webkit2gtk::WebViewExt;
 
-    use super::{AltTap, DoubleClick, Placement, Rested, Shown};
+    use super::{AltTap, Area, DoubleClick, Fit, OPENING, Placement, Rested, Shown};
     use crate::store::WindowBounds;
     use crate::window::{MAIN_LABEL, TITLE};
 
@@ -241,6 +307,9 @@ mod on_screen {
         static PAINTED: Cell<bool> = const { Cell::new(false) };
         /// The window's place and its size without the shadow, as the user left them.
         static BOUNDS: RefCell<Rested<WindowBounds>> = const { RefCell::new(Rested::NONE) };
+        static FIT: Cell<Option<Fit>> = const { Cell::new(None) };
+        /// When the window first came on the screen.
+        static OPENED: Cell<Option<Instant>> = const { Cell::new(None) };
         /// What the window is filled with while no page covers it.
         static FILL: Cell<Option<Color>> = const { Cell::new(None) };
         /// The last frame told, so a state event that changes nothing sends nothing.
@@ -269,12 +338,26 @@ mod on_screen {
         bar.upcast()
     }
 
-    pub fn opening_size(stored: (f64, f64), least: (f64, f64)) -> (f64, f64) {
-        let screen = gdk::Display::default()
-            .and_then(|display| display.primary_monitor().or_else(|| display.monitor(0)))
+    pub fn opening_size(place: Option<(f64, f64)>, stored: (f64, f64), least: (f64, f64)) -> (f64, f64) {
+        let Some(display) = gdk::Display::default() else {
+            return stored;
+        };
+        let monitors: Vec<Area> = (0..display.n_monitors())
+            .filter_map(|index| display.monitor(index))
             .map(|monitor| monitor.workarea())
-            .map(|area| (f64::from(area.width()), f64::from(area.height())));
-        super::fitted_size(stored, least, screen)
+            .map(|area| Area {
+                x: area.x().into(),
+                y: area.y().into(),
+                width: area.width().into(),
+                height: area.height().into(),
+            })
+            .collect();
+        // Every window on Wayland is told it is at 0,0.
+        let place = place.filter(|_| !display.backend().is_wayland());
+        let screen = super::monitor_of(place, stored, &monitors).map(|area| (area.width, area.height));
+        let size = super::fitted_size(stored, least, screen);
+        FIT.set(Fit::of(stored, size));
+        size
     }
 
     /// The frame of a window not built yet, for the page's first paint: it opens free and focused,
@@ -323,6 +406,7 @@ mod on_screen {
         bind_shortcuts(&gtk_window, window.app_handle(), run);
 
         BOUNDS.replace(Rested::NONE);
+        OPENED.take();
         gtk_window.connect_size_allocate(|gtk_window, _| observe(gtk_window));
         FILL.take();
         // On the content and not the window: tao clears a transparent window in a handler of its own,
@@ -558,7 +642,11 @@ mod on_screen {
     /// takes when the window is made, and what `window.inner_size()` adds the shadow to.
     pub fn bounds<R: Runtime>(window: &WebviewWindow<R>) -> Option<WindowBounds> {
         observe(&window.gtk_window().ok()?);
-        BOUNDS.with_borrow(Rested::now)
+        let mut bounds = BOUNDS.with_borrow(Rested::now)?;
+        if let Some(fit) = FIT.get() {
+            (bounds.width, bounds.height) = fit.stored((bounds.width, bounds.height));
+        }
+        Some(bounds)
     }
 
     /// Notes how the window is. A minimised one, or one off the screen, is not how it should reopen.
@@ -571,6 +659,16 @@ mod on_screen {
             return;
         }
         let ((x, y), (width, height)) = (surface.root_origin(), gtk_window.size());
+        let opened = OPENED.get().unwrap_or_else(Instant::now);
+        OPENED.set(Some(opened));
+        if let Some(fit) = FIT.get()
+            && opened.elapsed() < OPENING
+        {
+            FIT.set(Some(Fit {
+                got: (width.into(), height.into()),
+                ..fit
+            }));
+        }
         BOUNDS.with_borrow_mut(|bounds| {
             if state.intersects(WindowState::MAXIMIZED | WindowState::TILED | WindowState::FULLSCREEN) {
                 bounds.taken(Instant::now());
@@ -781,6 +879,41 @@ mod tests {
         window.free((1920, 1080), start);
         window.taken(start + Duration::from_millis(20));
         assert_eq!(window.now(), None);
+    }
+
+    const LAPTOP: Area = Area {
+        x: 0.0,
+        y: 0.0,
+        width: 1280.0,
+        height: 1024.0,
+    };
+    const DESK: Area = Area {
+        x: 1280.0,
+        y: 0.0,
+        width: 2560.0,
+        height: 1440.0,
+    };
+
+    #[test]
+    fn given_two_monitors_when_a_window_is_opened_then_the_one_it_was_on_limits_it() {
+        let both = [LAPTOP, DESK];
+        let large = (2200.0, 1200.0);
+        assert_eq!(monitor_of(Some((1400.0, 100.0)), large, &both), Some(DESK));
+        assert_eq!(monitor_of(Some((1200.0, 100.0)), large, &both), Some(DESK));
+        assert_eq!(monitor_of(Some((100.0, 100.0)), (900.0, 600.0), &both), Some(LAPTOP));
+        assert_eq!(monitor_of(None, large, &both), Some(DESK));
+        assert_eq!(monitor_of(Some((9000.0, 100.0)), large, &both), Some(DESK));
+        assert_eq!(monitor_of(Some((1400.0, 100.0)), large, &[LAPTOP]), Some(LAPTOP));
+        assert_eq!(monitor_of(None, large, &[]), None);
+    }
+
+    #[test]
+    fn given_a_size_made_smaller_to_open_when_stored_then_only_the_users_own_change_counts() {
+        let (asked, got) = ((2200.0, 1200.0), (1280.0, 1024.0));
+        let fit = Fit::of(asked, got).expect("the sizes differ");
+        assert_eq!(fit.stored(got), asked);
+        assert_eq!(fit.stored((1000.0, 700.0)), (1000.0, 700.0));
+        assert_eq!(Fit::of(got, got), None);
     }
 
     #[test]

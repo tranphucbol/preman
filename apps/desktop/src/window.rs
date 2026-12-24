@@ -135,7 +135,7 @@ pub fn create<R: Runtime>(
     let system_title_bar = linux_window::wants_system_title_bar(preferences.system_title_bar);
     #[cfg(target_os = "linux")]
     let ((width, height), frame) = (
-        linux_window::opening_size((width, height), (MIN_WIDTH, MIN_HEIGHT)),
+        linux_window::opening_size(bounds.x.zip(bounds.y), (width, height), (MIN_WIDTH, MIN_HEIGHT)),
         frame.or_else(|| Some(linux_window::first_frame(system_title_bar))),
     );
     let builder = WebviewWindowBuilder::new(app, MAIN_LABEL, WebviewUrl::default())
