@@ -175,7 +175,7 @@ describe("the response below or beside the request", () => {
     // The address and Send keep the whole width.
     const head = await $("#request-head").getSize("width");
     expect(Math.abs(head - whole.width)).toBeLessThan(EDGE_SLACK_PX);
-    await expect($("#status-beside")).not.toBeExisting();
+    await expect($("#status-beside")).toHaveText("");
   });
 
   it("givenAnEditedBody_whenTheViewChanges_thenTextCaretAndFocusStay", async () => {
@@ -221,12 +221,13 @@ describe("the response below or beside the request", () => {
       expect.stringContaining("Beside the request when there is room"),
     );
     await expect($("#status-beside")).toHaveText("Too narrow to show beside");
+    await expect($("#status-beside")).toHaveAttribute("role", "status");
     await closeAll();
-    await expect($("#status-beside")).not.toBeExisting();
+    await expect($("#status-beside")).toHaveText("");
     await open("Login");
     await browser.setWindowSize(ROOMY.width, ROOMY.height);
     await shows("beside");
-    await expect($("#status-beside")).not.toBeExisting();
+    await expect($("#status-beside")).toHaveText("");
   });
 
   it("givenBeside_whenTheCommandColumnLeavesNoRoom_thenItShowsBelowUntilThatCloses", async () => {

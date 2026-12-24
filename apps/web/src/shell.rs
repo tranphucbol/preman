@@ -1756,8 +1756,11 @@ fn StatusBar(sidebar_open: Signal<bool>) -> Element {
                 span { id: "status-console-count", class: "text-2xs text-ink-faint", "{lines}" }
             }
             crate::mcp_chip::McpChip {}
-            if no_room && request_in_front() {
-                span { id: "status-beside", class: "text-2xs text-ink-faint", "{TOO_NARROW}" }
+            // Always there, or a screen reader would not hear it fill; empty, it takes no gap.
+            span { id: "status-beside", role: "status", class: "text-2xs text-ink-faint empty:absolute",
+                if no_room && request_in_front() {
+                    "{TOO_NARROW}"
+                }
             }
             IconButton {
                 id: "toggle-beside",
