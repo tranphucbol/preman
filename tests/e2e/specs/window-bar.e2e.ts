@@ -73,6 +73,18 @@ function pressKeys(...keys: string[]): void {
   execFileSync("xdotool", ["key", "--clearmodifiers", ...keys]);
 }
 
+function caretIsAtTheEnd(): Promise<boolean> {
+  return browser.execute((editor) => {
+    const { focusNode, focusOffset } = getSelection()!;
+    const text = document.querySelector(editor)!;
+    if (!focusNode || !text.contains(focusNode)) return false;
+    const after = document.createRange();
+    after.selectNodeContents(text);
+    after.setStart(focusNode, focusOffset);
+    return after.toString() === "";
+  }, MESSAGE);
+}
+
 /** Says how the window is, as the shell does when the desktop changes it. */
 async function windowIs(change: Partial<Frame>): Promise<void> {
   await invoke("e2e_window_frame", { frame: { ...FRAME, ...change } });
@@ -297,6 +309,8 @@ linux("the one bar of a Linux window", () => {
     await open("Ping");
     await $(MESSAGE).click();
     pressKeys("ctrl+End");
+    // GTK takes F10 before the page has its keys, so a key still on its way would reach the menu.
+    await browser.waitUntil(caretIsAtTheEnd);
     for (const key of ["F10", "Alt_L"]) {
       pressKeys(key);
       await menuIsOpen(true);
