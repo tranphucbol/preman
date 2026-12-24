@@ -303,7 +303,8 @@ On Linux the bar is also the window's (`window_bar.rs`, [record 141](decisions/1
 the menu button comes before the workspace picker, and Minimize, Maximize and Close sit at the end
 the desktop puts them, 4px apart and 12px from preman's own controls. They are `IconButton`s, and their
 press areas reach the bar's and the window's edges, so a press in the corner of a maximised window closes
-it. In a window without the focus everything on the bar is `ink-faint`. The page rounds its corners at
+it. A dialog's scrim is a `Scrim` from `window_bar.rs`, which keeps those buttons and the bare bar in
+reach. In a window without the focus everything on the bar is `ink-faint`. The page rounds its corners at
 12px (`shell.css`), the figure `gtk_chrome.rs` gives the shadow.
 
 With **Use the system title bar** on, GNOME's bar is drawn by GTK, and `gtk_chrome.rs` paints it with

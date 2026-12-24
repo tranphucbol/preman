@@ -20,10 +20,15 @@ and Window, preman's own controls, and the window's buttons.
   above preman's. It is off by default and applies at once.
 - There is no menu bar. `MENUS` in `preman-protocol` is the one list of entries: the page draws it
   and the shell binds its shortcuts to the window.
-- When the page has not painted after three seconds the window opens with the desktop's title bar.
-  `PREMAN_SYSTEM_TITLE_BAR=1` asks for that bar whatever the setting says.
+- When the page has not painted after three seconds the window opens with the desktop's title bar. The
+  same bar takes over when WebKit says the page crashed or no longer answers, and goes when a page
+  answers again. `PREMAN_SYSTEM_TITLE_BAR=1` asks for it whatever the setting says.
+- A dialog covers the page's bar but not what the bar does for the window: the buttons, moving, the
+  double click and the window menu work over it. The menu, the workspace picker and Settings wait.
 - What is stored is GTK's size of the window, and the smallest size is set on the content. Both leave
-  the shadow out.
+  the shadow out. A size is stored once it has rested for 300 ms while the window is free, because X11
+  tells the maximised size before it tells that the window is maximised. A size made smaller to fit a
+  monitor is not stored: the stored one stays until the user changes the window.
 
 ## Rationale
 
@@ -47,7 +52,11 @@ it is hidden, so the shell needs its own accelerators either way, and one list t
 
 ## Consequences
 
-- Changing the setting makes the window blink, and on Wayland the compositor places it anew.
+- Changing the setting makes the window blink, and on Wayland the compositor places it anew. On X11
+  preman puts it back where it was.
+- WebKit notices a hang only when a press or a key gets no answer, about three seconds later. A
+  crashed page leaves the window empty under the desktop's title bar until `Ctrl+R` loads it again:
+  preman does not reload by itself, because a page that crashes at once would do so for ever.
 - A window cannot be moved by a finger on the bar: neither GTK nor Tauri turns a touch into a move. It
   can be moved with the system title bar on.
 - GNOME does not tile preman to half of a screen narrower than 1800 px, because preman is at least 900

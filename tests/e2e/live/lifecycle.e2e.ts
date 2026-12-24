@@ -30,6 +30,8 @@ const PING_METHOD = "test.echo.EchoService.Ping";
 const PERSIST_TIMEOUT_MS = 5_000;
 const EXIT_TIMEOUT_MS = 10_000;
 const MOVED = { x: 120, y: 90, width: 1100, height: 760 };
+// Longer than REST in linux_window.rs, which stores a size only once it has rested.
+const BOUNDS_REST_MS = 400;
 const RECORDED_BOUNDS = { x: 153, y: 110, width: 1080, height: 700 };
 const MENU_RETRY_MS = 500;
 // HOST_RESPAWN_LIMIT in hosts.ts and hosts.rs.
@@ -252,6 +254,27 @@ describe("the app's lifecycle and the data it keeps", () => {
     expect(await invoke(again, "e2e_bounds")).toEqual(moved);
     const share = Number(await again.$("#sidebar").getAttribute("data-share"));
     expect(Math.abs(share - WIDENED_SIDEBAR)).toBeLessThan(SHARE_SLACK);
+  });
+
+  it("givenAMaximisedWindow_whenQuitAndRelaunched_thenItOpensAsItWasBefore", async function () {
+    // Elsewhere the maximised size is what is stored, as it always was.
+    if (process.platform !== "linux") this.skip();
+    const profile = throwawayProfile();
+    const first = await start({ [PROFILE_ENV]: profile, [WORKSPACE_ENV]: workspaceCopy() });
+    await waitForTree(first.browser);
+    await invoke(first.browser, "e2e_set_bounds", MOVED);
+    const moved = await boundsOnceSized(first.browser, MOVED);
+    await expect(first.browser.$("aria/Maximize")).toBeDisplayed();
+    // The size has to rest before the desktop takes the window (record 141).
+    await first.browser.pause(BOUNDS_REST_MS);
+    await invoke(first.browser, "control_window", { action: "maximise" });
+    await expect(first.browser.$("aria/Restore")).toBeDisplayed();
+    await quit(first);
+    expect(readState(profile).window).toEqual(moved);
+
+    const second = await start({ [PROFILE_ENV]: profile });
+    await waitForTree(second.browser);
+    expect(await invoke(second.browser, "e2e_bounds")).toEqual(moved);
   });
 
   it("givenAnElectronProfile_whenLaunched_thenItsWorkspacesSessionAndWindowAreRead", async () => {

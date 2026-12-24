@@ -16,7 +16,8 @@ on the side your desktop uses, and follow it when that changes.
 
 To get the desktop's own title bar back, open **Settings → Appearance** and turn on **Use the system
 title bar**. It applies at once, and preman's bar with the menu button stays below it. If the bar cannot
-be used, start preman with `PREMAN_SYSTEM_TITLE_BAR=1`.
+be used, start preman with `PREMAN_SYSTEM_TITLE_BAR=1`. If the page stops answering or crashes, the
+desktop's title bar comes by itself; `Ctrl+R` loads the page again.
 
 Two limits: a finger cannot move the window by the bar, and GNOME does not tile preman to half of a
 screen narrower than 1800 px
