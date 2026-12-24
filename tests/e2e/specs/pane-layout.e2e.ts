@@ -1,5 +1,8 @@
+import { execFileSync } from "node:child_process";
+
 import { $, browser, expect } from "@wdio/globals";
 import { Key } from "webdriverio";
+import { APP_PID_ENV } from "../launch.js";
 import { closeAll, closeSettings, invoke, loadSample, MOD, open, waitForTree } from "../support.js";
 
 // The response below the request, or beside it (record 142). The bounds are `model/exchange.rs`'s:
@@ -23,7 +26,10 @@ const GRAB_PX = 3;
 const MARK = "caretwashere";
 const SWITCH = "#toggle-beside";
 const DIVIDER = "[role=separator][aria-label='Resize the response']";
+/** Enough lines for the request's editor to scroll in a whole window's height. */
+const LONG_BODY_LINES = 80;
 const BODY = "#request-editor [data-editor='json-template'] .cm-content";
+const BODY_SCROLLER = "#request-editor [data-editor='json-template'] .cm-scroller";
 const RESPONSE_SCROLLER = "#body-viewer .cm-scroller";
 
 type View = "beside" | "below";
@@ -116,6 +122,41 @@ async function pointer(type: string, x = 0, y = 0): Promise<void> {
   );
 }
 
+function scrollTop(selector: string): Promise<number> {
+  return browser.execute((name: string) => document.querySelector(name)?.scrollTop ?? -1, selector);
+}
+
+async function scrollTo(selector: string, top: number): Promise<void> {
+  await browser.execute(
+    (name: string, px: number) => document.querySelector(name)?.scrollTo({ top: px }),
+    selector,
+    top,
+  );
+  expect(await scrollTop(selector)).toBe(top);
+}
+
+/** The keys as a keyboard sends them, through the display: the driver's own never reach the menu. */
+function pressOnTheDisplay(keys: string): void {
+  const run = (...args: string[]): string => execFileSync("xdotool", args, { encoding: "utf8", stdio: "pipe" });
+  const pid = process.env[APP_PID_ENV] ?? "";
+  const windows = run("search", "--all", "--onlyvisible", "--pid", pid, "--name", ".*").trim().split("\n");
+  // GTK gives an app other windows, which no window manager puts on a desktop.
+  const own = windows.find((id) => {
+    try {
+      return Number(run("get_desktop_for_window", id)) >= 0;
+    } catch {
+      return false;
+    }
+  });
+  if (own === undefined) throw new Error(`the app has no window among ${windows.join(", ")}`);
+  run("windowactivate", "--sync", own);
+  run("key", "--clearmodifiers", keys);
+}
+
+async function eventsSeen(): Promise<number> {
+  return Number((await $("#response-pane").getText()).match(/(\d+) events?/)?.[1] ?? 0);
+}
+
 async function send(): Promise<void> {
   await $("#request-send").click();
   await expect($("#response-pane[data-status='done']")).toBeDisplayed();
@@ -206,6 +247,18 @@ describe("the response below or beside the request", () => {
     // What is typed next lands where the caret was left.
     await browser.keys("!");
     await expect($(BODY)).toHaveText(expect.stringContaining(`{${MARK}!`));
+  });
+
+  it("givenAScrolledRequestBody_whenTheViewChanges_thenItStaysWhereItWas", async () => {
+    await open("Login");
+    await $(BODY).click();
+    await browser.keys(Array.from({ length: LONG_BODY_LINES }, () => Key.Enter));
+    await scrollTo(BODY_SCROLLER, SCROLLED_PX);
+    for (const view of ["beside", "below"] as const) {
+      await choose(view);
+      await shows(view);
+      expect(await scrollTop(BODY_SCROLLER)).toBe(SCROLLED_PX);
+    }
   });
 
   it("givenBesideWithoutRoom_whenTheWindowGrows_thenItReturnsByItself", async () => {
@@ -380,6 +433,21 @@ describe("the response below or beside the request", () => {
   });
 });
 
+// Only the headless box has a display of its own to type on (record 098).
+(process.platform === "linux" ? describe : describe.skip)("the view's shortcut on a real keyboard", () => {
+  it("givenARequest_whenTheShortcutIsPressed_thenTheViewChangesOnceEachTime", async () => {
+    await closeSettings();
+    await waitForTree(FIXTURE_ROW_COUNT);
+    await browser.setWindowSize(ROOMY.width, ROOMY.height);
+    await open("Echo");
+    for (const view of ["beside", "below"] as const) {
+      pressOnTheDisplay("ctrl+j");
+      await shows(view);
+    }
+    await closeAll();
+  });
+});
+
 describe("a response with little width", () => {
   before(async () => {
     await closeSettings();
@@ -404,18 +472,11 @@ describe("a response with little width", () => {
     await open("Large Body");
     await send();
     await expect($("#body-viewer .cm-line")).toBeDisplayed();
-    const top = (): Promise<number> =>
-      browser.execute((selector: string) => document.querySelector(selector)?.scrollTop ?? -1, RESPONSE_SCROLLER);
-    await browser.execute(
-      (selector: string, px: number) => document.querySelector(selector)?.scrollTo({ top: px }),
-      RESPONSE_SCROLLER,
-      SCROLLED_PX,
-    );
-    expect(await top()).toBe(SCROLLED_PX);
+    await scrollTo(RESPONSE_SCROLLER, SCROLLED_PX);
     for (const view of ["beside", "below"] as const) {
       await choose(view);
       await shows(view);
-      expect(await top()).toBe(SCROLLED_PX);
+      expect(await scrollTop(RESPONSE_SCROLLER)).toBe(SCROLLED_PX);
     }
   });
 
@@ -461,6 +522,23 @@ describe("a response with little width", () => {
       return cell ? getComputedStyle(cell).overflowX : "";
     });
     expect(clip).toBe("clip");
+    await $("#request-cancel").click();
+  });
+
+  it("givenAStreamStillReceiving_whenTheViewChanges_thenItGoesOn", async () => {
+    await open("Event Stream");
+    await $("#request-send").click();
+    for (const view of ["beside", "below"] as const) {
+      await browser.waitUntil(async () => (await eventsSeen()) > 0, { timeoutMsg: "no event ever came" });
+      await choose(view);
+      await shows(view);
+      const before = await eventsSeen();
+      expect(before).toBeGreaterThan(0);
+      await browser.waitUntil(async () => (await eventsSeen()) > before, {
+        timeoutMsg: `no event came once the response was ${view}`,
+      });
+      await expect($("#request-cancel")).toBeDisplayed();
+    }
     await $("#request-cancel").click();
   });
 

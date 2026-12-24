@@ -107,6 +107,17 @@ mod tests {
     }
 
     #[test]
+    fn given_less_than_the_least_room_when_a_share_is_drawn_then_it_is_one_half() {
+        // Worked out in every window, the response below included, and a clamp whose least passes
+        // its most panics.
+        for room in [LEAST_ROOM - 1.0, 600.0, PANE_MIN_PX, 2.0] {
+            let (least, most) = share_limits(true, room);
+            assert!(least <= most, "{room}");
+            assert!(close(drawn_width_share(0.9, room), 0.5), "{room}");
+        }
+    }
+
+    #[test]
     fn given_more_room_when_beside_then_each_pane_keeps_its_least_width() {
         let (least, most) = share_limits(true, 926.0);
         assert!(close(least, 0.389) && close(most, 0.611));
