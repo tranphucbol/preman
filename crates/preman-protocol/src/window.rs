@@ -7,9 +7,6 @@ use serde::{Deserialize, Serialize};
 /// The window's [`Frame`], sent when it changes and when the page asks with [`FRAME`].
 pub const WINDOW_FRAME_EVENT: &str = "window-frame";
 
-/// Where the pointer is on the window's buttons, on Windows alone: a [`Pointed`].
-pub const WINDOW_BUTTONS_EVENT: &str = "window-buttons";
-
 pub const FRAME: &str = "frame";
 pub const WINDOW_MENU: &str = "window-menu";
 pub const APP_MENU: &str = "app-menu";
@@ -131,14 +128,9 @@ pub struct Frame {
     /// page. Not in full screen, nor under a title bar the desktop draws.
     pub title_bar: bool,
     /// The window's buttons look and lie as Windows draws them. The shell has a window of its own
-    /// over them, so they hear of the pointer through [`WINDOW_BUTTONS_EVENT`].
+    /// over them, so the page hears of the pointer from it alone.
     pub caption_buttons: bool,
-}
-
-/// What the pointer does on the window's buttons where the page itself hears nothing of it.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Pointed {
+    /// The one of them under the pointer, and whether it is held down.
     pub over: Option<Button>,
     pub pressed: bool,
 }
@@ -167,12 +159,14 @@ mod tests {
             corners: Corners::Bottom,
             developer_tools: false,
             title_bar: true,
-            caption_buttons: false,
+            caption_buttons: true,
+            over: Some(Button::Close),
+            pressed: false,
         };
         let json = serde_json::to_string(&frame).unwrap_or_default();
         assert_eq!(
             json,
-            r#"{"left":["close"],"right":["minimize","maximize"],"maximized":true,"focused":true,"corners":"bottom","developerTools":false,"titleBar":true,"captionButtons":false}"#
+            r#"{"left":["close"],"right":["minimize","maximize"],"maximized":true,"focused":true,"corners":"bottom","developerTools":false,"titleBar":true,"captionButtons":true,"over":"close","pressed":false}"#
         );
         assert_eq!(serde_json::from_str::<Frame>(&json).ok(), Some(frame));
     }

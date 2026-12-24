@@ -22,6 +22,8 @@ struct Shown {
     full_screen: bool,
     focused: bool,
     system_title_bar: bool,
+    over: Option<Button>,
+    pressed: bool,
 }
 
 fn frame(shown: Shown) -> Frame {
@@ -37,6 +39,8 @@ fn frame(shown: Shown) -> Frame {
         developer_tools: cfg!(debug_assertions),
         title_bar,
         caption_buttons: true,
+        over: shown.over,
+        pressed: shown.pressed,
     }
 }
 
@@ -124,7 +128,7 @@ mod on_screen {
     use appearance::color::rgb;
     use appearance::preferences::Preferences;
     use appearance::theme::Variant;
-    use protocol::window::{APP_MENU, Button, Frame, Pointed, WINDOW_BUTTONS_EVENT, WINDOW_FRAME_EVENT};
+    use protocol::window::{APP_MENU, Button, Frame, WINDOW_FRAME_EVENT};
     use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
@@ -153,7 +157,7 @@ mod on_screen {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, FindWindowExW, GWL_STYLE, GetClientRect, GetParent, GetWindowLongW,
         GetWindowRect, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW, IsZoomed,
-        KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SC_CLOSE, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE,
+        KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SC_CLOSE, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE,
         SC_RESTORE, SM_CXSIZEFRAME, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
         SWP_SHOWWINDOW, SetTimer, SetWindowPos, WINDOW_EX_STYLE, WM_APP, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
         WM_KEYUP, WM_NCACTIVATE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
@@ -178,6 +182,8 @@ mod on_screen {
     const ANSWER: Duration = Duration::from_secs(1);
     /// Windows counts scales from this many dots per inch.
     const DPI: f64 = 96.0;
+    /// The rest of a system command's number is for Windows itself.
+    const SYSTEM_COMMAND: u32 = 0xFFF0;
     /// The bit of a key's state that says it is down, and the one that it was pressed since asked.
     const DOWN: i16 = i16::MIN;
     const PRESSED_SINCE: i16 = 1;
@@ -209,7 +215,8 @@ mod on_screen {
         static STAND_IN: Cell<bool> = const { Cell::new(false) };
         static FOCUSED: Cell<bool> = const { Cell::new(true) };
         static BAR_HEIGHT: Cell<f64> = const { Cell::new(0.0) };
-        static POINTED: Cell<Pointed> = const { Cell::new(Pointed { over: None, pressed: false }) };
+        /// The button under the pointer.
+        static OVER: Cell<Option<Button>> = const { Cell::new(None) };
         /// The button that is held down, wherever the pointer is.
         static HELD: Cell<Option<Button>> = const { Cell::new(None) };
         /// Windows will say when the pointer leaves the buttons.
@@ -219,8 +226,8 @@ mod on_screen {
         static CRASHED: Cell<bool> = const { Cell::new(false) };
         /// The page hangs, so its process is being ended to load it again.
         static ENDING: Cell<bool> = const { Cell::new(false) };
-        /// The last told, so that nothing is told twice.
-        static TOLD: RefCell<(Option<Frame>, Pointed)> = const { RefCell::new((None, Pointed { over: None, pressed: false })) };
+        /// The last frame told, so a message that changes nothing tells nothing.
+        static TOLD: RefCell<Option<Frame>> = const { RefCell::new(None) };
     }
 
     /// The frame of a window not built yet, for the page's first paint.
@@ -319,32 +326,31 @@ mod on_screen {
 
     /* The window */
 
-    fn now() -> Frame {
-        // SAFETY: questions about this thread's own window.
-        let (maximized, style) = unsafe {
-            (
-                IsZoomed(WINDOW.get()).as_bool(),
-                GetWindowLongW(WINDOW.get(), GWL_STYLE) as u32,
-            )
-        };
-        super::frame(Shown {
-            maximized,
-            // tao takes the edges from a window that fills the screen, and from no other.
-            full_screen: style & WS_SIZEBOX.0 == 0,
+    fn now() -> Shown {
+        Shown {
+            // SAFETY: a question about this thread's own window.
+            maximized: unsafe { IsZoomed(WINDOW.get()) }.as_bool(),
+            full_screen: fills_the_screen(),
             focused: FOCUSED.get(),
             system_title_bar: SYSTEM.get(),
-        })
+            // While one button is held down the others show nothing.
+            over: OVER.get().filter(|over| HELD.get().is_none_or(|held| held == *over)),
+            pressed: HELD.get().is_some() && HELD.get() == OVER.get(),
+        }
     }
 
-    /// Tells the page its frame and its pointer when they are others than the last told.
+    /// tao takes the edges from a window in full screen, and from no other.
+    fn fills_the_screen() -> bool {
+        // SAFETY: a question about this thread's own window.
+        unsafe { GetWindowLongW(WINDOW.get(), GWL_STYLE) as u32 & WS_SIZEBOX.0 == 0 }
+    }
+
+    /// Tells the page its frame when it is another one than the last told.
     fn tell<R: Runtime>(app: &AppHandle<R>) {
-        let (frame, pointed) = (now(), POINTED.get());
-        let (told, told_pointed) = TOLD.with_borrow(Clone::clone);
-        if told.as_ref() != Some(&frame) && app.emit(WINDOW_FRAME_EVENT, &frame).is_ok() {
-            TOLD.with_borrow_mut(|told| told.0 = Some(frame));
-        }
-        if told_pointed != pointed && app.emit(WINDOW_BUTTONS_EVENT, pointed).is_ok() {
-            TOLD.with_borrow_mut(|told| told.1 = pointed);
+        let frame = super::frame(now());
+        if TOLD.with_borrow(|told| told.as_ref() != Some(&frame)) {
+            let sent = app.emit(WINDOW_FRAME_EVENT, &frame).is_ok();
+            TOLD.replace(sent.then_some(frame));
         }
     }
 
@@ -440,7 +446,7 @@ mod on_screen {
             let (width, height) = super::buttons_size(BAR_HEIGHT.get(), scale);
             let mut client = RECT::default();
             let _ = GetClientRect(window, &mut client);
-            let shown = if now().title_bar {
+            let shown = if super::frame(now()).title_bar {
                 SWP_SHOWWINDOW
             } else {
                 SWP_HIDEWINDOW
@@ -478,14 +484,8 @@ mod on_screen {
         rect
     }
 
-    fn point_at(over: Option<Button>) {
-        let held = HELD.get();
-        let pointed = Pointed {
-            // While one button is held down the others show nothing.
-            over: over.filter(|over| held.is_none_or(|held| held == *over)),
-            pressed: held.is_some() && held == over,
-        };
-        if POINTED.replace(pointed) != pointed {
+    fn point_at(over: Option<Button>, held: Option<Button>) {
+        if (OVER.replace(over), HELD.replace(held)) != (over, held) {
             later(Work::Tell);
         }
     }
@@ -530,23 +530,19 @@ mod on_screen {
                     // SAFETY: reads the one struct.
                     let _ = unsafe { TrackMouseEvent(&mut track) };
                 }
-                point_at(Some(button()));
+                point_at(Some(button()), HELD.get());
                 // Snap Layouts come from the default answer.
                 // SAFETY: the arguments of this very call.
                 return unsafe { DefWindowProcW(child, message, wparam, lparam) };
             }
             WM_NCMOUSELEAVE | WM_MOUSELEAVE => {
                 TRACKED.set(false);
-                HELD.set(None);
-                point_at(None);
+                point_at(None, None);
             }
-            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
-                HELD.set(Some(button()));
-                point_at(Some(button()));
-            }
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => point_at(Some(button()), Some(button())),
             WM_NCLBUTTONUP => {
-                let held = HELD.take();
-                point_at(Some(button()));
+                let held = HELD.get();
+                point_at(Some(button()), None);
                 if held == Some(button()) {
                     press(button());
                 }
@@ -619,6 +615,10 @@ mod on_screen {
         if let Some(down) = key
             && take_key(wparam.0 as u16, down, lparam.0 as u32 & REPEATED != 0)
         {
+            return LRESULT(0);
+        }
+        // Windows would drag a window that fills the screen off it.
+        if message == WM_SYSCOMMAND && wparam.0 as u32 & SYSTEM_COMMAND == SC_MOVE && fills_the_screen() {
             return LRESULT(0);
         }
         // SAFETY: the arguments of this very call.
