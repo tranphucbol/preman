@@ -1,15 +1,13 @@
 //! Testing a connection, as `preman_sql::probe` does for a database (record 134): connect once with
 //! the code a run uses, read the server's version, close. Nothing sent can change anything.
 
-use std::time::Instant;
-
 use preman_errors::PremanError;
 use preman_tls::certs::TlsCertOptions;
 
 use crate::address::{Address, ResolvedUrl};
 use crate::client::{Connection, code_of, refused, server_label, unreachable};
 use crate::reply::Reply;
-use crate::{Cancel, MAX_REPLY_BYTES, connect, elapsed_ms};
+use crate::{Cancel, Limit, MAX_REPLY_BYTES, connect};
 
 /// What a TLS connection turned out to be.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,10 +55,10 @@ pub async fn probe(
     timeout_ms: u64,
     mut cancel: Cancel<'_>,
 ) -> ProbeOutcome {
-    let started = Instant::now();
+    let limit = Limit::starting_now(timeout_ms);
     let result = async {
         let address = Address::parse(url)?;
-        connect(&address, timeout_ms, &mut cancel, async {
+        connect(&address, &limit, &mut cancel, async {
             let mut connection = Connection::open(&address, tls, MAX_REPLY_BYTES).await?;
             identify(&mut connection, &address).await?;
             Ok(Probe {
@@ -69,11 +67,11 @@ pub async fn probe(
                 tls: connection.tls,
             })
         })
-        .await
+        .await?
     }
     .await;
     ProbeOutcome {
-        duration_ms: elapsed_ms(started),
+        duration_ms: limit.elapsed_ms(),
         result,
     }
 }

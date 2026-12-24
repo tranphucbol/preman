@@ -8,7 +8,7 @@ use std::fmt;
 use preman_errors::PremanError;
 use preman_vars::interpolate::next_token;
 
-use crate::address::{MASKED_PASSWORD, hide};
+use crate::address::{MASKED_PASSWORD, Secrets};
 
 const COMMENT: char = '#';
 /// How much of an argument [`Command::shown`] prints: a stored document would bury the command.
@@ -189,19 +189,25 @@ impl Command {
     /// A server's words without the command's passwords, which an error can repeat: `ACL SETUSER`
     /// quotes the rule it refuses.
     pub(crate) fn without_secrets(&self, text: &str) -> String {
+        Secrets::new(self.secrets()).hide(text)
+    }
+
+    /// The command's passwords. An `ACL SETUSER` rule is there with its first character, which says
+    /// what it does, and without it.
+    pub(crate) fn secrets(&self) -> Vec<String> {
         self.secret_arguments()
             .into_iter()
             .filter_map(|index| self.arguments.get(index))
-            .fold(text.to_owned(), |text, argument| {
-                let secret = String::from_utf8_lossy(argument);
-                let text = hide(&text, &secret);
-                match secret.strip_prefix(|first: char| {
-                    u8::try_from(first).is_ok_and(|first| SECRET_RULES.contains(&first))
-                }) {
-                    Some(bare) => hide(&text, bare),
-                    None => text,
-                }
+            .flat_map(|argument| {
+                let secret = String::from_utf8_lossy(argument).into_owned();
+                let bare = secret
+                    .strip_prefix(|first: char| {
+                        u8::try_from(first).is_ok_and(|first| SECRET_RULES.contains(&first))
+                    })
+                    .map(str::to_owned);
+                [Some(secret), bare].into_iter().flatten()
             })
+            .collect()
     }
 
     fn secret_arguments(&self) -> Vec<usize> {

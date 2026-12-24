@@ -70,7 +70,9 @@ cannot send a request that names a connection, so one that must run in both keep
 
 The server must be Redis 5.0 or later. The port is `6379` and the database `0` when absent. A server
 with only a password takes `redis://:{{cachePw}}@localhost`; Redis 5 has no users, so it always does.
-One node is used: Cluster redirects are not followed and Sentinel is not asked for the primary.
+For a [Redis Cluster](redis.md#on-a-redis-cluster), name any one node: a request follows the key to the
+node that holds it, and the connection test checks the named node only. Sentinel is not asked for the
+primary.
 
 In the app, a Redis connection's form shows the url as a host, port, user, password, database number
 and TLS, which is off or verified. Pasting a `redis://` url into a new connection picks the type.

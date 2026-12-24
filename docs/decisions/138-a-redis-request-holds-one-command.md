@@ -61,8 +61,23 @@ kind it runs. Everything Redis lives in one engine crate, `preman-redis`. Plan 0
 - **The form writes only urls the engine reads.** A user without a password is written `app:@host`,
   because a lone word before `@` could be either. TLS is the scheme, so the form offers off and
   verified and no unverified TLS.
-- **One node.** Cluster and Sentinel are out. A `MOVED` or `ASK` is shown as the error it is, with a
-  detail that says preman does not follow it.
+- **A Cluster's redirects are followed, at most five of them.** `MOVED` and `ASK` say that the node ran
+  nothing and which node will, so sending the command there is safe for a write too. Nothing else
+  sends a command a second time, a lost connection least of all. The next node gets the same login, TLS,
+  database and masking, and what is left of the one timeout. The write check comes before the first
+  connection and the command does not change on the way, so a redirect cannot pass it.
+- **No node gets a script twice.** A script can write and then return an error in the words of a `MOVED`,
+  and nothing tells it from the real one. No node sends a client to itself, so a redirect that names the
+  node that gave it is not followed, for any command. An `EVAL`, `EVALSHA` or `FCALL` goes to no node it
+  has already been to, and when it is stopped the error says it may have run.
+- **What a server announces is shown masked.** A server can name anything as the next host, the url's
+  password too, and an error, the history and an agent would repeat it.
+- **The announced address is the only one tried.** A node inside Docker or behind NAT may announce one
+  that this machine cannot reach. The error names it and the node that gave it. Trying the first host
+  with the new port was weighed: it could reach another server, with the login and a write in hand.
+- **A command without a key answers for one node.** `KEYS`, `SCAN`, `DBSIZE` and `FLUSHALL` run on the node
+  the connection names. preman does not ask every node: one request has one reply.
+- **Sentinel is out.** preman does not ask one for the primary.
 
 ## Rationale
 
@@ -113,7 +128,21 @@ reads, because it returns the server's password.
 - The first release left the flat list to scripts and `--json`, and only the window shaped it. A script
   written against that list on an old server has to read an object now. One script that works on
   every version was worth that.
-- Sockets on a path, a client-side cache, Cluster and Sentinel are not supported. A Sentinel's own port
-  answers its commands like any server.
+- The first release showed `MOVED` and `ASK` as errors, so only the keys of the named node could be used.
+  preman keeps no map of the slots: each request to another node's key costs a second connection, and
+  a third while the slot is being moved.
+- The login goes to whichever address a node announces, as with every cluster client. A connection to a
+  server nobody trusts was unsafe before this and is now unsafe for one more reason.
+- A script that returns a `MOVED` of its own can still run on up to six different nodes, once on each. It
+  can run twice on a node that has two addresses, when TLS or NAT hides that they are one. A module's
+  own script command is not known to be a script.
+- A standalone server whose script returns such an error is followed too. preman does not ask the server
+  whether it is a cluster, because that would cost every redirect one more command.
+- A script started at the node a slot is moving to is stopped when that node sends it away and the old
+  one sends it back with an `ASK`. Naming another node, or running it after the move, works.
+- A read is never sent to a replica: preman does not send `READONLY`, and a replica sends it to its primary.
+- The result does not say which node answered.
+- Sockets on a path, a client-side cache and Sentinel are not supported. A Sentinel's own port answers
+  its commands like any server.
 - Tests run against `preman-redis-fake`, a server in the test process. The live tests are
-  ignored by default and read `PREMAN_REDIS_URL`.
+  ignored by default and read `PREMAN_REDIS_URL`. The fake can answer with a cluster's redirects.
