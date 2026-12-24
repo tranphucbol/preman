@@ -32,6 +32,10 @@ const WINDOW_NAME = "^preman$";
 const LEAST = { width: 900, height: 560 };
 /** GTK's own border where nothing composites the screen: the free size loses it once (record 141). */
 const BORDER_PX = 5;
+/** Away from the corner and the middle, where a window manager puts a window without a place. */
+const PLACED = { x: 500, y: 250, width: 1100, height: 700 };
+/** Longer than REST and ARRIVAL in linux_window.rs, after which nothing moves the window. */
+const REST_MS = 1_000;
 const MENUS = ["File", "Edit", "View", "Window"];
 const SCREENSHOT_DIR = process.env.PREMAN_SCREENSHOT_DIR;
 
@@ -197,6 +201,24 @@ async function expectOneTap(): Promise<void> {
   await menuIsOpen(true);
   pressKeys("Alt_L");
   await menuIsOpen(false);
+}
+
+/** Where the window's frame is, as the X server has it: the outermost window around the app's own. */
+function framePlace(): { x: number; y: number } {
+  const parent = (id: string): string | undefined =>
+    output("xwininfo", "-children", "-id", id).match(/Parent window id: (0x[0-9a-f]+)(?! \(the root window\))\b/)?.[1];
+  let frame = ownWindow();
+  for (let outer = parent(frame); outer; outer = parent(frame)) frame = outer;
+  const facts = output("xwininfo", "-id", frame);
+  const at = (axis: string): number => Number(facts.match(new RegExp(`Absolute upper-left ${axis}:\\s+(-?\\d+)`))?.[1]);
+  return { x: at("X"), y: at("Y") };
+}
+
+async function expectPlaced(): Promise<void> {
+  await browser.pause(REST_MS);
+  const { x, y } = framePlace();
+  expect(Math.abs(x - PLACED.x)).toBeLessThanOrEqual(BORDER_PX);
+  expect(Math.abs(y - PLACED.y)).toBeLessThanOrEqual(BORDER_PX);
 }
 
 const UNSAVED = "button[aria-label='Close Ping, unsaved']";
@@ -527,6 +549,22 @@ linux("the one bar of a Linux window", () => {
     await browser.waitUntil(() => saved().systemTitleBar === false, { timeoutMsg: "the setting was never saved" });
     await expect($("body")).toHaveAttribute("data-mark", "kept");
     await closeSettings();
+  });
+
+  it("givenAWindowTheUserPlaced_whenTheTitleBarIsSwitchedAndBack_thenItStaysWhereItWas", async () => {
+    const plain = await invoke<Record<string, number>>("e2e_bounds");
+    await invoke("e2e_set_bounds", PLACED);
+    await expectPlaced();
+    await $("#open-settings").click();
+    await $("#settings-tab-appearance").click();
+    await $(SWITCH).click();
+    await expect($(BUTTONS)).not.toBeExisting();
+    await expectPlaced();
+    await $(SWITCH).click();
+    await expect($(BUTTONS)).toBeDisplayed();
+    await expectPlaced();
+    await closeSettings();
+    await invoke("e2e_set_bounds", { ...plain });
   });
 
   it("givenAMaximizedWindow_whenTheTitleBarIsSwitchedAndItIsRestored_thenItHasItsOwnSizeAgain", async () => {

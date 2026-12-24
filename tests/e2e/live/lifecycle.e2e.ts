@@ -8,6 +8,7 @@ import { expect } from "@wdio/globals";
 import { remote } from "webdriverio";
 
 import { BINARY, launch, PROFILE_ENV, throwawayProfile, type Launched } from "../launch.js";
+import { MONITORS, onTwoMonitors } from "../two-monitors.js";
 import { prepare } from "../wdio.conf.js";
 import { SHARED_ROOT_ENV, sharedProtoRoot, WORKSPACE_ENV, workspaceCopy } from "../wdio.live.conf.js";
 
@@ -32,6 +33,11 @@ const EXIT_TIMEOUT_MS = 10_000;
 const MOVED = { x: 120, y: 90, width: 1100, height: 760 };
 // Longer than REST in linux_window.rs, which stores a size only once it has rested.
 const BOUNDS_REST_MS = 400;
+// On the second monitor, and wider than the first. It hangs over the edge of both, or its place alone
+// would keep its size (record 141).
+const ON_THE_SECOND = { x: MONITORS.first.width + 220, y: 50, width: MONITORS.first.width + 220, height: 1000 };
+/** GTK's own border where nothing composites the screen. */
+const BORDER_PX = 5;
 const RECORDED_BOUNDS = { x: 153, y: 110, width: 1080, height: 700 };
 const MENU_RETRY_MS = 500;
 // HOST_RESPAWN_LIMIT in hosts.ts and hosts.rs.
@@ -264,6 +270,19 @@ describe("the app's lifecycle and the data it keeps", () => {
     const second = await start({ [PROFILE_ENV]: profile });
     await waitForTree(second.browser);
     expect(await invoke(second.browser, "e2e_bounds")).toEqual(MOVED);
+  });
+
+  it("givenAWindowStoredOnTheLargerOfTwoMonitors_whenLaunched_thenTheSmallerOneDoesNotLimitIt", async function () {
+    if (process.platform !== "linux") this.skip();
+    const profile = throwawayProfile();
+    writeFileSync(join(profile, STATE_FILE), JSON.stringify({ version: 1, window: ON_THE_SECOND }));
+    await onTwoMonitors(async () => {
+      const app = await start({ [PROFILE_ENV]: profile, [WORKSPACE_ENV]: workspaceCopy() });
+      await waitForTree(app.browser);
+      const width = await app.browser.execute(() => window.innerWidth);
+      expect(width).toBeGreaterThanOrEqual(ON_THE_SECOND.width - 2 * BORDER_PX);
+      await quit(app);
+    });
   });
 
   it("givenTheVariableForTheSystemTitleBar_whenLaunched_thenTheDesktopDrawsItAndTheSettingStays", async function () {
