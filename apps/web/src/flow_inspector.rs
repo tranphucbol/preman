@@ -16,6 +16,7 @@ use crate::editor::{CodeEditor, EditorEvent};
 use crate::flow_canvas::{FiringInputs, node_glyph};
 use crate::flow_editor::{FlowState, InspectorTab, Selection, shown_run};
 use crate::flow_packet::{PacketValue, packet_shown};
+use crate::hooks::use_effect;
 use crate::icons::{self, CARET_SIZE, ICON_SIZE, MARK_SIZE, glyph};
 use crate::method::{GRPC_LABEL, REDIS_LABEL, SQL_LABEL, UNSUPPORTED_LABEL, Verb, method_class, verb};
 use crate::model::body::CodeLanguage;
@@ -910,7 +911,7 @@ fn CodeField(
     on_change: EventHandler<String>,
 ) -> Element {
     let appearance = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (appearance.preferences)().theme().variant);
+    let variant = use_memo(move || appearance.variant());
     let mut focus = use_signal(|| 0_u32);
     let shown = value.clone();
     rsx! {

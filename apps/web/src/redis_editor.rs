@@ -107,7 +107,7 @@ pub fn RedisRequestBar(node_id: String, data: Value, dirty: bool) -> Element {
 pub fn RedisCommandPane(node_id: String, data: Value) -> Element {
     let workspace = use_context::<WorkspaceStore>();
     let store = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (store.preferences)().theme().variant);
+    let variant = use_memo(move || store.variant());
     let command = read_command(&data);
     let current = command.clone();
     rsx! {

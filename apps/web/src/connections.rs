@@ -14,6 +14,7 @@ use protocol::{DocumentKind, EngineCall, SqlHop};
 use crate::body_preview::NO_ENVIRONMENT_LABEL;
 use crate::brand::brand_glyph;
 use crate::bridge;
+use crate::hooks::use_effect;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::method::connection_verb;
 use crate::model::connection::{self, Draft, NEW_TITLE, Tested, delete_body, document, is_new_tab, tab_id, use_path};

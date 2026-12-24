@@ -9,6 +9,7 @@ use wasm_bindgen::JsCast;
 
 use crate::bridge;
 use crate::dom;
+use crate::hooks::use_effect;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::model::palette::{
     Held, PALETTE_LIMIT, PaletteItem, PaletteKind, PaletteRow, RowAction, commands, palette_items, rank_palette,

@@ -14,6 +14,7 @@ use crate::console_drawer::LineRow;
 use crate::controls::{Banner, BannerTone, TabTrigger, Variant, button_class, hint, status_tag};
 use crate::dom;
 use crate::editor::CodeEditor;
+use crate::hooks::use_future;
 use crate::icons::{self, CARET_SIZE, glyph};
 use crate::kafka_view::{ConsumerView, ProducerResult};
 use crate::mock_pane::{ExampleFrom, ask_example, saved_line};
@@ -608,7 +609,7 @@ fn test_status(status: protocol::TestStatus) -> String {
 #[component]
 fn Timeline(run: RequestRun) -> Element {
     let store = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (store.preferences)().theme().variant);
+    let variant = use_memo(move || store.variant());
     let doc = sent_text(run.sent.as_ref());
     let headers = headers_ms_of(run.head.as_ref());
     let duration = duration_of(run.head.as_ref());

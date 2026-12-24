@@ -32,6 +32,7 @@ mod run_live;
 mod runs;
 mod scratch;
 mod store;
+mod system_mode;
 #[cfg(target_os = "macos")]
 #[expect(
     unsafe_code,
@@ -206,7 +207,16 @@ fn create_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let shell = app.state::<Shell>();
     shell.shown.store(false, Ordering::SeqCst);
     let state = shell.store.read();
-    let window = window::create(app, &shell.store.preferences(), &shell.store.layout(), state.window)?;
+    system_mode::before_window(app);
+    let mode = app.state::<system_mode::Known>().mode();
+    let window = window::create(
+        app,
+        &shell.store.preferences(),
+        mode,
+        &shell.store.layout(),
+        state.window,
+    )?;
+    system_mode::from_window(&window);
     *lock(&shell.bounds) = window::bounds(&window);
     let handle = app.clone();
     window.on_window_event(move |event| match event {
@@ -227,7 +237,7 @@ fn create_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 updater.stop();
             }
         }
-        _ => {}
+        _ => system_mode::on_window_event(&handle, event),
     });
     let handle = app.clone();
     std::thread::spawn(move || {
@@ -238,8 +248,13 @@ fn create_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 }
 
 #[tauri::command]
-fn save_preferences(app: AppHandle, shell: State<'_, Shell>, preferences: Preferences) -> Result<(), String> {
-    window::apply_chrome(&app, &preferences).map_err(|error| error.to_string())?;
+fn save_preferences(
+    app: AppHandle,
+    shell: State<'_, Shell>,
+    known: State<'_, system_mode::Known>,
+    preferences: Preferences,
+) -> Result<(), String> {
+    window::apply_chrome(&app, &known.painted(&preferences)).map_err(|error| error.to_string())?;
     shell
         .store
         .save_preferences(&preferences)
@@ -1229,6 +1244,28 @@ fn e2e_traffic_light_frame(app: AppHandle) -> Option<(f64, f64, f64)> {
     }
 }
 
+/// The colour GTK holds for the window behind the page, as `rgb(r,g,b)`: WebKit covers it with a
+/// colour of its own, so a picture of the window does not show it.
+#[cfg(feature = "e2e")]
+#[tauri::command]
+fn e2e_window_background(app: AppHandle) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::{StyleContextExt, WidgetExt};
+
+        let window = app.get_webview_window(window::MAIN_LABEL)?.gtk_window().ok()?;
+        let held = window
+            .style_context()
+            .style_property_for_state("background-color", window.state_flags());
+        held.get::<gtk::gdk::RGBA>().ok().map(|colour| colour.to_string())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        drop(app);
+        None
+    }
+}
+
 /// The app data directory: `PREMAN_PROFILE_DIR` for a throwaway one, else Electron's `userData`
 /// (`<platform app data>/preman`), whose `state.json` this build reads in place (ADR-004). The
 /// command line finds the history file through the same function.
@@ -1611,6 +1648,7 @@ fn main() {
             save_preferences,
             save_layout,
             page_ready,
+            system_mode::system_mode,
             page_error,
             catalog,
             git_status,
@@ -1673,6 +1711,7 @@ fn main() {
             cli::install_cli,
             cli::uninstall_cli,
             e2e_answer_dialog,
+            system_mode::e2e_system_mode,
             e2e_messages,
             e2e_set_bounds,
             e2e_bounds,
@@ -1682,6 +1721,7 @@ fn main() {
             e2e_intents,
             e2e_load_sample,
             e2e_traffic_light_frame,
+            e2e_window_background,
             e2e_record_gestures,
             e2e_gestures,
             e2e_launches,
@@ -1692,6 +1732,7 @@ fn main() {
         save_preferences,
         save_layout,
         page_ready,
+        system_mode::system_mode,
         page_error,
         catalog,
         git_status,
@@ -1803,6 +1844,7 @@ fn main() {
                 Arc::new(move |event| deliver(&handle, event)),
                 engine_env,
             );
+            app.manage(system_mode::Known::default());
             app.manage(Shell {
                 store,
                 diagnostics: log,

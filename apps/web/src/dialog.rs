@@ -10,6 +10,7 @@ use protocol::{EngineCall, MethodChoice, MethodChoices, RequestKind};
 
 use crate::bridge;
 use crate::controls::{Choice, Labelled, Select, Tier, Variant, button_class};
+use crate::hooks::use_effect;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::method::kind_glyph;
 use crate::model::method_field::{self, NO_METHOD};

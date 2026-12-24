@@ -389,7 +389,7 @@ fn message_path(rest: &[&str]) -> Vec<protocol::PathStep> {
 pub fn KafkaMessagePane(node_id: String, data: Value) -> Element {
     let workspace = use_context::<WorkspaceStore>();
     let store = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (store.preferences)().theme().variant);
+    let variant = use_memo(move || store.variant());
     let key = read_message(&data, &[Part::Key.name(), CONTENT]);
     let key_encoding = read_write_encoding(&data, Part::Key);
     let value_encoding = read_write_encoding(&data, Part::Value);

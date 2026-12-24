@@ -21,6 +21,7 @@ use crate::controls::{
     IconButton, Labelled, Select, TabTrigger, Tier, Variant, notice,
 };
 use crate::editor::{CodeEditor, EditorEvent, Unresolved};
+use crate::hooks::use_effect;
 use crate::icons::{self, CARET_SIZE, ICON_SIZE, glyph};
 use crate::kafka_editor::{
     KAFKA_CONSUMER_SUB_TABS, KAFKA_PRODUCER_SUB_TABS, KafkaAuthPane, KafkaMessagePane, KafkaReadPane, KafkaRequestBar,
@@ -1611,7 +1612,7 @@ fn TemplateEditor(
 ) -> Element {
     let workspace = use_context::<WorkspaceStore>();
     let store = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (store.preferences)().theme().variant);
+    let variant = use_memo(move || store.variant());
     let mut unresolved = use_signal(|| None::<Unresolved>);
     let mut clicked = use_signal(|| None::<ClickedToken>);
     let suggest = crate::suggest::use_suggest();
@@ -1987,7 +1988,7 @@ fn BodyPane(node_id: String, data: Value, view: BodyView) -> Element {
 fn GraphqlBody(node_id: String, data: Value, view: BodyView) -> Element {
     let workspace = use_context::<WorkspaceStore>();
     let store = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (store.preferences)().theme().variant);
+    let variant = use_memo(move || store.variant());
     let query = read_text(&data, field::GRAPHQL_QUERY);
     let current = query.clone();
     let query_node = node_id.clone();
@@ -2017,7 +2018,7 @@ fn GraphqlBody(node_id: String, data: Value, view: BodyView) -> Element {
 fn ScriptsPane(node_id: String, data: Value, phase: Option<String>, unsaved: Vec<usize>) -> Element {
     let workspace = use_context::<WorkspaceStore>();
     let store = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (store.preferences)().theme().variant);
+    let variant = use_memo(move || store.variant());
     // Names for `pm.environment.get('…')` and its siblings, asked for on focus as a template
     // editor asks for them.
     let suggest = crate::suggest::use_suggest();
@@ -2235,7 +2236,7 @@ fn SettingsPane(node_id: String, data: Value) -> Element {
 fn YamlPane(node_id: String, text: String) -> Element {
     let workspace = use_context::<WorkspaceStore>();
     let store = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (store.preferences)().theme().variant);
+    let variant = use_memo(move || store.variant());
     let current = text.clone();
     rsx! {
         CodeEditor {

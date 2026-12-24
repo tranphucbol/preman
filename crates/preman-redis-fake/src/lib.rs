@@ -27,8 +27,11 @@ pub struct FakeRedisOptions {
     /// Answers as Redis 5 does: no `HELLO` and no `ACL`, one password and no users.
     pub resp2_only: bool,
     /// Commands answered with these bytes as they are: the command's words joined by one space,
-    /// then the raw reply. They come before the commands the fake knows.
+    /// then the raw reply, an empty one hanging up. They come before the commands the fake knows.
     pub canned: Vec<(String, Vec<u8>)>,
+    /// Answers as a node of a Redis Cluster does: `ASKING` is known and only database 0 is there.
+    /// Which keys other nodes hold is told with [`FakeRedis::reply`], once their ports are known.
+    pub cluster: bool,
     /// Commands, by their first word, that are never answered.
     pub stalled: Vec<String>,
     /// The port to listen on; 0 picks a free one.
@@ -86,6 +89,21 @@ impl FakeRedis {
     /// The port it listens on.
     pub fn port(&self) -> u16 {
         self.address.port()
+    }
+
+    /// From now on answers `line` with these bytes, as [`FakeRedisOptions::canned`] does.
+    pub fn reply(&self, line: &str, raw: impl Into<Vec<u8>>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.options.canned.push((line.to_owned(), raw.into()));
+        }
+    }
+
+    /// Answers `line` with these bytes unless `ASKING` came right before it, as a node that a slot
+    /// is being moved to does.
+    pub fn reply_unless_asked(&self, line: &str, raw: impl Into<Vec<u8>>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.importing.push((line.to_owned(), raw.into()));
+        }
     }
 
     /// Every command received so far, its words joined by one space, the ones a client sends to

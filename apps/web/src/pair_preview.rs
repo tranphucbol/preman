@@ -10,6 +10,7 @@ use protocol::{EngineCall, TextPreview};
 
 use crate::body_preview::{DYNAMIC_NOTE, NO_ENVIRONMENT_LABEL, RUNTIME_NOTE, UNRESOLVED_MESSAGE, unresolved_details};
 use crate::controls::{Banner, BannerPresence, BannerTone, CopyButton, CopyRead};
+use crate::hooks::use_effect;
 use crate::key_value_grid::{GRID_TEMPLATE, HEADER_CELL};
 use crate::model::request::Pair;
 use crate::session::SessionStore;

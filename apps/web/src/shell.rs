@@ -7,6 +7,8 @@
 use appearance::alerts::AlertPosition;
 use appearance::islands::WindowStyle;
 use appearance::preferences::Preferences;
+use appearance::system_mode::SystemMode;
+use appearance::theme::Variant as ThemeVariant;
 use dioxus::prelude::*;
 use futures_util::StreamExt;
 use std::rc::Rc;
@@ -27,6 +29,7 @@ use crate::dialog::AskDialog;
 use crate::dom;
 use crate::flow_editor::FlowEditor;
 use crate::history_pane::{HistoryFeed, HistoryPane, use_history_listener};
+use crate::hooks::{use_effect, use_future};
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::import_pane::ImportPane;
 use crate::layout::{LayoutStore, sidebar_share as sidebar_share_within, use_layout_persistence};
@@ -130,19 +133,39 @@ const EXCHANGE_MIN: f64 = 0.30;
 #[derive(Clone, Copy)]
 pub struct AppearanceStore {
     pub preferences: Signal<Preferences>,
+    /// What the system says, kept whether or not it is followed.
+    pub system_mode: Signal<SystemMode>,
 }
 
 impl AppearanceStore {
     /// Apply, tell the shell, persist: `stores/appearance.ts`'s `commit`, in its order. The shell
     /// repaints the window background and writes the file in one call.
     pub fn commit(mut self, next: Preferences) {
-        style::apply_preferences(&next);
+        style::apply_preferences(&next.painted(*self.system_mode.peek()));
         self.preferences.set(next.clone());
         spawn(async move {
             if let Err(error) = bridge::save_preferences(&next).await {
                 web_sys::console::warn_1(&format!("preferences not saved: {error}").into());
             }
         });
+    }
+
+    /// Takes the mode the shell reports. While it is followed the page repaints in one frame;
+    /// nothing else on screen changes.
+    fn system_changed(mut self, mode: SystemMode) {
+        if *self.system_mode.peek() == mode {
+            return;
+        }
+        let preferences = self.preferences.peek();
+        if preferences.follow_system {
+            style::apply_preferences(&preferences.painted(mode));
+        }
+        self.system_mode.set(mode);
+    }
+
+    /// Whether the theme on screen is a dark one, for what styles itself outside the tokens.
+    pub fn variant(&self) -> ThemeVariant {
+        (self.preferences)().painted((self.system_mode)()).theme().variant
     }
 
     pub fn islands(&self) -> bool {
@@ -165,9 +188,10 @@ pub fn App() -> Element {
     let store = use_context_provider(|| {
         // The shell already wrote these before the first frame; writing them again costs one
         // style flush and covers a page served without it.
-        style::apply_preferences(&boot.preferences);
+        style::apply_preferences(&boot.preferences.painted(boot.system_mode));
         AppearanceStore {
             preferences: Signal::new(boot.preferences.clone()),
+            system_mode: Signal::new(boot.system_mode),
         }
     });
     let workspace = use_context_provider(WorkspaceStore::new);
@@ -398,8 +422,14 @@ pub fn App() -> Element {
         }
     });
 
-    use_effect(|| {
-        spawn(async {
+    use_effect(move || {
+        spawn(async move {
+            // Before the window shows: the mode can be known only once there is a window, and the
+            // first frame anyone sees must be in it.
+            let _ = bridge::listen(bridge::SYSTEM_MODE_EVENT, move |mode| store.system_changed(mode)).await;
+            if let Ok(mode) = bridge::system_mode().await {
+                store.system_changed(mode);
+            }
             // Outside the shell there is no window to show.
             let _ = bridge::page_ready().await;
         });
@@ -1658,7 +1688,32 @@ fn StatusBar(sidebar_open: Signal<bool>) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{Shown, newest_catalog};
+    use super::{AppearanceStore, Shown, newest_catalog};
+    use appearance::preferences::Preferences;
+    use appearance::system_mode::SystemMode;
+    use appearance::theme::Variant;
+    use dioxus::prelude::*;
+
+    /// What the editors are told, which no token carries.
+    #[test]
+    fn given_a_mode_when_followed_or_not_then_the_variant_is_the_painted_themes() {
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        let variant = |follow: bool, mode: SystemMode| {
+            dom.in_scope(ScopeId::ROOT, || {
+                let mut preferences = Preferences::default();
+                preferences.follow(follow);
+                let store = AppearanceStore {
+                    preferences: Signal::new(preferences),
+                    system_mode: Signal::new(mode),
+                };
+                store.variant()
+            })
+        };
+        assert_eq!(variant(true, SystemMode::Light), Variant::Light);
+        assert_eq!(variant(true, SystemMode::Dark), Variant::Dark);
+        assert_eq!(variant(false, SystemMode::Light), Variant::Dark);
+    }
 
     fn catalog(text: &str) -> Shown {
         Shown::Catalog(text.to_owned())

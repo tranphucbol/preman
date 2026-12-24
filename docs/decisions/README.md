@@ -153,6 +153,7 @@ code, each naming the ADRs it came from.
 | [137](137-connections-have-a-kind-and-kafka-is-one.md)                     | Connections have a kind, and Kafka is one                                                  |
 | [138](138-a-redis-request-holds-one-command.md)                            | A Redis request holds one command, sent by preman's own client                             |
 | [139](139-the-wasm-budget-takes-kafka-connections.md)                      | The wasm budget takes Kafka connections                                                    |
+| [140](140-following-the-system-is-a-choice.md)                             | Following the system's mode is a choice, between a light and a dark theme                  |
 
 001-015 were taken before implementation began. 016-019 were taken during it, and 017 in particular
 exists because measuring the budget in 016 disproved the first way it was phrased. 020-022 came with
@@ -833,10 +834,14 @@ kind shares one model, `preman-connection`, and one set of edits.
 138 adds Redis as the fifth kind, `redis-request`: one command, one reply, on a connection of its own.
 A command that changes data is refused unless the request allows it, by preman's own list, which
 also refuses what it does not know. The client is preman's, for its TLS and a bound on the reply.
-Cluster and Sentinel are out.
+On a Redis Cluster it follows a key to the node that holds it. Sentinel is out.
 
 139 raises the wasm line to 5.5 MiB. `main` was already 197 KB over 5 MiB, because the last figure
 dated from 130, before SQL, and no CI workflow weighs the page; Kafka connections add 63 KB. The
 whole page holds at 6.25 MiB.
+
+140 lets preman follow the system's light or dark mode, off by default: a person picks one light and
+one dark theme, and turning it off paints the single theme again. The shell reads the mode, on Linux
+from the desktop portal, because the window library cannot tell light from no answer.
 
 `TEMPLATE.md` is the shape of a new one.

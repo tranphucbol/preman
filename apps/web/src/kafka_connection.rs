@@ -12,6 +12,7 @@ use crate::bridge;
 use crate::connection_picker::{ConnectionPicker, PickerCommand};
 use crate::connections::{self, ResolvedRows, connection_mark};
 use crate::controls::{Button, Field, Variant};
+use crate::hooks::use_effect;
 use crate::icons;
 use crate::method::{CONSUME_LABEL, KAFKA_CLASS, PRODUCE_LABEL};
 use crate::model::kafka::{

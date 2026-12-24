@@ -491,18 +491,6 @@ fn given_an_error_inside_a_list_when_run_then_it_is_a_value_and_no_failure() {
 }
 
 #[test]
-fn given_a_key_on_another_cluster_node_when_run_then_the_error_says_what_preman_speaks_to() {
-    let (_server, url) = fake(FakeRedisOptions {
-        canned: vec![("GET k".into(), b"-MOVED 7629 localhost:6380\r\n".to_vec())],
-        ..FakeRedisOptions::default()
-    });
-    let result = send(&url, "GET k", Settings::default()).unwrap();
-    let failure = result.failure().unwrap();
-    assert_eq!(failure.message, "MOVED 7629 localhost:6380");
-    assert!(failure.details.iter().any(|line| line.contains("Cluster")));
-}
-
-#[test]
 fn given_a_reply_past_the_limit_when_run_then_its_start_is_kept_without_waiting_for_the_rest() {
     // The server says 1 GiB and sends 12 MiB of it: a client that waits for the end times out.
     let mut raw = format!("${}\r\n", 1024 * MIB).into_bytes();

@@ -74,7 +74,7 @@ export function editorBoxHeight(lines: number): string {
  * its own and the wrong one here: it reads at 1.2:1 against the panel, and behind four characters
  * a band is the only indicator there is. WCAG 1.4.11 asks 3:1 of exactly that.
  *
- * The accent mixed down is the answer that holds for all forty-three themes rather than for one.
+ * The accent mixed down is the answer that holds for all forty-four themes rather than for one.
  * It is the single colour every palette is already audited readable against both canvas and panel
  * (`scripts/audit.ts`), so deriving the band from it costs no new token, no regenerated themes and
  * no new row in the audit. Thirty percent is where it clears the surface it sits on — 1.8:1 on

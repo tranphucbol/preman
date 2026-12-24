@@ -16,6 +16,7 @@ use crate::controls::{
 use crate::dom;
 use crate::flow_editor::{FlowState, InspectorTab, Pick, Selection, shown_run};
 use crate::flow_inspector::{firing_detail, log_tone_class, title_of};
+use crate::hooks::use_effect;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::menu::{ContextMenu, Entry};
 use crate::model::flow::problem::plural;

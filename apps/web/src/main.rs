@@ -36,6 +36,7 @@ mod fold;
 mod grid;
 mod history_pane;
 mod history_settings;
+mod hooks;
 mod icons;
 mod import_pane;
 mod kafka_connection;

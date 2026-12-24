@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::bridge;
 use crate::controls::{Button, Tier, Variant};
+use crate::hooks::use_effect;
 use crate::icons::{self, CARET_SIZE, glyph};
 use crate::model::command::draft_of;
 use crate::model::protos::{ChipTone, OpenAt, chip_face, chip_heading, failure_place, file_name};

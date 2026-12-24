@@ -103,6 +103,7 @@ apps/desktop/                    `preman-desktop`, the Tauri shell; holds no wor
                                  eligibility guards and the swap (record 075)
   src/traffic_lights.rs          the one module allowed `unsafe` (record 073)
   src/gtk_chrome.rs              the title bar and menus GTK draws on Linux, in the theme's colours
+  src/system_mode.rs             the system's light or dark mode, read and told to the page (record 140)
   media/                         the README GIFs, recorded by `cargo xtask media`
 apps/web/                        the page: Dioxus 0.7 on wasm, served by the shell (record 072)
   src/model/                     pure, no DOM: request fields, tabs, responses, search, perf
@@ -191,6 +192,8 @@ docs/migration/                  the port's archived paperwork
   - a click that moves the body viewer retries while a body window is still loading.
 - In Dioxus a key only remounts inside a list: to remount one element when a value changes, wrap it
   in a one-item `for`.
+- The page calls `use_effect` and `use_future` from `apps/web/src/hooks.rs`, never Dioxus's own,
+  which compile again for every closure; clippy holds this.
 - A wait on `requestAnimationFrame` in the page needs a timeout (250 ms): a hidden page never runs
   one.
 - Performance budgets live in `docs/performance.md` (record 079). The ones that are a function

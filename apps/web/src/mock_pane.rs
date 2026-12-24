@@ -18,6 +18,7 @@ use crate::controls::{
 use crate::dom;
 use crate::editor::CodeEditor;
 use crate::history_pane::clock;
+use crate::hooks::use_effect;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::method::method_class;
 use crate::model::body::{format_bytes, language_for};
@@ -924,7 +925,7 @@ fn Exchange(
     clipped: bool,
 ) -> Element {
     let appearance = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (appearance.preferences)().theme().variant);
+    let variant = use_memo(move || appearance.variant());
     let count = headers.len();
     rsx! {
         div { class: "flex max-h-[45%] min-h-0 shrink-0 flex-col border-b border-line",

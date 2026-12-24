@@ -151,7 +151,7 @@ fn FrameRow(frame: SseFrame, open: bool, offset: i32, grpc: bool, on_toggle: Eve
 #[component]
 fn FrameDetail(frame: SseFrame) -> Element {
     let store = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (store.preferences)().theme().variant);
+    let variant = use_memo(move || store.variant());
     let pretty = frame_pretty(&frame.data);
     let language = if pretty.is_some() {
         CodeLanguage::Json

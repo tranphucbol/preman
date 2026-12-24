@@ -538,6 +538,7 @@ impl Store {
 mod tests {
     use super::*;
     use appearance::density::Density;
+    use appearance::system_mode::SystemMode;
     use protocol::SessionTab;
 
     /// A state file the Electron app wrote, copied from a real profile
@@ -590,6 +591,34 @@ mod tests {
         assert_eq!(written["preferences"]["density"], "comfortable");
         assert_eq!(written["preferences"]["barHeightPx"], 44);
         assert_eq!(open(dir.path()).preferences(), preferences);
+        Ok(())
+    }
+
+    /// Older builds read only the keys they know, so theirs have to mean what they always did.
+    #[test]
+    fn given_a_profile_from_before_following_when_saved_with_it_then_an_older_build_still_reads_it() -> io::Result<()> {
+        let dir = scratch()?;
+        fs::write(
+            dir.path().join(STATE_FILE),
+            r##"{"version":1,"preferences":{"themeId":"nord-dark","density":"default","windowStyle":"islands","background":"#000000"}}"##,
+        )?;
+        let store = open(dir.path());
+        let mut preferences = store.preferences();
+        assert!(!preferences.follow_system);
+        assert_eq!(preferences.painted(SystemMode::Light), preferences);
+
+        let single = preferences.window_background();
+        preferences.follow(true);
+        store.save_preferences(&preferences)?;
+        let written: Value = serde_json::from_slice(&fs::read(dir.path().join(STATE_FILE))?)?;
+        assert_eq!(written["version"], 1);
+        assert_eq!(written["preferences"]["themeId"], "nord-dark");
+        assert_eq!(written["preferences"]["background"], single);
+        assert_eq!(written["preferences"]["lightThemeId"], "nord-light");
+
+        preferences.follow(false);
+        store.save_preferences(&preferences)?;
+        assert_eq!(open(dir.path()).preferences().theme().id, "nord-dark");
         Ok(())
     }
 

@@ -952,7 +952,7 @@ fn UsedByPane(name: String, environment: Option<String>, uses: Option<Result<Vec
 #[component]
 fn ConnectionYaml(draft: Draft) -> Element {
     let store = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (store.preferences)().theme().variant);
+    let variant = use_memo(move || store.variant());
     let shown = Draft::from_spec(draft.name.clone(), Some(draft.label.clone()), &draft.spec().masked());
     let read_only = use_signal(|| true);
     rsx! {

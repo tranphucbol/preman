@@ -11,6 +11,7 @@ use crate::controls::{
     Button, CopyButton, CopyRead, Segment, Segmented, Switch, TabTrigger, Variant as ButtonVariant, tone_tag,
 };
 use crate::history_pane::{HistoryFeed, stamp};
+use crate::hooks::use_effect;
 use crate::model::history::{agent_name, outcome_tag, workspace_name};
 use crate::model::mcp::{Client, Transport, snippet};
 use crate::model::response::format_duration;

@@ -10,6 +10,7 @@ use protocol::{EngineCall, TextPreview};
 
 use crate::controls::{Banner, BannerPresence, BannerTone};
 use crate::editor::{CodeEditor, Unresolved};
+use crate::hooks::use_effect;
 use crate::model::body::CodeLanguage;
 use crate::session::SessionStore;
 use crate::shell::AppearanceStore;
@@ -56,7 +57,7 @@ pub fn BodyPreview(
     let session = use_context::<SessionStore>();
     let workspace = use_context::<WorkspaceStore>();
     let store = use_context::<AppearanceStore>();
-    let variant = use_memo(move || (store.preferences)().theme().variant);
+    let variant = use_memo(move || store.variant());
     let environment = session_environment(session);
     let at = workspace.tabs.read().active.clone();
     // A catalog push is how a script's writeback reaches this pane; the write counter is how the

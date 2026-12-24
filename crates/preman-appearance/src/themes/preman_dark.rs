@@ -1,4 +1,5 @@
-//! preman's own dark theme, by hand like `themes/preman-dark.ts`; the other 42 are generated.
+//! preman's own dark theme, by hand like `themes/preman-dark.ts`; `preman_light.rs` is the other
+//! and the rest are generated.
 
 use std::borrow::Cow::Borrowed as B;
 

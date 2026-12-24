@@ -7,6 +7,7 @@ use protocol::{CloudWorkspace, CloudWorkspaceList, MigrateOutcome, MigrateResult
 
 use crate::bridge;
 use crate::controls::{Button, Progress, Variant};
+use crate::hooks::use_future;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::model::migration::{count_lines, phase_message, progress_detail, rate_limit_notice};
 use crate::session::SessionStore;

@@ -49,6 +49,8 @@ pub struct Choice {
     pub icon: Option<&'static str>,
     /// A faint word after the label, on the trigger too: what tells two same-named rows apart.
     pub detail: Option<String>,
+    /// A faint word after the label in the list only: why a row stands where it does.
+    pub note: Option<&'static str>,
     /// Colours drawn at the row's end, so a row previews what picking it paints.
     pub swatches: Vec<String>,
     /// A mark before the label, on the trigger too: a database's logo.
@@ -66,6 +68,7 @@ impl Choice {
             disabled: false,
             icon: None,
             detail: None,
+            note: None,
             swatches: Vec::new(),
             mark: None,
             end: None,
@@ -605,6 +608,9 @@ fn SelectList(
                             span { class: "shrink-0 {choice.class}", "{choice.label}" }
                             if let Some(detail) = choice.detail {
                                 span { class: "{DETAIL} truncate", {detail} }
+                            }
+                            if let Some(note) = choice.note {
+                                span { class: DETAIL, {note} }
                             }
                         }
                         if let Some(end) = choice.end.clone() {
