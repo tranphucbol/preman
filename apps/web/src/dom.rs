@@ -153,6 +153,22 @@ pub fn modal_is_open() -> bool {
     query("[aria-modal=true]").is_some()
 }
 
+/// An open menu, or an open pick list: the one that follows the layer that catches presses outside.
+const POPOVER: &str = "[role=menu], .fixed.inset-0.z-menu ~ [role=listbox]";
+
+/// Closes the menu or the list that is open, by the key each of them answers itself.
+pub fn close_popover() {
+    let options = web_sys::KeyboardEventInit::new();
+    options.set_key("Escape");
+    options.set_bubbles(true);
+    options.set_cancelable(true);
+    if let Some(open) = query(POPOVER)
+        && let Ok(event) = web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &options)
+    {
+        let _ = open.dispatch_event(&event);
+    }
+}
+
 fn query(selector: &str) -> Option<web_sys::Element> {
     web_sys::window()
         .and_then(|window| window.document())

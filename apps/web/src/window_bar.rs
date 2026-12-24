@@ -63,6 +63,7 @@ impl WindowStore {
         if dom::modal_is_open() {
             return;
         }
+        dom::close_popover();
         self.focused.set(dom::focused());
         self.menu
             .set(Anchor::below_element("#app-menu", Align::Start).map(|anchor| (anchor, first)));
