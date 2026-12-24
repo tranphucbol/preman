@@ -460,7 +460,6 @@ fn redis_failure(run: &RequestRun) -> Option<&Failure> {
 fn Summary(run: RequestRun, note: Option<String>) -> Element {
     let running = run.status == RequestStatus::Running;
     let redis_failure = redis_failure(&run);
-    // preman stopped the command before a connection opened, so there is no time to tell.
     let compact = header_compact();
     // The body's own toolbar says its size too, so a narrow header leaves it to the tooltip.
     let size = run.body.as_ref().map(|body| format_bytes(body.byte_length));
@@ -469,6 +468,7 @@ fn Summary(run: RequestRun, note: Option<String>) -> Element {
         .as_ref()
         .filter(|_| !is_grpc(&run))
         .map(|stream| format!("{}, {}", frame_tally(stream.total), format_bytes(stream.byte_length)));
+    // preman stopped the command before a connection opened, so there is no time to tell.
     let never_sent = redis_failure.is_some_and(|failure| redis_refusal(&failure.message));
     rsx! {
         div { id: "response-summary", class: "flex shrink-0 items-center gap-2 text-2xs",
