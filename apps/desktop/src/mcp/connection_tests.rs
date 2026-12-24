@@ -341,6 +341,50 @@ fn given_a_redis_server_before_version_6_when_an_agent_uses_it_then_it_logs_in_a
     assert_eq!(body["reply"], json!({ "type": "map", "value": [["status", "PAID"]] }));
 }
 
+#[test]
+fn given_a_redis_cluster_when_an_agent_runs_a_command_then_a_read_follows_the_key_and_a_write_goes_nowhere() {
+    let node = || {
+        FakeRedis::start(FakeRedisOptions {
+            login: Some((USER.to_owned(), PASSWORD.to_owned())),
+            cluster: true,
+            ..FakeRedisOptions::default()
+        })
+        .expect("a fake node")
+    };
+    let (first, second) = (node(), node());
+    for command in ["ECHO here", "SET order:1 paid"] {
+        first.reply(command, format!("-MOVED 7629 {}\r\n", second.address()));
+    }
+    let serving = kafka_serving(true, true);
+    let (created, error) = serving.tool(
+        "create_connection",
+        json!({
+            "connection": "cache",
+            "url": format!("redis://{USER}:{PASSWORD}@{}", first.address()),
+        }),
+    );
+    assert!(!error, "{created}");
+    let on_cache = |command: &str| {
+        let text = format!(
+            "$kind: redis-request\nname: Order Created\nconnection: cache\ncommand: {command}\nsettings:\n  mutationsEnabled: true\n"
+        );
+        let (written, error) = serving.tool("write_request", json!({ "request": "Order Created", "text": text }));
+        assert!(!error, "{written}");
+        serving.tool("run", json!({ "request": "Order Created" })).0
+    };
+    let read = on_cache("ECHO here");
+    let body = read["requests"][0]["body"]["text"].as_str().expect("a body");
+    let body: serde_json::Value = serde_json::from_str(body).expect("a json body");
+    assert_eq!(body["reply"], "here", "{read}");
+    assert!(second.received().contains(&"ECHO here".to_owned()));
+    let write = on_cache("SET order:1 paid").to_string();
+    assert!(write.contains("SET changes data"), "{write}");
+    for node in [&first, &second] {
+        let received = node.received();
+        assert!(!received.iter().any(|sent| sent.starts_with("SET")), "{received:?}");
+    }
+}
+
 /// The http fixture with the request its flows run replaced by `request`, on `connections`.
 fn flow_serving(connections: &str, request: &str) -> Serving {
     let (dir, root) = http_fixture();

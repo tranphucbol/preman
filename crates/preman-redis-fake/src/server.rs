@@ -38,7 +38,9 @@ enum Entry {
 }
 
 pub(crate) struct State {
-    options: FakeRedisOptions,
+    pub options: FakeRedisOptions,
+    /// Commands answered with these bytes unless `ASKING` came right before.
+    pub importing: Vec<(String, Bytes)>,
     keys: BTreeMap<Bytes, Entry>,
     pub received: Vec<String>,
 }
@@ -47,6 +49,7 @@ impl State {
     pub fn new(options: FakeRedisOptions) -> Self {
         Self {
             options,
+            importing: Vec::new(),
             keys: BTreeMap::new(),
             received: Vec::new(),
         }
@@ -59,6 +62,8 @@ struct Session {
     logged_in: bool,
     /// The commands after `MULTI`, until `EXEC`.
     queue: Option<Vec<Vec<Bytes>>>,
+    /// `ASKING` was the last command.
+    asked: bool,
 }
 
 enum Out {
@@ -169,6 +174,7 @@ async fn talk(
             protocol: RESP2,
             logged_in: state.options.login.is_none(),
             queue: None,
+            asked: false,
         }
     };
     while let Some(command) = read_command(&mut stream).await? {
@@ -187,7 +193,7 @@ async fn talk(
         reply.write(session.protocol, &mut bytes);
         stream.write_all(&bytes).await?;
         stream.flush().await?;
-        if name == "QUIT" {
+        if name == "QUIT" || bytes.is_empty() {
             break;
         }
     }
@@ -247,23 +253,20 @@ fn joined(command: &[Bytes]) -> String {
         .join(" ")
 }
 
-/// The reply the options hold for this command.
-fn canned(state: &State, command: &[Bytes]) -> Option<Out> {
+/// The reply `replies` hold for this command.
+fn canned(replies: &[(String, Bytes)], command: &[Bytes]) -> Option<Out> {
     let line = joined(command);
-    let (_, raw) = state
-        .options
-        .canned
-        .iter()
-        .find(|(text, _)| *text == line)?;
+    let (_, raw) = replies.iter().find(|(text, _)| *text == line)?;
     Some(Out::Raw(raw.clone()))
 }
 
 fn answer(state: &mut State, session: &mut Session, name: &str, command: Vec<Bytes>) -> Out {
-    if matches!(name, "HELLO" | "AUTH")
-        && let Some(reply) = canned(state, &command)
+    if matches!(name, "HELLO" | "AUTH" | "ASKING")
+        && let Some(reply) = canned(&state.options.canned, &command)
     {
         return reply;
     }
+    let asked = std::mem::take(&mut session.asked);
     let arguments = &command[1..];
     match name {
         // Looked up before the login is asked for, as Redis does.
@@ -273,6 +276,13 @@ fn answer(state: &mut State, session: &mut Session, name: &str, command: Vec<Byt
         "AUTH" => return login(state, session, arguments),
         "QUIT" => return execute(state, name, &command),
         _ if !session.logged_in => return Out::error(NO_LOGIN),
+        "ASKING" if state.options.cluster => {
+            session.asked = true;
+            return Out::Status("OK");
+        }
+        "SELECT" if state.options.cluster && arguments != [b"0"] => {
+            return Out::error("ERR SELECT is not allowed in cluster mode");
+        }
         "MULTI" if session.queue.is_some() => {
             return Out::error("ERR MULTI calls can not be nested");
         }
@@ -302,6 +312,9 @@ fn answer(state: &mut State, session: &mut Session, name: &str, command: Vec<Byt
         queue.push(command);
         return Out::Status("QUEUED");
     }
+    if !asked && let Some(reply) = canned(&state.importing, &command) {
+        return reply;
+    }
     execute(state, name, &command)
 }
 
@@ -324,12 +337,17 @@ fn hello(state: &State, session: &mut Session, arguments: &[Bytes]) -> Out {
         );
     }
     session.protocol = protocol;
+    let mode = if state.options.cluster {
+        "cluster"
+    } else {
+        "standalone"
+    };
     Out::Map(vec![
         (Out::text("server"), Out::text("redis")),
         (Out::text("version"), Out::text(VERSION)),
         (Out::text("proto"), Out::Integer(i64::from(protocol))),
         (Out::text("id"), Out::Integer(1)),
-        (Out::text("mode"), Out::text("standalone")),
+        (Out::text("mode"), Out::text(mode)),
         (Out::text("role"), Out::text("master")),
         (Out::text("modules"), Out::List(Vec::new())),
     ])
@@ -411,7 +429,7 @@ fn number(word: &[u8]) -> Option<i64> {
 }
 
 fn execute(state: &mut State, name: &str, command: &[Bytes]) -> Out {
-    if let Some(reply) = canned(state, command) {
+    if let Some(reply) = canned(&state.options.canned, command) {
         return reply;
     }
     let keys = &mut state.keys;
