@@ -52,8 +52,8 @@ glyphs each is used to.
   has the first): a child window and WebView2's events have no safe interface.
 - The top 4px of the bar resize the window, above the buttons too, as in other Windows apps. A
   maximised window has no such edge.
-- WebView2 reports a hang after about 17 seconds. Until then the window's buttons, `Alt+F4` and
-  `Alt+Space` work, because they need no page.
+- WebView2 reports a hang about 17 seconds after the first input the page leaves unanswered. Until then the
+  window's buttons, `Alt+F4`, `Alt+Space` and `Ctrl+R` work, because they need no page.
 - Changing the setting keeps the window's outer size, so the page gets smaller or larger by the title bar.
 - The page gets no mouse events on the bare bar. An open menu takes the bar for itself, so that a press
   there still closes it.
