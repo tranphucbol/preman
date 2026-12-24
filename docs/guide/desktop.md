@@ -226,6 +226,12 @@ workspace root ([record 103](../decisions/103-a-form-body-lives-in-body-content.
 
 ## Responses
 
+The response stands below the request. The button at the right of the status bar, or `⌘J`, puts it
+beside the request, with the URL bar across both. The choice holds for every request, and each view
+remembers where its divider was. Beside needs 360 pixels for each side: with less, the response
+shows below and the status bar says **Too narrow to show beside** until there is room again
+([record 142](../decisions/142-the-response-stands-below-or-beside-the-request.md)).
+
 The response header counts up from the moment **Send** is clicked, so the wait is visible rather
 than inferred, and settles on the transport duration once the exchange finishes — the number the
 Timeline tab, the console and `--report` all agree on. The Timeline shows the wall-clock wait beside
@@ -295,6 +301,7 @@ Appearance** and change **Alerts** ([record 097](../decisions/097-window-notices
 | `⌘⇧F`                   | Search the workspace from the sidebar                   |
 | `⌘F`                    | Filter the sidebar, when the focus is not in an editor  |
 | `⌘B`                    | Show or hide the sidebar                                |
+| `⌘J`                    | Show the response beside the request, or below it       |
 | `⌘,`                    | Open Settings                                           |
 | `⌘Y`                    | Open History                                            |
 | `⌘S`                    | Save the active tab                                     |

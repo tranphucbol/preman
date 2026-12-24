@@ -79,8 +79,8 @@ Measured on an M4, release builds.
 | longest task in any of those               | ≤ 50ms          | within                       | `tests/e2e/specs/editor-perf.e2e.ts`  |
 | a 5MiB response, click to its first window | < 1000ms        | within                       | `tests/e2e/specs/editor-perf.e2e.ts`  |
 | total idle RSS, every process of the app   | ≤ 350MB\*\*     | 188-267MB in five processes  | `tests/e2e/perf/launch.e2e.ts`        |
-| the embedded page's wasm                   | ≤ 5.5MiB†       | 5,374,393B                   | `tests/e2e/perf/launch.e2e.ts`        |
-| the whole embedded page                    | ≤ 6.25MiB†      | 6,347,095B                   | `tests/e2e/perf/launch.e2e.ts`        |
+| the embedded page's wasm                   | ≤ 5.5MiB†       | 5,397,660B                   | `tests/e2e/perf/launch.e2e.ts`        |
+| the whole embedded page                    | ≤ 6.25MiB†      | 6,371,352B                   | `tests/e2e/perf/launch.e2e.ts`        |
 | theme switch                               | ≤ 16ms          | not asserted\*\*\*           |                                       |
 | density switch                             | ≤ 50ms          | not asserted\*\*\*           |                                       |
 | resource sampling, Resources tab shut      | zero reads      | not asserted\*\*\*           |                                       |
@@ -160,6 +160,11 @@ Following the system's mode, with preman Light
 ([decision 140](decisions/140-following-the-system-is-a-choice.md)), adds 24,304B of wasm,
 5,374,393B, and 24,497B in all, 6,347,095B, on top of the figures after the hooks. Both lines hold:
 392,775B are left under the wasm line and 206,505B under the whole page.
+
+The response beside the request
+([decision 142](decisions/142-the-response-stands-below-or-beside-the-request.md)) adds 23,267B of
+wasm, 5,397,660B, and 24,257B in all, 6,371,352B. Both lines hold: 369,508B are left under the wasm
+line and 182,248B under the whole page.
 
 The mock's route table has no row for a workspace with no examples, which is the common case: a
 request without a `.resources` folder of examples costs one `stat`. The 1000-example row reads a

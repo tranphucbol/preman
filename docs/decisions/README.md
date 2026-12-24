@@ -844,4 +844,9 @@ whole page holds at 6.25 MiB.
 one dark theme, and turning it off paints the single theme again. The shell reads the mode, on Linux
 from the desktop portal, because the window library cannot tell light from no answer.
 
+142 adds a second view of a request tab, the response beside the request, chosen by one button in the
+status bar and kept for the whole app. Each view keeps its own share, and without 360 px for each
+pane the response shows below until there is room. A narrow response pane has a compact header in
+both views.
+
 `TEMPLATE.md` is the shape of a new one.
