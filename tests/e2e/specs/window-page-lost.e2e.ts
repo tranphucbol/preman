@@ -37,7 +37,7 @@ function desktopBar(): number | null {
 
 async function waitForDesktopBar(shown: boolean): Promise<void> {
   await browser.waitUntil(
-    async () => {
+    () => {
       const height = desktopBar();
       return height !== null && height > 0 === shown;
     },
