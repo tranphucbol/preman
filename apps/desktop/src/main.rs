@@ -299,7 +299,8 @@ fn stand_down<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// What WebKit says of the page between two paints: it hangs or crashed, or it answers again.
+/// What the window finds out about the page between two paints: it hangs or crashed, or it answers
+/// again.
 #[cfg(target_os = "linux")]
 fn page_answers<R: Runtime>(app: &AppHandle<R>, answers: bool) {
     let shell = app.state::<Shell>();
@@ -1656,6 +1657,9 @@ fn view_menu<R: Runtime>(app: &AppHandle<R>, id: &str) {
     }
     match id {
         menu::RELOAD | menu::FORCE_RELOAD => {
+            #[cfg(target_os = "linux")]
+            let _ = linux_window::reload(&window);
+            #[cfg(not(target_os = "linux"))]
             let _ = window.reload();
         }
         #[cfg(debug_assertions)]

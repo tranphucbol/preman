@@ -11,7 +11,7 @@ const FIXTURE_ROW_COUNT = 7;
 const WINDOW_NAME = "^preman$";
 const PAGE_PROCESS = "WebKitWebProces";
 const BUTTONS = "#title-bar .window-buttons";
-/** WebKit waits three seconds for an answer before it calls a page unresponsive. */
+/** The shell gives the page three seconds to answer. */
 const NOTICED_MS = 15_000;
 
 function run(command: string, ...args: string[]): string {
@@ -85,6 +85,18 @@ linux("a Linux window whose page is lost", () => {
     }
     await waitForDesktopBar(false);
     await expect($(BUTTONS)).toBeDisplayed();
+  });
+
+  it("givenAPageThatNeverAnswersAgain_whenItIsLoadedAgain_thenANewOneTakesItsPlace", async () => {
+    const page = pageProcess();
+    process.kill(page, "SIGSTOP");
+    run("xdotool", "mousemove", "--window", windowId(), "600", "500", "click", "1");
+    await waitForDesktopBar(true);
+    run("xdotool", "windowactivate", "--sync", windowId());
+    run("xdotool", "key", "--clearmodifiers", "ctrl+r");
+    await waitForDesktopBar(false);
+    await waitForTree(FIXTURE_ROW_COUNT);
+    expect(pageProcess()).not.toBe(page);
   });
 
   it("givenAPageThatCrashed_whenItIsLoadedAgain_thenTheDesktopsTitleBarStandsInUntilThen", async () => {

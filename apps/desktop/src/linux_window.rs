@@ -215,6 +215,9 @@ impl Fit {
     }
 }
 
+/// How long the page may leave a question open before it counts as hanging.
+const ANSWER: Duration = Duration::from_secs(3);
+
 /// How long the desktop may still change the size a window opens with.
 const OPENING: Duration = Duration::from_secs(1);
 
@@ -273,6 +276,7 @@ mod on_screen {
 
     use gtk::gdk;
     use gtk::gdk::{ModifierType, WindowState};
+    use gtk::gio;
     use gtk::glib;
     use gtk::glib::Propagation;
     use gtk::prelude::*;
@@ -281,7 +285,7 @@ mod on_screen {
     use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
     use webkit2gtk::WebViewExt;
 
-    use super::{AltTap, Area, DoubleClick, Fit, OPENING, Placement, Rested, Shown};
+    use super::{ANSWER, AltTap, Area, DoubleClick, Fit, OPENING, Placement, Rested, Shown};
     use crate::store::WindowBounds;
     use crate::window::{MAIN_LABEL, TITLE};
 
@@ -305,6 +309,9 @@ mod on_screen {
         static STAND_IN: Cell<bool> = const { Cell::new(false) };
         /// The page has painted, and its process has not ended since.
         static PAINTED: Cell<bool> = const { Cell::new(false) };
+        /// When the page was asked for a sign of life it has not given yet.
+        static ASKED: Cell<Option<Instant>> = const { Cell::new(None) };
+        static HANGS: Cell<bool> = const { Cell::new(false) };
         /// The window's place and its size without the shadow, as the user left them.
         static BOUNDS: RefCell<Rested<WindowBounds>> = const { RefCell::new(Rested::NONE) };
         static FIT: Cell<Option<Fit>> = const { Cell::new(None) };
@@ -470,25 +477,73 @@ mod on_screen {
         })
     }
 
-    /// WebKit says when the page's process ended, and when it has left a click or a key unanswered for
-    /// some seconds. The title bar changes after WebKit's signal and not inside it, for that takes
-    /// the webview off the screen.
+    /// Says when the page's process ended, and when the page hangs. A hang is found by asking the page
+    /// after a press or a key: WebKit's own signal for it never came (record 141). The title bar
+    /// changes after WebKit's call and not inside it, for that takes the webview off the screen.
     fn watch_page<R: Runtime>(webview: &webkit2gtk::WebView, app: &AppHandle<R>, page: fn(&AppHandle<R>, bool)) {
-        let told = {
-            let app = app.clone();
-            move |webview: &webkit2gtk::WebView| {
-                let (webview, app) = (webview.clone(), app.clone());
-                glib::idle_add_local_once(move || {
-                    page(&app, PAINTED.get() && webview.is_web_process_responsive());
-                });
-            }
-        };
-        let ended = told.clone();
-        webview.connect_web_process_terminated(move |webview, _| {
+        ASKED.take();
+        HANGS.set(false);
+        let ended = app.clone();
+        webview.connect_web_process_terminated(move |_, _| {
             PAINTED.set(false);
-            ended(webview);
+            ASKED.take();
+            HANGS.set(false);
+            let app = ended.clone();
+            glib::idle_add_local_once(move || page(&app, false));
         });
-        webview.connect_is_web_process_responsive_notify(told);
+        let ask = {
+            let app = app.clone();
+            move |webview: &webkit2gtk::WebView| ask_page(webview, &app, page)
+        };
+        let pressed = ask.clone();
+        webview.connect_button_press_event(move |webview, _| {
+            pressed(webview);
+            Propagation::Proceed
+        });
+        if let Some(toplevel) = webview.toplevel() {
+            let webview = webview.clone();
+            toplevel.connect_key_press_event(move |_, _| {
+                ask(&webview);
+                Propagation::Proceed
+            });
+        }
+    }
+
+    /// One question at a time; an answer that comes late still ends the hang.
+    fn ask_page<R: Runtime>(webview: &webkit2gtk::WebView, app: &AppHandle<R>, page: fn(&AppHandle<R>, bool)) {
+        if ASKED.get().is_some() || !PAINTED.get() {
+            return;
+        }
+        let asked = Instant::now();
+        ASKED.set(Some(asked));
+        let answered = app.clone();
+        webview.run_javascript("0", None::<&gio::Cancellable>, move |_| {
+            if ASKED.get() != Some(asked) {
+                return;
+            }
+            ASKED.take();
+            if HANGS.replace(false) {
+                glib::idle_add_local_once(move || page(&answered, PAINTED.get()));
+            }
+        });
+        let app = app.clone();
+        glib::timeout_add_local_once(ANSWER, move || {
+            if ASKED.get() == Some(asked) {
+                HANGS.set(true);
+                page(&app, false);
+            }
+        });
+    }
+
+    /// Loads the page again. One that hangs would never do it, so its process ends first.
+    pub fn reload<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
+        window.with_webview(|webview| {
+            let webview = webview.inner();
+            if HANGS.get() {
+                webview.terminate_web_process();
+            }
+            webview.reload();
+        })
     }
 
     /// The page has painted: a new one, or the one that was late.

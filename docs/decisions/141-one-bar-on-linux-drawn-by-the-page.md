@@ -21,8 +21,8 @@ and Window, preman's own controls, and the window's buttons.
 - There is no menu bar. `MENUS` in `preman-protocol` is the one list of entries: the page draws it
   and the shell binds its shortcuts to the window.
 - When the page has not painted after three seconds the window opens with the desktop's title bar. The
-  same bar takes over when WebKit says the page crashed or no longer answers, and goes when a page
-  answers again. `PREMAN_SYSTEM_TITLE_BAR=1` asks for it whatever the setting says.
+  same bar takes over when the page crashed or no longer answers, and goes when a page answers
+  again. `PREMAN_SYSTEM_TITLE_BAR=1` asks for it whatever the setting says.
 - A dialog covers the page's bar but not what the bar does for the window: the buttons, moving, the
   double click and the window menu work over it. The menu, the workspace picker and Settings wait.
 - What is stored is GTK's size of the window, and the smallest size is set on the content. Both leave
@@ -54,8 +54,11 @@ it is hidden, so the shell needs its own accelerators either way, and one list t
 
 - Changing the setting makes the window blink, and on Wayland the compositor places it anew. On X11
   preman puts it back where it was.
-- WebKit notices a hang only when a press or a key gets no answer, about three seconds later. A
-  crashed page leaves the window empty under the desktop's title bar until `Ctrl+R` loads it again:
+- A hang is noticed only after a press or a key: the shell then asks the page, and three seconds
+  without an answer count as a hang. WebKit's own signal for it, `is-web-process-responsive`, had not
+  come 15 seconds after a click on a stopped page (WebKitGTK 2.52 and 2.54). `Ctrl+R` ends a hanging
+  page's process first, because such a page would never load again by itself.
+- A crashed page leaves the window empty under the desktop's title bar until `Ctrl+R` loads it again:
   preman does not reload by itself, because a page that crashes at once would do so for ever.
 - A window cannot be moved by a finger on the bar: neither GTK nor Tauri turns a touch into a move. It
   can be moved with the system title bar on.
