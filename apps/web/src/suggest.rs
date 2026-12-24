@@ -18,6 +18,7 @@ use crate::hooks::use_effect;
 use crate::model::suggest::{
     Ask, Offer, Query, Suggestion, VariableNames, accept, query_for, suggestions, variable_names,
 };
+use crate::pointer::{self, Pointer};
 use crate::popover::{self, Align, Anchor, MENU_PADDING_PX, PROBE_CLASS, Rect};
 use crate::session::SessionStore;
 use crate::token_box::session_environment;
@@ -159,6 +160,7 @@ pub struct InputSuggest {
     offer: CopyValue<Offer>,
     query: Signal<Option<Query>>,
     highlighted: Signal<usize>,
+    pointer: Signal<Pointer>,
     id: u32,
     on_accept: Callback<String>,
 }
@@ -176,6 +178,7 @@ pub fn use_input_suggest(offer: Offer, on_accept: Callback<String>) -> InputSugg
         suggest: use_suggest(),
         query: use_signal(|| None),
         highlighted: use_signal(|| 0),
+        pointer: use_signal(|| Pointer::RESTING),
         id: use_hook(|| {
             LISTS.with(|lists| {
                 lists.set(lists.get() + 1);
@@ -252,6 +255,7 @@ impl InputSuggest {
             if *self.highlighted.peek() != 0 {
                 self.highlighted.set(0);
             }
+            self.pointer.set(Pointer::RESTING);
             self.query.set(query);
         }
         open
@@ -303,6 +307,7 @@ impl InputSuggest {
             return false;
         }
         let at = highlighted_in(*self.highlighted.peek(), count);
+        self.pointer.write().keyed = true;
         match event.key() {
             Key::ArrowDown => self.highlighted.set((at + 1) % count),
             Key::ArrowUp => self.highlighted.set((at + count - 1) % count),
@@ -348,6 +353,7 @@ impl InputSuggest {
                 option_ids: (0..rows.len()).map(|index| self.option_id(index)).collect::<Vec<_>>(),
                 rows,
                 highlighted: at,
+                pointer: self.pointer,
                 input: anchor,
                 on_hover: move |index| highlighted.set(index),
                 on_pick: move |index| self.accept(&input, index),
@@ -362,6 +368,7 @@ fn SuggestList(
     option_ids: Vec<String>,
     rows: Vec<Suggestion>,
     highlighted: usize,
+    pointer: Signal<Pointer>,
     input: web_sys::HtmlInputElement,
     on_hover: EventHandler<usize>,
     on_pick: EventHandler<usize>,
@@ -415,8 +422,8 @@ fn SuggestList(
                     "data-highlighted": (index == highlighted).then_some(""),
                     // The input keeps the focus: a blur would commit the field before the insert.
                     onmousedown: move |event| event.prevent_default(),
-                    onpointermove: move |_| {
-                        if index != highlighted {
+                    onpointermove: move |event| {
+                        if pointer::hand_moved(pointer, &event) && index != highlighted {
                             on_hover.call(index);
                         }
                     },

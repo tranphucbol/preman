@@ -57,6 +57,7 @@ mod pair_preview;
 mod palette;
 mod past_responses;
 mod persist;
+mod pointer;
 mod popover;
 mod proto_chip;
 mod proto_failure;

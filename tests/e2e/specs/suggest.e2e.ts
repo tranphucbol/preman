@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { $, $$, browser, expect } from "@wdio/globals";
 import { Key } from "webdriverio";
 
-import { closeSettings, loadSample, MOD, open, waitForTree } from "../support.js";
+import { atRest, closeSettings, loadSample, MOD, open, waitForTree } from "../support.js";
 
 // The Headers grid's lists (record 121): a key cell offers header names, and a known header's
 // value cell its usual values. Both are the page's own, so the sample engine is enough.
@@ -121,7 +121,79 @@ describe("the header lists", () => {
     await expect($$(VALUES)[await rowOf("authorization")]).toHaveValue("Basic ", { trim: false });
     await browser.keys(Key.Escape);
   });
+
+  // WebKit sometimes reports a pointer at rest about 100 ms after a list opens under it.
+  it("givenAPointerRestingOnTheSecondRow_whenItIsReported_thenTheKeysKeepTheHighlight", async () => {
+    const cell = $$(VALUES)[await rowOf("authorization")];
+    // Only a blank cell lists its values on focus.
+    await cell.click();
+    await browser.keys([MOD, "a"]);
+    await browser.keys(Key.Backspace);
+    await $("#request-tab-headers").click();
+    await expect($(FIELD_LIST)).not.toBeExisting();
+    await ignoreRealPointer(true);
+    await cell.click();
+    await expect($(FIELD_LIST)).toBeDisplayed();
+
+    await atRest();
+    const rest = await middleOf(1);
+    await reportPointer(rest);
+    expect(await highlighted()).toBe("Bearer ");
+    await browser.keys(Key.ArrowDown);
+    expect(await highlighted()).toBe("Basic ");
+    await browser.keys(Key.ArrowUp);
+    expect(await highlighted()).toBe("Bearer ");
+    await reportPointer(rest);
+    expect(await highlighted()).toBe("Bearer ");
+
+    await reportPointer({ ...rest, x: rest.x + 4 });
+    expect(await highlighted()).toBe("Basic ");
+    await browser.keys(Key.Escape);
+    await ignoreRealPointer(false);
+  });
 });
+
+/** Keeps the machine's own pointer, wherever it lies, out of the page. */
+async function ignoreRealPointer(on: boolean): Promise<void> {
+  await browser.execute((ignore: boolean) => {
+    const page = window as Window & { ignoredPointer?: (event: Event) => void };
+    page.ignoredPointer ??= (event) => event.isTrusted && event.stopImmediatePropagation();
+    if (ignore) window.addEventListener("pointermove", page.ignoredPointer, true);
+    else window.removeEventListener("pointermove", page.ignoredPointer, true);
+  }, on);
+}
+
+interface Place {
+  x: number;
+  y: number;
+}
+
+async function middleOf(row: number): Promise<Place> {
+  return browser.execute(
+    (list: string, index: number) => {
+      const box = document.querySelectorAll(`${list} [role=option]`)[index].getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    },
+    FIELD_LIST,
+    row,
+  );
+}
+
+/** What the browser says when it finds a pointer at `place`. */
+async function reportPointer(place: Place): Promise<void> {
+  await browser.execute(({ x, y }: Place) => {
+    const move = new PointerEvent("pointermove", { clientX: x, clientY: y, bubbles: true });
+    document.elementFromPoint(x, y)?.dispatchEvent(move);
+  }, place);
+  await atRest();
+}
+
+async function highlighted(): Promise<string | undefined> {
+  return browser.execute(
+    (list: string) => document.querySelector(`${list} [data-highlighted]`)?.children[0]?.textContent ?? undefined,
+    FIELD_LIST,
+  );
+}
 
 // The script editor's list (record 121): pm's members depend on where the script runs, so a
 // pre-request script never offers `pm.response`. The tree is the island's own.
