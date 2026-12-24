@@ -232,7 +232,7 @@ fn create_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 *lock(&handle.state::<Shell>().bounds) = Some(bounds);
             }
         }
-        WindowEvent::CloseRequested { .. } => handle.state::<Shell>().save_bounds(),
+        WindowEvent::CloseRequested { .. } => save_bounds(&handle),
         // `updater.stop()` on `closed`: no check runs for a window that is not there to show it.
         WindowEvent::Destroyed => {
             if let Some(updater) = handle.try_state::<AppUpdater>() {
@@ -260,6 +260,16 @@ fn create_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         show(&handle, &handle.state::<Shell>());
     });
     Ok(())
+}
+
+fn save_bounds<R: Runtime>(app: &AppHandle<R>) {
+    let shell = app.state::<Shell>();
+    // The last event may have told the size of a window that turned out to be maximised.
+    #[cfg(target_os = "linux")]
+    if let Some(window) = app.get_webview_window(window::MAIN_LABEL) {
+        *lock(&shell.bounds) = window::bounds(&window);
+    }
+    shell.save_bounds();
 }
 
 /// Gives a window whose page is late, hangs or crashed a title bar that works without the page.
@@ -1673,8 +1683,8 @@ fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
         }
         RunEvent::Exit => {
             app.state::<resources::Sampler>().watch(false);
+            save_bounds(app);
             let shell = app.state::<Shell>();
-            shell.save_bounds();
             shell.hosts.close_all();
             if let Some(updater) = app.try_state::<AppUpdater>() {
                 updater.stop();

@@ -6,6 +6,8 @@
 //! The header bar and not an empty box: a box takes the clicks of the top row of pixels, where a
 //! maximised window's Close is.
 
+use std::time::{Duration, Instant};
+
 use protocol::window::{Button, Corners, Frame};
 
 /// The buttons on each side of the bar.
@@ -150,6 +152,41 @@ impl AltTap {
     }
 }
 
+/// How long a window has to stay as it is before that counts as the user's doing.
+const REST: Duration = Duration::from_millis(300);
+
+/// Where the user left the window. X11 tells a window its maximised size before it says that the
+/// window is maximised, so what came just before the desktop took the window is not the user's.
+struct Rested<T> {
+    kept: Option<T>,
+    seen: Option<(T, Instant)>,
+}
+
+impl<T: Copy + PartialEq> Rested<T> {
+    const NONE: Self = Self { kept: None, seen: None };
+
+    /// The window is free and like this.
+    fn free(&mut self, value: T, at: Instant) {
+        if self.seen.is_none_or(|(seen, _)| seen != value) {
+            self.taken(at);
+            self.seen = Some((value, at));
+        }
+    }
+
+    /// The desktop has maximised or tiled the window, or made it full screen.
+    fn taken(&mut self, at: Instant) {
+        if let Some((value, since)) = self.seen.take()
+            && at.duration_since(since) >= REST
+        {
+            self.kept = Some(value);
+        }
+    }
+
+    fn now(&self) -> Option<T> {
+        self.seen.map(|(value, _)| value).or(self.kept)
+    }
+}
+
 /// The size to open with: at least the minimum, and no larger than the screen. Earlier versions
 /// stored the shadow and the title bar with the size, so theirs grew at every start.
 fn fitted_size(stored: (f64, f64), least: (f64, f64), screen: Option<(f64, f64)>) -> (f64, f64) {
@@ -166,6 +203,7 @@ pub use on_screen::*;
 #[cfg(target_os = "linux")]
 mod on_screen {
     use std::cell::{Cell, RefCell};
+    use std::time::Instant;
 
     use gtk::gdk;
     use gtk::gdk::{ModifierType, WindowState};
@@ -177,7 +215,8 @@ mod on_screen {
     use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
     use webkit2gtk::WebViewExt;
 
-    use super::{AltTap, DoubleClick, Placement, Shown};
+    use super::{AltTap, DoubleClick, Placement, Rested, Shown};
+    use crate::store::WindowBounds;
     use crate::window::{MAIN_LABEL, TITLE};
 
     /// Forces the desktop's title bar whatever the preference says, for a desktop where preman's bar
@@ -200,8 +239,8 @@ mod on_screen {
         static STAND_IN: Cell<bool> = const { Cell::new(false) };
         /// The page has painted, and its process has not ended since.
         static PAINTED: Cell<bool> = const { Cell::new(false) };
-        /// The size the window had when the desktop last left it to the user.
-        static FREE: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+        /// The window's place and its size without the shadow, as the user left them.
+        static BOUNDS: RefCell<Rested<WindowBounds>> = const { RefCell::new(Rested::NONE) };
         /// What the window is filled with while no page covers it.
         static FILL: Cell<Option<Color>> = const { Cell::new(None) };
         /// The last frame told, so a state event that changes nothing sends nothing.
@@ -283,12 +322,8 @@ mod on_screen {
         }
         bind_shortcuts(&gtk_window, window.app_handle(), run);
 
-        FREE.take();
-        gtk_window.connect_size_allocate(|gtk_window, _| {
-            if let Some(size) = free_size(gtk_window) {
-                FREE.set(Some(size));
-            }
-        });
+        BOUNDS.replace(Rested::NONE);
+        gtk_window.connect_size_allocate(|gtk_window, _| observe(gtk_window));
         FILL.take();
         // On the content and not the window: tao clears a transparent window in a handler of its own,
         // connected after this one.
@@ -301,7 +336,8 @@ mod on_screen {
             Propagation::Proceed
         });
         let app = window.app_handle().clone();
-        gtk_window.connect_window_state_event(move |_, _| {
+        gtk_window.connect_window_state_event(move |gtk_window, _| {
+            observe(gtk_window);
             tell(&app);
             Propagation::Proceed
         });
@@ -461,9 +497,8 @@ mod on_screen {
         let gtk_window = window.gtk_window()?;
         let shown = gtk_window.is_visible();
         // A maximized window stays maximized through this, and has to know what to go back to.
-        let (width, height) = free_size(&gtk_window)
-            .or(FREE.get())
-            .unwrap_or_else(|| gtk_window.size());
+        observe(&gtk_window);
+        let left = BOUNDS.with_borrow(Rested::now);
         gtk_window.hide();
         gtk_window.unrealize();
         if on {
@@ -471,7 +506,17 @@ mod on_screen {
         } else {
             gtk_window.set_titlebar(Some(&hidden_title_bar()));
         }
+        let (width, height) = left.map_or_else(
+            || gtk_window.size(),
+            |bounds| (bounds.width as i32, bounds.height as i32),
+        );
         gtk_window.resize(width, height);
+        // Wayland tells no window its place and takes none.
+        if let Some((x, y)) = left.and_then(|bounds| bounds.x.zip(bounds.y))
+            && !gtk_window.display().backend().is_wayland()
+        {
+            gtk_window.move_(x as i32, y as i32);
+        }
         if shown {
             gtk_window.show();
             gtk_window.present();
@@ -509,16 +554,36 @@ mod on_screen {
         window.with_webview(move |webview| webview.inner().execute_editing_command(command))
     }
 
-    /// The size without the shadow, which is what `inner_size` takes when the window is made, and
-    /// what `window.inner_size()` adds the shadow to. `None` while the desktop decides it.
-    pub fn stored_size<R: Runtime>(window: &WebviewWindow<R>) -> Option<(f64, f64)> {
-        let (width, height) = free_size(&window.gtk_window().ok()?)?;
-        Some((f64::from(width), f64::from(height)))
+    /// Where the user left the window, with the size without the shadow: that is what `inner_size`
+    /// takes when the window is made, and what `window.inner_size()` adds the shadow to.
+    pub fn bounds<R: Runtime>(window: &WebviewWindow<R>) -> Option<WindowBounds> {
+        observe(&window.gtk_window().ok()?);
+        BOUNDS.with_borrow(Rested::now)
     }
 
-    fn free_size(gtk_window: &gtk::ApplicationWindow) -> Option<(i32, i32)> {
-        (!state(gtk_window).intersects(WindowState::MAXIMIZED | WindowState::TILED | WindowState::FULLSCREEN))
-            .then(|| gtk_window.size())
+    /// Notes how the window is. A minimised one, or one off the screen, is not how it should reopen.
+    fn observe(gtk_window: &gtk::ApplicationWindow) {
+        let state = state(gtk_window);
+        let Some(surface) = gtk_window.window() else {
+            return;
+        };
+        if !gtk_window.is_mapped() || state.contains(WindowState::ICONIFIED) {
+            return;
+        }
+        let ((x, y), (width, height)) = (surface.root_origin(), gtk_window.size());
+        BOUNDS.with_borrow_mut(|bounds| {
+            if state.intersects(WindowState::MAXIMIZED | WindowState::TILED | WindowState::FULLSCREEN) {
+                bounds.taken(Instant::now());
+            } else {
+                let free = WindowBounds {
+                    x: Some(x.into()),
+                    y: Some(y.into()),
+                    width: width.into(),
+                    height: height.into(),
+                };
+                bounds.free(free, Instant::now());
+            }
+        });
     }
 
     fn state(gtk_window: &gtk::ApplicationWindow) -> WindowState {
@@ -678,6 +743,44 @@ mod tests {
         assert!(!alt.released(true), "Alt+F4 is not Alt");
         alt.pressed(true);
         assert!(!alt.released(false));
+    }
+
+    #[test]
+    fn given_a_size_told_before_the_window_is_maximised_when_asked_then_the_users_own_is_given() {
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        let mut window = Rested::NONE;
+        window.free((1200, 800), start);
+        window.free((1920, 1080), after(5000));
+        window.taken(after(5010));
+        assert_eq!(window.now(), Some((1200, 800)));
+        // Free again: X11 has the maximised size for a moment more.
+        window.free((1920, 1080), after(9000));
+        window.free((1200, 800), after(9010));
+        window.taken(after(9020));
+        assert_eq!(window.now(), Some((1200, 800)));
+    }
+
+    #[test]
+    fn given_a_window_the_user_resized_when_asked_then_the_last_size_is_given() {
+        let start = Instant::now();
+        let mut window = Rested::NONE;
+        assert_eq!(window.now(), None);
+        window.free((1200, 800), start);
+        window.free((1100, 700), start + Duration::from_millis(50));
+        assert_eq!(window.now(), Some((1100, 700)));
+        window.free((1100, 700), start + Duration::from_millis(400));
+        window.taken(start + Duration::from_millis(410));
+        assert_eq!(window.now(), Some((1100, 700)));
+    }
+
+    #[test]
+    fn given_a_window_never_free_when_asked_then_there_is_nothing_to_store() {
+        let start = Instant::now();
+        let mut window = Rested::NONE;
+        window.free((1920, 1080), start);
+        window.taken(start + Duration::from_millis(20));
+        assert_eq!(window.now(), None);
     }
 
     #[test]

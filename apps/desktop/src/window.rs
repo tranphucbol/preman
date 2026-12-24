@@ -188,23 +188,22 @@ pub fn create<R: Runtime>(
 /// `getBounds()` in logical points, what the store keeps: the frame's place, and the inner size
 /// that `create` and `set_size` take. On macOS the overlay title bar makes the two sizes one; on
 /// Linux both have the shadow in them, and storing either grew the window on every launch, so
-/// the size is GTK's own, and none while the desktop decides it.
+/// they are GTK's own there, and the last the user chose while the desktop decides them.
 pub fn bounds<R: Runtime>(window: &WebviewWindow<R>) -> Option<WindowBounds> {
-    let scale = window.scale_factor().ok()?;
-    let position = window.outer_position().ok()?.to_logical::<f64>(scale);
-    #[cfg(not(target_os = "linux"))]
-    let (width, height) = {
-        let size = window.inner_size().ok()?.to_logical::<f64>(scale);
-        (size.width, size.height)
-    };
     #[cfg(target_os = "linux")]
-    let (width, height) = linux_window::stored_size(window)?;
-    Some(WindowBounds {
-        x: Some(position.x.round()),
-        y: Some(position.y.round()),
-        width: width.round(),
-        height: height.round(),
-    })
+    return linux_window::bounds(window);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let scale = window.scale_factor().ok()?;
+        let position = window.outer_position().ok()?.to_logical::<f64>(scale);
+        let size = window.inner_size().ok()?.to_logical::<f64>(scale);
+        Some(WindowBounds {
+            x: Some(position.x.round()),
+            y: Some(position.y.round()),
+            width: size.width.round(),
+            height: size.height.round(),
+        })
+    }
 }
 
 /// Repaints what the page's stylesheet does not reach after a preference or the system's mode
