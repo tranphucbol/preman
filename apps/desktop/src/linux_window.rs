@@ -137,21 +137,6 @@ fn accelerator(keys: &str) -> String {
     format!("{modifiers}{key}")
 }
 
-/// Alt pressed and released alone opens the menu. Any key, click, scroll or loss of focus in
-/// between makes it part of something else.
-#[derive(Default)]
-struct AltTap(bool);
-
-impl AltTap {
-    fn pressed(&mut self, alt_alone: bool) {
-        self.0 = alt_alone;
-    }
-
-    fn released(&mut self, alt: bool) -> bool {
-        std::mem::take(&mut self.0) && alt
-    }
-}
-
 /// The part of a monitor a window may use, or a window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Area {
@@ -332,13 +317,10 @@ mod on_screen {
     use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
     use webkit2gtk::WebViewExt;
 
-    use super::{ANSWER, ARRIVAL, AltTap, Area, DoubleClick, Fit, Next, OPENING, Placement, Rested, Return, Shown};
+    use super::{ANSWER, ARRIVAL, Area, DoubleClick, Fit, Next, OPENING, Placement, Rested, Return, Shown};
     use crate::store::WindowBounds;
-    use crate::window::{MAIN_LABEL, TITLE};
+    use crate::window::{AltTap, MAIN_LABEL, TITLE};
 
-    /// Forces the desktop's title bar whatever the preference says, for a desktop where preman's bar
-    /// cannot be used to change it.
-    const SYSTEM_TITLE_BAR_ENV: &str = "PREMAN_SYSTEM_TITLE_BAR";
     /// How GTK names what `F10` and Alt open.
     const MENU_KEY: &str = "F10";
     const EDIT_MENU: &str = "Edit";
@@ -384,11 +366,6 @@ mod on_screen {
         static FILL: Cell<Option<Color>> = const { Cell::new(None) };
         /// The last frame told, so a state event that changes nothing sends nothing.
         static TOLD: RefCell<Option<Frame>> = const { RefCell::new(None) };
-    }
-
-    /// Whether the window should have the desktop's title bar.
-    pub fn wants_system_title_bar(preference: bool) -> bool {
-        preference || std::env::var_os(SYSTEM_TITLE_BAR_ENV).is_some_and(|value| value == "1")
     }
 
     /// Fills the window behind the page. Not Tauri's `set_background_color`: on a transparent window
@@ -1147,19 +1124,6 @@ mod tests {
             let key = bound.rsplit('>').next().unwrap_or_default();
             assert!(key.chars().all(|letter| letter.is_ascii_alphanumeric()), "{bound}");
         }
-    }
-
-    #[test]
-    fn given_alt_when_released_then_only_a_press_of_its_own_counts() {
-        let mut alt = AltTap::default();
-        alt.pressed(true);
-        assert!(alt.released(true));
-        assert!(!alt.released(true), "one press opens once");
-        alt.pressed(true);
-        alt.pressed(false);
-        assert!(!alt.released(true), "Alt+F4 is not Alt");
-        alt.pressed(true);
-        assert!(!alt.released(false));
     }
 
     #[test]

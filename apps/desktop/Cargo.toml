@@ -96,10 +96,27 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 gtk = { version = "0.18", features = ["v3_24"] }
 webkit2gtk = { version = "2.0", features = ["v2_34"] }
 
+# The window's buttons, its keys and the colours of its title bar (`src/windows_window.rs`). The
+# versions Tauri already links, so neither adds a crate.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_System_Com",
+  "Win32_System_LibraryLoader",
+  "Win32_UI_Controls",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
 # The workspace's lints, except that `unsafe_code` is `deny` rather than `forbid`: a `forbid` cannot
-# be lifted for one module, and ADR-029 needs exactly one. `main.rs` lifts it on `traffic_lights`
-# alone with `#[expect]`, so any other `unsafe` in this crate still fails to compile. Cargo does not
-# merge `workspace = true` with local keys, hence the copy.
+# be lifted for one module. `main.rs` lifts it with `#[expect]` on `traffic_lights` (ADR-029) and
+# `windows_window` (record 143) alone, so any other `unsafe` in this crate still fails to compile.
+# Cargo does not merge `workspace = true` with local keys, hence the copy.
 [lints.rust]
 unused_lifetimes = "warn"
 trivial_numeric_casts = "warn"
