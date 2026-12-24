@@ -151,14 +151,14 @@ mod on_screen {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
         ReleaseCapture, SendInput, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_CONTROL,
-        VK_LBUTTON, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RMENU, VK_SHIFT,
+        VK_F4, VK_LBUTTON, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RMENU, VK_SHIFT, VK_SPACE,
     };
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, FindWindowExW, GWL_STYLE, GetClientRect, GetParent, GetWindowLongW,
         GetWindowRect, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW, IsZoomed,
-        KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SC_CLOSE, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE,
-        SC_RESTORE, SM_CXSIZEFRAME, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+        KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SC_CLOSE, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE,
+        SC_MOVE, SC_RESTORE, SM_CXSIZEFRAME, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
         SWP_SHOWWINDOW, SetTimer, SetWindowPos, WINDOW_EX_STYLE, WM_APP, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
         WM_KEYUP, WM_NCACTIVATE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
         WM_NCMOUSEMOVE, WM_PAINT, WM_SIZE, WM_STYLECHANGED, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
@@ -679,6 +679,16 @@ mod on_screen {
             return false;
         }
         ALT.take();
+        // Windows' own two keys: the webview gives them to the page first, and one that hangs keeps
+        // them.
+        if held.alt && !held.ctrl && !held.shift && (key == VK_F4.0 || key == VK_SPACE.0) {
+            if !repeated && key == VK_F4.0 {
+                system_command(WINDOW.get(), SC_CLOSE, LPARAM(0));
+            } else if !repeated {
+                system_command(WINDOW.get(), SC_KEYMENU, LPARAM(' ' as isize));
+            }
+            return true;
+        }
         // AltGr is Ctrl and the right Alt, and writes a letter.
         if held.alt && is_down(VK_RMENU) {
             return false;

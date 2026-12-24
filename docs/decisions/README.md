@@ -154,6 +154,7 @@ code, each naming the ADRs it came from.
 | [138](138-a-redis-request-holds-one-command.md)                            | A Redis request holds one command, sent by preman's own client                             |
 | [139](139-the-wasm-budget-takes-kafka-connections.md)                      | The wasm budget takes Kafka connections                                                    |
 | [140](140-following-the-system-is-a-choice.md)                             | Following the system's mode is a choice, between a light and a dark theme                  |
+| [143](143-one-bar-on-windows.md)                                           | One bar on Windows, with Windows' own buttons                                              |
 
 001-015 were taken before implementation began. 016-019 were taken during it, and 017 in particular
 exists because measuring the budget in 016 disproved the first way it was phrased. 020-022 came with
@@ -847,5 +848,8 @@ from the desktop portal, because the window library cannot tell light from no an
 141 makes the page's bar the only bar on Linux, with the window's buttons in the desktop's order and
 the menu behind one button. The desktop still draws the shadow and the resize border. A setting gives
 the system's title bar back, without a restart. A finger cannot move the window by the bar.
+
+143 does the same on Windows. The buttons look and answer as Windows' own do, because a small window of
+the shell lies over them, and they work while the page hangs.
 
 `TEMPLATE.md` is the shape of a new one.

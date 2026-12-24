@@ -307,9 +307,17 @@ it. A dialog's scrim is a `Scrim` from `window_bar.rs`, which keeps those button
 reach. In a window without the focus everything on the bar is `ink-faint`. The page rounds its corners at
 12px (`shell.css`), the figure `gtk_chrome.rs` gives the shadow.
 
+On Windows the bar is the window's too ([record 143](decisions/143-one-bar-on-windows.md)), and the
+three buttons are not `IconButton`s but Windows' own: 46px wide, as high as the bar, square, without a gap,
+at the very corner, 8px from preman's own controls. Their glyphs come from the system's icon font. Hover is
+`hover`, a press is a weaker `hover`, and Close is Windows' red `#c42b1c`, the one colour in the app that is
+no token, because it is Windows' and not a theme's. The shell says which button is under the pointer
+(`data-over`), so `:hover` does nothing there. The page rounds no corners.
+
 With **Use the system title bar** on, GNOME's bar is drawn by GTK, and `gtk_chrome.rs` paints it with
 the same frame. KDE and most X11 window managers draw their own, in the desktop's colours, and the
-page is square under it.
+page is square under it. On Windows 11 the title bar has the same frame and ink, set by
+`windows_window.rs`; Windows 10 keeps its own colours.
 
 `bg-selected` is a **row** tint and stops there. It sits at hover luminance so that a 5,000-row tree
 does not shimmer, which costs it contrast — about 1.2:1 against the panel — and a row can afford

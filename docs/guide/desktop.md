@@ -23,6 +23,19 @@ Two limits: a finger cannot move the window by the bar, and GNOME does not tile 
 screen narrower than 1800 px
 ([record 141](../decisions/141-one-bar-on-linux-drawn-by-the-page.md)).
 
+## The window on Windows
+
+On Windows preman draws one bar too. Its menu button holds **File**, **Edit**, **View** and **Window**;
+`F10` or `Alt` opens it too. Drag the bar to move the window, double-click it to maximize, and right-click
+it or press `Alt+Space` for Windows' own window menu. Minimize, Maximize and Close are where every Windows
+app has them, and snapping works as in other apps.
+
+To get Windows' title bar back, open **Settings → Appearance** and turn on **Use the system title bar**.
+It applies at once, and preman's bar with the menu button stays below it. If the bar cannot be used, start
+preman with the environment variable `PREMAN_SYSTEM_TITLE_BAR` set to `1`. If the page stops answering or
+crashes, Windows' title bar comes by itself; `Ctrl+R` loads the page again
+([record 143](../decisions/143-one-bar-on-windows.md)).
+
 ## Workspaces
 
 The app can create an empty workspace, named from the workspace dropdown, the File menu or the
@@ -324,9 +337,9 @@ Appearance** and change **Alerts** ([record 097](../decisions/097-window-notices
 | `F2`                    | Rename the selected flow or flow folder                 |
 | `⌘R`, `⌘⇧R`             | Reload the window, force reload                         |
 | `⌘0`, `⌘=`, `⌘-`        | Actual size, zoom in, zoom out                          |
-| `F10` or `Alt`          | On Linux: open the menu                                 |
-| `F11`                   | On Linux: full screen                                   |
-| `Ctrl+Q`                | On Linux: quit                                          |
+| `F10` or `Alt`          | On Linux and Windows: open the menu                     |
+| `F11`                   | On Linux and Windows: full screen                       |
+| `Ctrl+Q`                | On Linux and Windows: quit                              |
 | `⌘F`                    | In an editor: find                                      |
 | `⌥⌘F`                   | In an editable editor: find and replace                 |
 | `⇧⌥F`                   | In a SQL query: format it, or the selection             |
