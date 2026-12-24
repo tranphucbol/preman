@@ -10,9 +10,15 @@ import { atRest, closeAll, closeSettings, invoke, open, waitForTree } from "../s
 // the shortcuts are pressed with xdotool, as a keyboard would press them.
 const FIXTURE_ROW_COUNT = 7;
 const MENU_BUTTON = "#app-menu";
+const MODAL = "[aria-modal=true]";
+/** The bar's buttons that stay behind a dialog. */
+const BEHIND = [MENU_BUTTON, "#workspace-picker", "#open-settings"];
 const MENU = "[role=menu]";
 const MENU_ITEM = "[role=menuitem]";
 const BUTTONS = ".window-buttons";
+/** Where the bar shows through what dims the page behind a dialog. */
+const STRIP = ".window-strip";
+const BARE_Y = 20;
 const SWITCH = "#system-title-bar";
 const MESSAGE = "[data-editor='json-template'] .cm-content";
 const FILTER = "#tree-filter";
@@ -21,6 +27,7 @@ const CUTS = 6;
 /** What xev, a plain window of its own, is called. */
 const OTHER_WINDOW = "Event Tester";
 const STATE_FILE = "state.json";
+const WINDOW_NAME = "^preman$";
 const MENUS = ["File", "Edit", "View", "Window"];
 const SCREENSHOT_DIR = process.env.PREMAN_SCREENSHOT_DIR;
 
@@ -31,6 +38,7 @@ interface Frame {
   focused: boolean;
   corners: "none" | "all" | "bottom";
   developerTools: boolean;
+  titleBar: boolean;
 }
 const FRAME: Frame = {
   left: [],
@@ -39,6 +47,7 @@ const FRAME: Frame = {
   focused: true,
   corners: "all",
   developerTools: false,
+  titleBar: true,
 };
 
 async function shoot(name: string): Promise<void> {
@@ -114,6 +123,25 @@ async function pickLine(title: string, label: string): Promise<void> {
 /** A line of the menu that opened first or second, by its name: its shortcut follows the name. */
 function line(menu: number, label: string): ReturnType<typeof $> {
   return $(`(//*[@role='menu'])[${menu + 1}]//*[@role='menuitem'][starts-with(normalize-space(.), '${label}')]`);
+}
+
+/** What a press at the middle of an element would reach. */
+function isReached(selector: string): Promise<boolean> {
+  return browser.execute((wanted: string) => {
+    const element = document.querySelector(wanted);
+    const box = element?.getBoundingClientRect();
+    if (!element || !box) return false;
+    return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  }, selector);
+}
+
+/** A real press of the pointer at a place in the window, which no page can redirect. */
+function press(x: number, y: number, ...more: string[]): void {
+  const id = execFileSync("xdotool", ["search", "--onlyvisible", "--name", WINDOW_NAME], { encoding: "utf8" })
+    .trim()
+    .split("\n")
+    .at(-1);
+  execFileSync("xdotool", ["mousemove", "--window", id ?? "", String(x), String(y), ...more]);
 }
 
 const linux = process.platform === "linux" ? describe : describe.skip;
@@ -290,6 +318,48 @@ linux("the one bar of a Linux window", () => {
     pressKeys("F11");
     await expect($(BUTTONS)).toBeDisplayed();
   });
+
+  for (const [entry, name] of [
+    ["Create New Workspace", "create"],
+    ["Migrate from Postman", "migrate"],
+  ]) {
+    it(`givenTheDialogOf_${name}_whenTheWindowsButtonsAndTheBarArePressed_thenTheyWorkAndTheDialogStays`, async () => {
+      await invoke("control_window", { action: "frame" });
+      await pickLine("File", entry);
+      await expect($(MODAL)).toBeDisplayed();
+      await atRest();
+      await shoot(`dialog-${name}`);
+      const focused = (): Promise<boolean> =>
+        browser.execute(
+          (modal: string) => document.querySelector(modal)?.contains(document.activeElement) ?? false,
+          MODAL,
+        );
+      expect(await focused()).toBe(true);
+      for (const control of BEHIND) expect(await isReached(control)).toBe(false);
+
+      await $(`${STRIP} [aria-label=Maximize]`).click();
+      await expect($(`${STRIP} [aria-label=Restore]`)).toBeDisplayed();
+      await $(`${STRIP} [aria-label=Restore]`).click();
+      await expect($(`${STRIP} [aria-label=Maximize]`)).toBeDisplayed();
+
+      await invoke("e2e_record_gestures", { on: true });
+      const gestures = async (): Promise<string[]> => (await invoke<string[]>("e2e_gestures")) ?? [];
+      const bare = await browser.execute(() => window.innerWidth / 2);
+      press(bare, BARE_Y, "click", "1");
+      await browser.waitUntil(async () => (await gestures()).includes("drag"));
+      press(bare, BARE_Y, "click", "3");
+      await browser.waitUntil(async () => (await gestures()).includes("window-menu"));
+      await invoke("e2e_record_gestures", { on: false });
+
+      pressKeys("F10");
+      await invoke("e2e_menu_items");
+      await expect($$(MENU)).toBeElementsArrayOfSize(0);
+      expect(await focused()).toBe(true);
+      await expect($(MODAL)).toBeDisplayed();
+      await browser.keys("Escape");
+      await expect($(MODAL)).not.toBeExisting();
+    });
+  }
 
   it("givenTheSystemTitleBar_whenItIsTurnedOnAndOff_thenTheButtonsGoAndComeBackAndThePageStays", async () => {
     await browser.execute(() => {

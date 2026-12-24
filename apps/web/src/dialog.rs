@@ -16,6 +16,7 @@ use crate::method::kind_glyph;
 use crate::model::method_field::{self, NO_METHOD};
 use crate::model::mock::parse_status;
 use crate::session::{Ask, CreateTarget, SessionStore};
+use crate::window_bar::Scrim;
 
 const OVERLAY: &str = "scrim-enter fixed inset-0 z-menu bg-black/50";
 // Centred on a third of the window, but never above its top edge: the six request types are taller
@@ -50,7 +51,7 @@ pub fn AskDialog() -> Element {
     };
     let mut close = move || ask_signal.set(None);
     rsx! {
-        div { class: OVERLAY, onclick: move |_| close() }
+        Scrim { class: OVERLAY, onclick: move |()| close() }
         div {
             id: "ask-dialog",
             role: "dialog",

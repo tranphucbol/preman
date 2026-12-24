@@ -75,8 +75,8 @@ struct Shown {
 
 fn frame(shown: Shown, placement: &Placement) -> Frame {
     let square = shown.maximized || shown.tiled || shown.full_screen || shown.desktop_frame || !shown.composited;
-    let buttons = !shown.full_screen && !shown.system_title_bar;
-    let side = |side: &Vec<Button>| if buttons { side.clone() } else { Vec::new() };
+    let title_bar = !shown.full_screen && !shown.system_title_bar;
+    let side = |side: &Vec<Button>| if title_bar { side.clone() } else { Vec::new() };
     Frame {
         left: side(&placement.left),
         right: side(&placement.right),
@@ -89,6 +89,7 @@ fn frame(shown: Shown, placement: &Placement) -> Frame {
         },
         // Tauri compiles the inspector into debug builds only.
         developer_tools: cfg!(debug_assertions),
+        title_bar,
     }
 }
 

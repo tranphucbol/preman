@@ -54,7 +54,7 @@ use crate::sidebar::Sidebar;
 use crate::style;
 use crate::tab_strip::{CloseConfirm, TabStrip};
 use crate::variables_pane::VariablesPane;
-use crate::window_bar::{AppMenu, MenuButton, WindowButtons, WindowStore};
+use crate::window_bar::{AppMenu, MenuButton, WindowButtons, WindowStore, use_bar_press};
 use crate::workspace::{Status, WorkspaceStore};
 
 /// `Island.tsx`: a pane as a rounded `canvas` card on the frame, re-pointing `--color-panel`.
@@ -1116,9 +1116,7 @@ fn TitleBar(gutter: f64, on_settings: EventHandler<()>) -> Element {
     let unfocused = window.frame.read().as_ref().is_some_and(|frame| !frame.focused);
     let session = use_context::<SessionStore>();
     let mut picking = use_signal(|| None::<(Vec<WorkspaceHandle>, Anchor)>);
-    // Where the second press of a double click landed: the zoom waits for its release there, as
-    // AppKit's title bar does, so a double click that turns into a drag is still a drag.
-    let mut second_press = use_signal(|| None::<(f64, f64)>);
+    let press = use_bar_press();
     let name = workspace.root.read().as_deref().map(|root| {
         root.rsplit('/')
             .find(|part| !part.is_empty())
@@ -1132,29 +1130,12 @@ fn TitleBar(gutter: f64, on_settings: EventHandler<()>) -> Element {
             style: padding,
             "data-unfocused": unfocused.then_some(""),
             oncontextmenu: move |event| {
-                if own && press_on_bar(&event).is_some() {
-                    event.prevent_default();
-                    bridge::control_window(protocol::window::WINDOW_MENU);
+                if own {
+                    press.window_menu(&event);
                 }
             },
-            onmousedown: move |event| {
-                let Some(press) = drag_press(&event) else {
-                    return;
-                };
-                if press.detail == 1 {
-                    bridge::control_window(DRAG_WINDOW);
-                } else if press.detail == 2 {
-                    second_press.set(Some((press.x, press.y)));
-                }
-            },
-            onmouseup: move |event| {
-                let Some(pressed) = second_press.take() else {
-                    return;
-                };
-                if drag_press(&event).is_some_and(|release| release.detail == 2 && (release.x, release.y) == pressed) {
-                    bridge::control_window(DOUBLE_CLICK_TITLE_BAR);
-                }
-            },
+            onmousedown: move |event| press.pressed(&event),
+            onmouseup: move |event| press.released(&event),
             WindowButtons { left: true }
             div { class: "flex items-center gap-1 no-drag",
                 if own {
@@ -1218,34 +1199,6 @@ fn TitleBar(gutter: f64, on_settings: EventHandler<()>) -> Element {
             }
         }
     }
-}
-
-const DRAG_WINDOW: &str = "drag";
-const DOUBLE_CLICK_TITLE_BAR: &str = "title-bar-double-click";
-
-/// A primary press on the title bar itself.
-struct DragPress {
-    detail: i32,
-    x: f64,
-    y: f64,
-}
-
-/// The event when it is on the bare title bar: where `-webkit-app-region: drag` reaches in Electron,
-/// which is everything in the header but what sits inside a `no-drag` group.
-fn press_on_bar(event: &MouseEvent) -> Option<web_sys::MouseEvent> {
-    use wasm_bindgen::JsCast;
-    let native = event.data().downcast::<web_sys::MouseEvent>()?.clone();
-    let target = native.target()?.dyn_into::<web_sys::Element>().ok()?;
-    target.closest(".no-drag").ok().flatten().is_none().then_some(native)
-}
-
-fn drag_press(event: &MouseEvent) -> Option<DragPress> {
-    let native = press_on_bar(event).filter(|native| native.button() == 0)?;
-    Some(DragPress {
-        detail: native.detail(),
-        x: f64::from(native.client_x()),
-        y: f64::from(native.client_y()),
-    })
 }
 
 /// Which overlay is up, as `AnimatePresence` keys it: the runner of another node is the same pane.

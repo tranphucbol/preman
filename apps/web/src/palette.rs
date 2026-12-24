@@ -20,6 +20,7 @@ use crate::search_pane::SearchStore;
 use crate::session::{ImportAsk, Overlay, SessionStore, open_node};
 use crate::shell::{ask_create_environment, ask_create_workspace, save_active, send_active};
 use crate::shortcuts;
+use crate::window_bar::Scrim;
 use crate::workspace::WorkspaceStore;
 
 /// No scrim or modal motion: Cmd+K is pressed a hundred times a day (decision 26).
@@ -183,7 +184,7 @@ pub fn PaletteDialog(
         .zip(current.get(active()).map(|row| row.item.clone()))
         .and_then(|(footer, item)| footer.call(item));
     rsx! {
-        div { class: OVERLAY_CLASS, onclick: move |_| on_dismiss.call(()) }
+        Scrim { class: OVERLAY_CLASS, onclick: on_dismiss }
         div {
             id: ids.dialog,
             role: "dialog",

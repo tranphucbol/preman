@@ -3,14 +3,17 @@
 //! is and carries every pick out; there is nothing here on macOS and Windows.
 
 use dioxus::prelude::*;
-use protocol::window::{Button, CLOSE, Corners, FRAME, Frame, MAXIMISE, MENUS, MINIMISE, REDO, TOGGLE_DEVTOOLS, UNDO};
+use protocol::window::{
+    Button, CLOSE, Corners, FRAME, Frame, MAXIMISE, MENUS, MINIMISE, REDO, TOGGLE_DEVTOOLS, UNDO, WINDOW_MENU,
+};
 
 use crate::bridge;
-use crate::controls::{IconButton, icon_button_class};
+use crate::controls::icon_button_class;
 use crate::dom;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::menu::{ContextMenu, Entry};
 use crate::popover::{Align, Anchor};
+use crate::shell::AppearanceStore;
 
 const MENU_BUTTON: &str = "app-menu";
 const MENU_LABEL: &str = "Menu (F10)";
@@ -55,6 +58,9 @@ impl WindowStore {
     pub fn toggle_menu(mut self, first: Option<usize>) {
         if self.menu.peek().is_some() {
             self.close_menu();
+            return;
+        }
+        if dom::modal_is_open() {
             return;
         }
         self.focused.set(dom::focused());
@@ -166,8 +172,10 @@ fn run(id: &'static str) {
     }
 }
 
+/// `copy` for the buttons a [`Scrim`] draws over the bar's own: Tab and a screen reader know only
+/// the first ones.
 #[component]
-pub fn WindowButtons(left: bool) -> Element {
+pub fn WindowButtons(left: bool, #[props(default)] copy: bool) -> Element {
     let window = use_context::<WindowStore>();
     let frame = (window.frame)().unwrap_or_default();
     let buttons = if left { frame.left } else { frame.right };
@@ -189,7 +197,14 @@ pub fn WindowButtons(left: bool) -> Element {
                         Button::Close => ("Close window", icons::CLOSE, CLOSE),
                     };
                     rsx! {
-                        IconButton { key: "{action}", label, onclick: move |_| bridge::control_window(action),
+                        button {
+                            key: "{action}",
+                            r#type: "button",
+                            class: icon_button_class(false),
+                            title: label,
+                            aria_label: label,
+                            tabindex: copy.then_some("-1"),
+                            onclick: move |_| bridge::control_window(action),
                             {glyph(path, ICON_SIZE, "")}
                         }
                     }
@@ -197,6 +212,108 @@ pub fn WindowButtons(left: bool) -> Element {
             }
         }
     }
+}
+
+/// What dims the page behind a dialog. The bar under it is the window's title bar on Linux, so its
+/// place still moves the window and shows the window's buttons, and a press there leaves the
+/// dialog open and the focus in it.
+#[component]
+pub fn Scrim(class: &'static str, onclick: EventHandler<()>) -> Element {
+    let window = use_context::<WindowStore>();
+    let store = use_context::<AppearanceStore>();
+    let press = use_bar_press();
+    let frame = window.frame.read();
+    let bar = frame.as_ref().filter(|frame| frame.title_bar);
+    rsx! {
+        div { class, onclick: move |_| onclick.call(()),
+            if let Some(bar) = bar {
+                div {
+                    class: "window-strip drag-region absolute inset-x-0 top-0 flex h-bar items-center gap-2 px-2",
+                    class: if store.islands() { "[--color-hover:var(--color-frame-raised)]" },
+                    aria_hidden: "true",
+                    "data-unfocused": (!bar.focused).then_some(""),
+                    onclick: move |event| event.stop_propagation(),
+                    oncontextmenu: move |event| press.window_menu(&event),
+                    onmousedown: move |event| {
+                        event.prevent_default();
+                        press.pressed(&event);
+                    },
+                    onmouseup: move |event| press.released(&event),
+                    WindowButtons { left: true, copy: true }
+                    div { class: "h-full flex-1" }
+                    WindowButtons { left: false, copy: true }
+                }
+            }
+        }
+    }
+}
+
+const DRAG_WINDOW: &str = "drag";
+const DOUBLE_CLICK_TITLE_BAR: &str = "title-bar-double-click";
+
+/// The presses on a title bar that move the window, zoom it or open the desktop's window menu.
+///
+/// It holds where the second press of a double click landed: the zoom waits for its release there,
+/// as AppKit's title bar does, so a double click that turns into a drag is still a drag.
+#[derive(Clone, Copy)]
+pub struct BarPress(Signal<Option<(f64, f64)>>);
+
+pub fn use_bar_press() -> BarPress {
+    BarPress(use_signal(|| None))
+}
+
+impl BarPress {
+    pub fn pressed(mut self, event: &MouseEvent) {
+        let Some(press) = drag_press(event) else {
+            return;
+        };
+        if press.detail == 1 {
+            bridge::control_window(DRAG_WINDOW);
+        } else if press.detail == 2 {
+            self.0.set(Some((press.x, press.y)));
+        }
+    }
+
+    pub fn released(mut self, event: &MouseEvent) {
+        let Some(pressed) = self.0.take() else {
+            return;
+        };
+        if drag_press(event).is_some_and(|release| release.detail == 2 && (release.x, release.y) == pressed) {
+            bridge::control_window(DOUBLE_CLICK_TITLE_BAR);
+        }
+    }
+
+    pub fn window_menu(self, event: &MouseEvent) {
+        if press_on_bar(event).is_some() {
+            event.prevent_default();
+            bridge::control_window(WINDOW_MENU);
+        }
+    }
+}
+
+/// A primary press on the title bar itself.
+struct DragPress {
+    detail: i32,
+    x: f64,
+    y: f64,
+}
+
+/// The event when it is on the bare title bar: where `-webkit-app-region: drag` reaches in Electron,
+/// which is everything in the header but what sits inside a `no-drag` group.
+fn press_on_bar(event: &MouseEvent) -> Option<web_sys::MouseEvent> {
+    use wasm_bindgen::JsCast;
+    let native = event.data().downcast::<web_sys::MouseEvent>()?.clone();
+    let target = native.target()?.dyn_into::<web_sys::Element>().ok()?;
+    target.closest(".no-drag").ok().flatten().is_none().then_some(native)
+}
+
+fn drag_press(event: &MouseEvent) -> Option<DragPress> {
+    let native = press_on_bar(event).filter(|native| native.button() == 0)?;
+    Some(DragPress {
+        detail: native.detail(),
+        x: f64::from(native.client_x()),
+        y: f64::from(native.client_y()),
+    })
 }
 
 #[cfg(test)]

@@ -39,7 +39,7 @@
 }
 
 /* A window without the focus says so in its bar, which has no other way to. */
-#title-bar[data-unfocused] :is(button, span, svg) {
+:is(#title-bar, .window-strip)[data-unfocused] :is(button, span, svg) {
   color: var(--color-ink-faint);
 }
 

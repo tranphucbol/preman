@@ -124,6 +124,9 @@ pub struct Frame {
     pub corners: Corners,
     /// Only a build that has the developer tools offers them.
     pub developer_tools: bool,
+    /// The page's bar is the window's only title bar, so it has to work whatever lies over the
+    /// page. Not in full screen, nor under a title bar the desktop draws.
+    pub title_bar: bool,
 }
 
 #[cfg(test)]
@@ -149,11 +152,12 @@ mod tests {
             focused: true,
             corners: Corners::Bottom,
             developer_tools: false,
+            title_bar: true,
         };
         let json = serde_json::to_string(&frame).unwrap_or_default();
         assert_eq!(
             json,
-            r#"{"left":["close"],"right":["minimize","maximize"],"maximized":true,"focused":true,"corners":"bottom","developerTools":false}"#
+            r#"{"left":["close"],"right":["minimize","maximize"],"maximized":true,"focused":true,"corners":"bottom","developerTools":false,"titleBar":true}"#
         );
         assert_eq!(serde_json::from_str::<Frame>(&json).ok(), Some(frame));
     }

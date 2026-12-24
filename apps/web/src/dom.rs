@@ -148,6 +148,11 @@ pub fn open_combobox(selector: &str) {
     }
 }
 
+/// Whether a dialog holds the page, so nothing behind it may open.
+pub fn modal_is_open() -> bool {
+    query("[aria-modal=true]").is_some()
+}
+
 fn query(selector: &str) -> Option<web_sys::Element> {
     web_sys::window()
         .and_then(|window| window.document())
