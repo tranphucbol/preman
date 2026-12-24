@@ -74,7 +74,8 @@ it is hidden, so the shell needs its own accelerators either way, and one list t
   then opens the menu. It closes with `Escape` or `Alt`.
 - On X11, KWin does not tell a window that it is tiled, so its corners stay round there.
 - On X11 without a compositor there is no shadow: GTK draws a 5 px border inside the window, in the bar's
-  colour. Changing the setting while the window is not maximised makes the page 10 px smaller there.
+  colour. Changing the setting while the window is not maximised makes the page 10 px smaller there, and
+  on Openbox the window lands 5 px to the right and 5 px lower.
 - GTK 3 knows whole scales only. At 125% the outermost half pixel of a window that is not maximised
   belongs to the resize border.
 - The page draws what the desktop drew, so a new desktop convention needs work here.
