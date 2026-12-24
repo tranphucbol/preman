@@ -1,7 +1,8 @@
 # Querying a database
 
-A SQL request runs one statement against MySQL, TiDB, Postgres or SQLite, from the desktop app or
-with `preman run`, and its scripts and tests read the rows the way an HTTP request's read its body.
+A SQL request runs one statement against MySQL, MariaDB, TiDB, Postgres or SQLite, from the desktop
+app or with `preman run`, and its scripts and tests read the rows the way an HTTP request's read its
+body.
 [Decision 131](../decisions/131-sql-requests-are-premans-own-kind.md) explains why it is built this
 way.
 
@@ -30,7 +31,7 @@ The url's scheme picks the database:
 
 | Scheme                           | Database                                        |
 | -------------------------------- | ----------------------------------------------- |
-| `mysql://`, `mariadb://`         | MySQL and MariaDB                               |
+| `mysql://`, `mariadb://`         | MySQL, and MariaDB 10.11 or later               |
 | `tidb://`                        | TiDB (`mysql://` works too; the server is read) |
 | `postgres://`, `postgresql://`   | Postgres                                        |
 | `sqlite:path`, `sqlite::memory:` | a SQLite file, relative to the workspace root   |
@@ -38,10 +39,10 @@ The url's scheme picks the database:
 The url takes `{{variables}}` from the environment, so a password stays in a personal environment
 and the file can be committed. preman never creates a SQLite file: a missing one is an error.
 
-TLS comes from the url: `ssl-mode=DISABLED|REQUIRED|VERIFY_CA|VERIFY_IDENTITY` on MySQL and TiDB,
-`sslmode=disable|prefer|require|verify-ca|verify-full` on Postgres. A private certificate authority
-or a client certificate comes from the same `--ssl-*` options and `.postman/preman.yaml` as every
-other request.
+TLS comes from the url: `ssl-mode=DISABLED|REQUIRED|VERIFY_CA|VERIFY_IDENTITY` on MySQL, MariaDB and
+TiDB, `sslmode=disable|prefer|require|verify-ca|verify-full` on Postgres. A private certificate
+authority or a client certificate comes from the same `--ssl-*` options and `.postman/preman.yaml`
+as every other request.
 
 `preman connections` lists, tests and edits them: see [Saved connections](connections.md).
 
@@ -78,6 +79,11 @@ environment.
 
 One request runs one statement. A query with two is an error that names where each starts.
 
+A statement that runs past `queryTimeoutMs` exits `2`, and a write that does is rolled back. The
+server ends it where it can. MySQL and TiDB time only reads, so preman ends a write there itself, a
+second later, and does the same on a server that has no statement timeout at all. The longest
+timeout is 2147483647, about 24 days; a longer one counts as that.
+
 ## Variables in a query
 
 A `{{token}}` is never pasted into the SQL as text. Where it stands decides what it becomes:
@@ -98,24 +104,36 @@ same value on every row instead of naming a column.
 
 ## Writes
 
-With `mutationsEnabled` off, preman asks the server for a read-only transaction (and on MySQL and
-TiDB also refuses a statement that changes data before sending it), so an `UPDATE` exits `3` and
-nothing changes. Two more things are refused with it off:
+With `mutationsEnabled` off, preman asks the server for a read-only transaction (and on MySQL,
+MariaDB and TiDB also refuses a statement that changes data before sending it), so an `UPDATE` exits
+`3` and no row changes. More is refused with it off:
 
-- on MySQL and TiDB, a comment that servers may read in more than one way: one that opens another
-  comment, and one the server runs (`/*! ... */`, `/*T! ... */`) unless it holds plain code only,
-  with no quotes, backslashes, semicolons or comments in it. The message names the comment.
-  `SELECT /*!40001 SQL_NO_CACHE */ ...` runs, and the words in such a comment count as part of the
-  statement;
+- on MySQL, MariaDB and TiDB, a comment that servers may read in more than one way: one that opens
+  another comment, and one the server runs (`/*! ... */`, `/*M! ... */`, `/*T! ... */`) unless it
+  holds plain code only, with no quotes, backslashes, semicolons or comments in it. The message
+  names the comment. `SELECT /*!40001 SQL_NO_CACHE */ ...` runs, and the words in such a comment
+  count as part of the statement;
+- on TiDB, a query that takes a value from a sequence or sets one (`NEXTVAL`, `NEXT VALUE FOR`,
+  `SETVAL`), because TiDB moves the sequence even though the transaction rolls back;
 - on Postgres, `COPY`, `DO`, `ANALYZE`, `REINDEX`, `CLUSTER` and `PREPARE TRANSACTION`, because what
   they do can stay even when a read-only transaction rolls back.
 
-On MySQL and TiDB the server also checks that a query without `{{vars}}` is a single statement:
-preman prepares it before it runs it. That is one more round trip, and TiDB runs a subquery that uses
-no column of the outer query during the prepare as well, so a slow one takes twice as long. When the
-server has no prepared statement left (`max_prepared_stmt_count`, error 1461), the query is refused
-with that error and not sent; it runs again once other sessions let theirs go. The check sends the
-query at twice its length, so one longer than about half of `max_allowed_packet` is refused too.
+preman reads the query, not what the query calls, and a read-only transaction guards rows, not the
+server. Two things can still change under a request with `mutationsEnabled` off:
+
+- a stored function that runs with its owner's rights can write a file or change a server setting
+  when a `SELECT` calls it, and no rollback undoes that. It can write the file even when the login
+  itself has no `FILE` right. So give the login an agent uses no `FILE` right, no `EXECUTE` right on
+  such a function, and no view that calls one;
+- on TiDB, a view or a column default that takes the next value of a sequence moves it.
+
+On MySQL, MariaDB and TiDB the server also checks that a query without `{{vars}}` is a single
+statement: preman prepares it, in a read-only transaction of its own, before it runs it. That is one
+more round trip, and TiDB runs a subquery that uses no column of the outer query during the prepare
+as well, so a slow one takes twice as long. When the server has no prepared statement left
+(`max_prepared_stmt_count`, error 1461), the query is refused with that error and not sent; it runs
+again once other sessions let theirs go. The check sends the query at twice its length, so one
+longer than about half of `max_allowed_packet` is refused too.
 
 With it on, the statement runs in a transaction, and what happens next depends on who ran it:
 
@@ -221,7 +239,8 @@ id    status    amount     note        created_at
 | `pm.request.body.raw`      | the query; a pre-request script that changes it runs that |
 
 DECIMAL, dates and integers past 2^53 arrive as strings, so no digit is lost; JSON columns arrive
-parsed; binary columns arrive as base64.
+parsed, except on MariaDB, which stores JSON as text and sends it as text; binary columns arrive as
+base64.
 
 ## Exit codes
 

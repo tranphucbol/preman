@@ -68,6 +68,6 @@ it after, so preman classifies statements there, as TableCraft does.
   table name could not be a variable.
 - A write in a collection run is rolled back unless the run commits.
 - Every build compiles SQLite from C (`rusqlite`'s `bundled`).
-- MySQL, TiDB and Postgres are tested by hand: `#[ignore]` live tests read
+- MySQL, MariaDB, TiDB and Postgres are tested by hand: `#[ignore]` live tests read
   `PREMAN_SQL_*_URL` from the environment or `.env.local`. Committed tests use SQLite.
 - Agents run SQL read-only. Writes behind an approval prompt are follow-up work.
