@@ -25,10 +25,16 @@ and Window, preman's own controls, and the window's buttons.
   again. `PREMAN_SYSTEM_TITLE_BAR=1` asks for it whatever the setting says.
 - A dialog covers the page's bar but not what the bar does for the window: the buttons, moving, the
   double click and the window menu work over it. The menu, the workspace picker and Settings wait.
+- A right click on the bar asks the desktop for its window menu. Openbox has none for a window that asks,
+  and there preman shows one of its own with Minimize, Maximize and Close.
 - What is stored is GTK's size of the window, and the smallest size is set on the content. Both leave
   the shadow out. A size is stored once it has rested for 300 ms while the window is free, because X11
   tells the maximised size before it tells that the window is maximised. A size made smaller to fit a
-  monitor is not stored: the stored one stays until the user changes the window.
+  monitor is not stored: the stored one stays until the user changes the window. The place is GTK's too,
+  the one of the window the user sees, and it is read once more shortly after each move, because some
+  window managers tell a place while the window is still on its way.
+- `F10` or `Alt` alone opens the menu. Another open menu closes first, and behind a dialog the keys do
+  nothing.
 
 ## Rationale
 
@@ -64,6 +70,8 @@ it is hidden, so the shell needs its own accelerators either way, and one list t
   can be moved with the system title bar on.
 - GNOME does not tile preman to half of a screen narrower than 1800 px, because preman is at least 900
   px wide. That was so before.
+- Xfwm takes `Alt` with the wheel for itself and the window hears nothing of it, so letting go of `Alt`
+  then opens the menu. It closes with `Escape` or `Alt`.
 - On X11, KWin does not tell a window that it is tiled, so its corners stay round there.
 - On X11 without a compositor there is no shadow: GTK draws a 5 px border inside the window, in the bar's
   colour. Changing the setting while the window is maximised makes it 10 px smaller there.

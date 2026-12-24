@@ -102,19 +102,15 @@ async function invoke<T>(browser: Browser, command: string, args: Record<string,
   return value as T | null;
 }
 
-type Bounds = typeof MOVED;
-
-/** Where the window is once it has the asked size: it is moved first, then sized. */
-async function boundsOnceSized(browser: Browser, asked: Bounds): Promise<Bounds> {
-  let now: Bounds | null = null;
-  await browser.waitUntil(
-    async () => {
-      now = await invoke<Bounds>(browser, "e2e_bounds");
-      return now?.width === asked.width && now.height === asked.height;
-    },
-    { timeoutMsg: "the window never took the asked size" },
-  );
-  return now ?? asked;
+/** Moves and sizes the window, and waits until it is there. */
+async function moveTo(browser: Browser, asked: typeof MOVED): Promise<void> {
+  await invoke(browser, "e2e_set_bounds", asked);
+  let now: unknown = null;
+  await browser
+    .waitUntil(async () => (now = await invoke(browser, "e2e_bounds")) && JSON.stringify(now) === JSON.stringify(asked))
+    .catch(() => {
+      throw new Error(`the window is at ${JSON.stringify(now)}, not ${JSON.stringify(asked)}`);
+    });
 }
 
 async function waitForTree(browser: Browser, count = FIXTURE_ROW_COUNT): Promise<void> {
@@ -197,13 +193,7 @@ describe("the app's lifecycle and the data it keeps", () => {
     await browser.$(`${ROW_SELECTOR}[data-node-id="${NESTED_ID}"]`).click();
     await browser.keys("ArrowLeft");
     await expect(browser.$(`${ROW_SELECTOR}[data-node-id="${NESTED_ID}"]`)).toHaveAttribute("aria-expanded", "false");
-    const opened = await invoke<Bounds>(browser, "e2e_bounds");
-    await invoke(browser, "e2e_set_bounds", MOVED);
-    const moved = await boundsOnceSized(browser, MOVED);
-    // Without a compositor GTK's border lies inside the window, and a move of an open one lands
-    // that border's width away (record 141).
-    if (process.platform !== "linux") expect(moved).toEqual(MOVED);
-    expect([moved.x, moved.y]).not.toEqual([opened?.x, opened?.y]);
+    await moveTo(browser, MOVED);
     // Two steps of the sidebar's divider, from the keyboard as `react-resizable-panels` takes it.
     await browser.execute((selector: string) => {
       document.querySelector<HTMLElement>(selector)?.focus();
@@ -228,7 +218,7 @@ describe("the app's lifecycle and the data it keeps", () => {
     await quit(first);
 
     const state = readState(profile);
-    expect(state.window).toEqual(moved);
+    expect(state.window).toEqual(MOVED);
     expect(state.activeRoot).toBe(workspace);
     const saved = storedWorkspace(profile, workspace);
     expect(saved?.tabs.map((tab) => tab.nodeId)).toEqual([PING_ID, ECHO_ID]);
@@ -251,7 +241,7 @@ describe("the app's lifecycle and the data it keeps", () => {
     await expect(again.$("#request-tab-scripts")).toHaveAttribute("aria-selected", "true");
     await expect(again.$(`${ROW_SELECTOR}[data-node-id="${NESTED_ID}"]`)).toHaveAttribute("aria-expanded", "false");
     await expect(again.$("#workspace-picker")).toHaveText(expect.stringContaining(basename(workspace)));
-    expect(await invoke(again, "e2e_bounds")).toEqual(moved);
+    expect(await invoke(again, "e2e_bounds")).toEqual(MOVED);
     const share = Number(await again.$("#sidebar").getAttribute("data-share"));
     expect(Math.abs(share - WIDENED_SIDEBAR)).toBeLessThan(SHARE_SLACK);
   });
@@ -262,19 +252,34 @@ describe("the app's lifecycle and the data it keeps", () => {
     const profile = throwawayProfile();
     const first = await start({ [PROFILE_ENV]: profile, [WORKSPACE_ENV]: workspaceCopy() });
     await waitForTree(first.browser);
-    await invoke(first.browser, "e2e_set_bounds", MOVED);
-    const moved = await boundsOnceSized(first.browser, MOVED);
+    await moveTo(first.browser, MOVED);
     await expect(first.browser.$("aria/Maximize")).toBeDisplayed();
     // The size has to rest before the desktop takes the window (record 141).
     await first.browser.pause(BOUNDS_REST_MS);
     await invoke(first.browser, "control_window", { action: "maximise" });
     await expect(first.browser.$("aria/Restore")).toBeDisplayed();
     await quit(first);
-    expect(readState(profile).window).toEqual(moved);
+    expect(readState(profile).window).toEqual(MOVED);
 
     const second = await start({ [PROFILE_ENV]: profile });
     await waitForTree(second.browser);
-    expect(await invoke(second.browser, "e2e_bounds")).toEqual(moved);
+    expect(await invoke(second.browser, "e2e_bounds")).toEqual(MOVED);
+  });
+
+  it("givenTheVariableForTheSystemTitleBar_whenLaunched_thenTheDesktopDrawsItAndTheSettingStays", async function () {
+    // The way back for someone whose desktop shows no usable bar (record 141).
+    if (process.platform !== "linux") this.skip();
+    const { browser } = await start({
+      [PROFILE_ENV]: throwawayProfile(),
+      [WORKSPACE_ENV]: workspaceCopy(),
+      PREMAN_SYSTEM_TITLE_BAR: "1",
+    });
+    await waitForTree(browser);
+    await expect(browser.$("#app-menu")).toBeDisplayed();
+    await expect(browser.$(".window-buttons")).not.toBeExisting();
+    await browser.$("#open-settings").click();
+    await browser.$("#settings-tab-appearance").click();
+    await expect(browser.$("#system-title-bar")).not.toBeChecked();
   });
 
   it("givenAnElectronProfile_whenLaunched_thenItsWorkspacesSessionAndWindowAreRead", async () => {

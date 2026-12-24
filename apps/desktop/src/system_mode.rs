@@ -418,7 +418,9 @@ mod portal {
                 thread::spawn(move || {
                     let context = MainContext::new();
                     context.with_thread_default(|| {
-                        let _ = ready.send(fake::serve(&address, method, move || answer.clone()));
+                        let _ = ready.send(fake::serve(&address, method, &[fake::COLOR_SCHEME], move |_| {
+                            answer.clone()
+                        }));
                         loop {
                             context.iteration(true);
                         }
@@ -532,8 +534,11 @@ mod portal {
         fn given_a_change_told_before_the_first_answer_when_followed_then_the_older_answer_is_dropped() -> Outcome {
             let bus = Bus::start()?;
             let (there, here) = (MainContext::new(), MainContext::new());
-            let portal =
-                there.with_thread_default(|| fake::serve(&bus.address, READ, || Some(PREFER_LIGHT.to_variant())))??;
+            let portal = there.with_thread_default(|| {
+                fake::serve(&bus.address, READ, &[fake::COLOR_SCHEME], |_| {
+                    Some(PREFER_LIGHT.to_variant())
+                })
+            })??;
             let told = here.with_thread_default(|| -> Result<Vec<SystemMode>, Box<dyn StdError>> {
                 let client = bus.connect()?;
                 let seen = Rc::new(RefCell::new(Vec::new()));

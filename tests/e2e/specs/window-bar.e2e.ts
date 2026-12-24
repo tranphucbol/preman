@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { $, $$, browser, expect } from "@wdio/globals";
 
-import { atRest, closeAll, closeSettings, invoke, open, waitForTree } from "../support.js";
+import { atRest, closeAll, closeSettings, invoke, open, rightClick, waitForTree } from "../support.js";
 
 // The one bar of a Linux window (record 141). WebDriver's keys go to the page and never to GTK, so
 // the shortcuts are pressed with xdotool, as a keyboard would press them.
@@ -28,6 +28,10 @@ const CUTS = 6;
 const OTHER_WINDOW = "Event Tester";
 const STATE_FILE = "state.json";
 const WINDOW_NAME = "^preman$";
+/** MIN_WIDTH and MIN_HEIGHT in window.rs. */
+const LEAST = { width: 900, height: 560 };
+/** GTK's own border where nothing composites the screen: the free size loses it once (record 141). */
+const BORDER_PX = 5;
 const MENUS = ["File", "Edit", "View", "Window"];
 const SCREENSHOT_DIR = process.env.PREMAN_SCREENSHOT_DIR;
 
@@ -135,13 +139,52 @@ function isReached(selector: string): Promise<boolean> {
   }, selector);
 }
 
-/** A real press of the pointer at a place in the window, which no page can redirect. */
-function press(x: number, y: number, ...more: string[]): void {
-  const id = execFileSync("xdotool", ["search", "--onlyvisible", "--name", WINDOW_NAME], { encoding: "utf8" })
-    .trim()
-    .split("\n")
-    .at(-1);
-  execFileSync("xdotool", ["mousemove", "--window", id ?? "", String(x), String(y), ...more]);
+function output(command: string, ...args: string[]): string {
+  return execFileSync(command, args, { encoding: "utf8" }).trim();
+}
+
+function ownWindow(): string {
+  return output("xdotool", "search", "--onlyvisible", "--name", WINDOW_NAME).split("\n").at(-1) ?? "";
+}
+
+/** Moves the real pointer to a place in the page, then does the rest, as `click 1`. */
+async function press(x: number, y: number, ...more: string[]): Promise<void> {
+  const id = ownWindow();
+  const width = Number(output("xdotool", "getwindowgeometry", "--shell", id).match(/WIDTH=(\d+)/)?.[1]);
+  // The page lies inside what GTK draws around it.
+  const border = (width - (await browser.execute(() => window.innerWidth))) / 2;
+  output("xdotool", "mousemove", "--window", id, String(x + border), String(y + border), ...more);
+}
+
+/** A real press on an element: WebDriver's own click takes the focus along. */
+async function pressOn(selector: string): Promise<void> {
+  await expect($(selector)).toBeDisplayed();
+  const { x, y, width, height } = await browser.execute((wanted: string) => {
+    const box = document.querySelector(wanted)?.getBoundingClientRect();
+    return { x: box?.x ?? 0, y: box?.y ?? 0, width: box?.width ?? 0, height: box?.height ?? 0 };
+  }, selector);
+  await press(Math.round(x + width / 2), Math.round(y + height / 2), "click", "1");
+}
+
+/** How many windows show that no window manager holds, as a menu of its own is. */
+function loose(): number {
+  const ids = [...output("xwininfo", "-root", "-children").matchAll(/^\s+(0x[0-9a-f]+)/gm)].map((found) => found[1]);
+  return ids.filter((id) => {
+    const facts = output("xwininfo", "-stats", "-id", id);
+    return /Map State: IsViewable/.test(facts) && /Override Redirect State: yes/.test(facts);
+  }).length;
+}
+
+function pageSize(): Promise<{ width: number; height: number }> {
+  return browser.execute(() => ({ width: window.innerWidth, height: window.innerHeight }));
+}
+
+/** Alt alone still opens the menu, and only this tap did: one before it would have been undone. */
+async function expectOneTap(): Promise<void> {
+  pressKeys("Alt_L");
+  await menuIsOpen(true);
+  pressKeys("Alt_L");
+  await menuIsOpen(false);
 }
 
 const linux = process.platform === "linux" ? describe : describe.skip;
@@ -247,6 +290,74 @@ linux("the one bar of a Linux window", () => {
     await expect($(MESSAGE)).not.toHaveText(expect.stringContaining(TYPED));
   });
 
+  // The buttons no window manager binds reach the window; the first one with Alt never does.
+  for (const [what, button] of [
+    ["APress", "8"],
+    ["AWheel", "6"],
+    ["APressTheWindowManagerTakes", "1"],
+  ]) {
+    it(`given${what}_whenAltIsHeldForIt_thenLettingGoOpensNoMenu`, async () => {
+      const { width, height } = await pageSize();
+      await press(width / 2, height / 2, "keydown", "Alt_L", "click", button, "keyup", "Alt_L");
+      await expectOneTap();
+    });
+  }
+
+  it("givenAltHeld_whenAnotherWindowHadTheFocusMeanwhile_thenLettingGoOpensNoMenu", async () => {
+    const own = ownWindow();
+    const other = spawn("xev", { stdio: "ignore" });
+    try {
+      const [id] = output("xdotool", "search", "--sync", "--name", OTHER_WINDOW).split("\n");
+      output("xdotool", "windowactivate", "--sync", id, "windowactivate", "--sync", own);
+      await expect($("#title-bar")).not.toHaveAttribute("data-unfocused");
+      output("xdotool", "keydown", "Alt_L", "windowactivate", "--sync", id);
+      await expect($("#title-bar")).toHaveAttribute("data-unfocused");
+      output("xdotool", "windowactivate", "--sync", own);
+      await expect($("#title-bar")).not.toHaveAttribute("data-unfocused");
+      output("xdotool", "keyup", "Alt_L");
+      await expectOneTap();
+    } finally {
+      output("xdotool", "keyup", "Alt_L");
+      other.kill();
+    }
+  });
+
+  it("givenAnotherMenuOpen_whenF10IsPressed_thenOnlyTheAppMenuIsOpen", async () => {
+    await rightClick("Ping");
+    await expect($$(MENU)).toBeElementsArrayOfSize(1);
+    await expect($(MENU_BUTTON)).toHaveAttribute("aria-expanded", "false");
+    pressKeys("F10");
+    await menuIsOpen(true);
+    pressKeys("F10");
+    await menuIsOpen(false);
+  });
+
+  it("givenGtksButtonLayout_whenTheDesktopChangesIt_thenTheBarFollows", async () => {
+    const between = ["Menu (F10)", "workspace-picker", "Settings"];
+    await invoke("e2e_button_layout", { layout: "close,maximize:minimize" });
+    await waitForBar(["Close window", "Maximize", ...between, "Minimize"]);
+    await invoke("e2e_button_layout", { layout: "menu:minimize,maximize,close" });
+    await waitForBar([...between, "Minimize", "Maximize", "Close window"]);
+  });
+
+  it("givenTheBareBar_whenRightClicked_thenTheDesktopsWindowMenuOpens", async () => {
+    const before = loose();
+    await press((await pageSize()).width / 2, BARE_Y, "click", "3");
+    await browser.waitUntil(() => loose() > before, { timeoutMsg: "the desktop's window menu never opened" });
+    pressKeys("Escape");
+    await browser.waitUntil(() => loose() === before, { timeoutMsg: "the desktop's window menu never closed" });
+  });
+
+  it("givenTheWindow_whenItIsMadeTooSmall_thenItStopsAtTheLeastSize", async () => {
+    const plain = await invoke<Record<string, number>>("e2e_bounds");
+    await invoke("e2e_set_bounds", { ...plain, width: LEAST.width / 2, height: LEAST.height / 2 });
+    await browser.waitUntil(async () => (await pageSize()).width < (plain?.width ?? 0));
+    await atRest();
+    expect(await pageSize()).toEqual(LEAST);
+    await invoke("e2e_set_bounds", { ...plain });
+    await browser.waitUntil(async () => (await pageSize()).width === plain?.width);
+  });
+
   it("givenTheEditMenu_whenItsLinesArePicked_thenTheyActOnTheEditorAndOnAField", async () => {
     await open("Ping");
     const before = await $(MESSAGE).getText();
@@ -337,17 +448,17 @@ linux("the one bar of a Linux window", () => {
       expect(await focused()).toBe(true);
       for (const control of BEHIND) expect(await isReached(control)).toBe(false);
 
-      await $(`${STRIP} [aria-label=Maximize]`).click();
+      await pressOn(`${STRIP} [aria-label=Maximize]`);
       await expect($(`${STRIP} [aria-label=Restore]`)).toBeDisplayed();
-      await $(`${STRIP} [aria-label=Restore]`).click();
+      await pressOn(`${STRIP} [aria-label=Restore]`);
       await expect($(`${STRIP} [aria-label=Maximize]`)).toBeDisplayed();
 
       await invoke("e2e_record_gestures", { on: true });
       const gestures = async (): Promise<string[]> => (await invoke<string[]>("e2e_gestures")) ?? [];
       const bare = await browser.execute(() => window.innerWidth / 2);
-      press(bare, BARE_Y, "click", "1");
+      await press(bare, BARE_Y, "click", "1");
       await browser.waitUntil(async () => (await gestures()).includes("drag"));
-      press(bare, BARE_Y, "click", "3");
+      await press(bare, BARE_Y, "click", "3");
       await browser.waitUntil(async () => (await gestures()).includes("window-menu"));
       await invoke("e2e_record_gestures", { on: false });
 
@@ -380,5 +491,24 @@ linux("the one bar of a Linux window", () => {
     await browser.waitUntil(() => saved().systemTitleBar === false, { timeoutMsg: "the setting was never saved" });
     await expect($("body")).toHaveAttribute("data-mark", "kept");
     await closeSettings();
+  });
+
+  it("givenAMaximizedWindow_whenTheTitleBarIsSwitchedAndItIsRestored_thenItHasItsOwnSizeAgain", async () => {
+    const plain = await pageSize();
+    await $(`${BUTTONS} [aria-label=Maximize]`).click();
+    await expect($(`${BUTTONS} [aria-label=Restore]`)).toBeDisplayed();
+    await $("#open-settings").click();
+    await $("#settings-tab-appearance").click();
+    await $(SWITCH).click();
+    await expect($(BUTTONS)).not.toBeExisting();
+    await $(SWITCH).click();
+    await expect($(`${BUTTONS} [aria-label=Restore]`)).toBeDisplayed();
+    await closeSettings();
+    await $(`${BUTTONS} [aria-label=Restore]`).click();
+    await expect($(`${BUTTONS} [aria-label=Maximize]`)).toBeDisplayed();
+    await browser.waitUntil(async () => (await pageSize()).width <= plain.width);
+    const after = await pageSize();
+    expect(plain.width - after.width).toBeLessThanOrEqual(2 * BORDER_PX);
+    expect(Math.abs(plain.height - after.height)).toBeLessThanOrEqual(2 * BORDER_PX);
   });
 });

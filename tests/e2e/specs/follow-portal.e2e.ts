@@ -102,6 +102,16 @@ function editor(): Promise<string> {
   }, EDITOR);
 }
 
+/** The names of the bar's controls from left to right. */
+function controls(): Promise<string> {
+  return browser.execute(() =>
+    [...document.querySelectorAll("#title-bar button")]
+      .sort((one, other) => one.getBoundingClientRect().x - other.getBoundingClientRect().x)
+      .map((button) => button.getAttribute("aria-label") ?? button.id)
+      .join(),
+  );
+}
+
 function canvas(): Promise<string> {
   return browser.execute(() => document.documentElement.style.getPropertyValue("--color-canvas").trim());
 }
@@ -168,6 +178,13 @@ onLinux("following the desktop portal", () => {
     await browser.$("#close-settings").click();
     await browser.$(EDITOR).waitForDisplayed();
     await expectPainted(DARK);
+  });
+
+  it("givenAPortalThatPlacesTheButtons_whenItStartsAndWhenItChanges_thenTheBarFollows", async () => {
+    const between = "Menu (F10),workspace-picker,Settings";
+    await waitFor("the bar", controls, `Close window,${between},Minimize,Maximize`);
+    await portal.placeButtons(["maximize", "minimize"], ["close"]);
+    await waitFor("the bar", controls, `Maximize,Minimize,${between},Close window`);
   });
 
   it("givenAChangeNobodyAnnounced_whenTheWindowGetsTheFocus_thenItIsRead", async () => {

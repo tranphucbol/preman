@@ -1291,6 +1291,18 @@ fn e2e_window_frame(app: AppHandle, frame: protocol::window::Frame) {
     let _ = app.emit(protocol::window::WINDOW_FRAME_EVENT, frame);
 }
 
+/// Gives GTK another button layout, as a desktop's settings do: the test's box has no such desktop.
+#[cfg(feature = "e2e")]
+#[tauri::command]
+fn e2e_button_layout(layout: String) {
+    #[cfg(target_os = "linux")]
+    if let Some(settings) = gtk::Settings::default() {
+        gtk::prelude::GtkSettingsExt::set_gtk_decoration_layout(&settings, Some(&layout));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = layout;
+}
+
 /// Quits as ⌘Q does, a moment after answering: a killed app would save no window bounds.
 #[cfg(feature = "e2e")]
 #[tauri::command]
@@ -1847,6 +1859,7 @@ fn main() {
             e2e_bounds,
             e2e_quit,
             e2e_window_frame,
+            e2e_button_layout,
             e2e_menu,
             e2e_menu_items,
             e2e_intents,

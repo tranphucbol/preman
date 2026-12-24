@@ -378,12 +378,14 @@ mod on_screen {
             .collect();
         // Every window on Wayland is told it is at 0,0.
         let place = place.filter(|_| !display.backend().is_wayland());
-        let x_screen = gdk::Screen::default().map(|screen| Area {
-            x: 0.0,
-            y: 0.0,
-            width: screen.width().into(),
-            height: screen.height().into(),
-        });
+        let x_screen = gdk::Screen::default()
+            .and_then(|screen| screen.root_window())
+            .map(|root| Area {
+                x: 0.0,
+                y: 0.0,
+                width: root.width().into(),
+                height: root.height().into(),
+            });
         let screen = super::monitor_of(place, stored, &monitors, x_screen).map(|area| (area.width, area.height));
         let size = super::fitted_size(stored, least, screen);
         FIT.set(Fit::of(stored, size));
@@ -519,13 +521,19 @@ mod on_screen {
         window.with_webview(move |webview| {
             let webview = webview.inner();
             watch_page(&webview, &app, page);
-            webview.connect_button_press_event(|_, event| {
-                ALT.take();
-                PRESS.replace(Some((**event).clone()));
-                Propagation::Proceed
-            });
-            webview.connect_scroll_event(|_, _| {
-                ALT.take();
+            // The signal every event comes through first: wry answers the back and forward buttons
+            // itself, and a handler for presses would never hear of them.
+            webview.connect_event(|_, event| {
+                match event.event_type() {
+                    gdk::EventType::ButtonPress => {
+                        ALT.take();
+                        PRESS.replace(Some(event.clone()));
+                    }
+                    gdk::EventType::Scroll => {
+                        ALT.take();
+                    }
+                    _ => {}
+                }
                 Propagation::Proceed
             });
         })
@@ -564,6 +572,10 @@ mod on_screen {
     }
 
     /// One question at a time; an answer that comes late still ends the hang.
+    ///
+    /// `run_javascript` is deprecated since WebKitGTK 2.40, but its successor would make 2.40 the
+    /// oldest the app starts on.
+    #[allow(deprecated)]
     fn ask_page<R: Runtime>(webview: &webkit2gtk::WebView, app: &AppHandle<R>, page: fn(&AppHandle<R>, bool)) {
         if ASKED.get().is_some() || !PAINTED.get() {
             return;
@@ -731,11 +743,49 @@ mod on_screen {
         }
     }
 
-    /// The desktop's own menu for the window, at the last press.
+    /// The desktop's own menu for the window, at the last press. Openbox and other window managers
+    /// have none to show for a window that asks, and there preman shows a short one of its own.
     pub fn window_menu<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
-        if let (Some(mut press), Some(surface)) = (PRESS.with_borrow(Clone::clone), window.gtk_window()?.window()) {
-            surface.show_window_menu(&mut press);
+        let gtk_window = window.gtk_window()?;
+        if let (Some(mut press), Some(surface)) = (PRESS.with_borrow(Clone::clone), gtk_window.window())
+            && !surface.show_window_menu(&mut press)
+        {
+            own_window_menu(window, &gtk_window, &press)?;
         }
+        Ok(())
+    }
+
+    /// What a line of that menu does to the window.
+    type Act<R> = fn(&WebviewWindow<R>) -> tauri::Result<()>;
+
+    fn own_window_menu<R: Runtime>(
+        window: &WebviewWindow<R>,
+        gtk_window: &gtk::ApplicationWindow,
+        press: &gdk::Event,
+    ) -> tauri::Result<()> {
+        let size = if window.is_maximized()? { "Restore" } else { "Maximize" };
+        let lines: [(&str, Act<R>); 3] = [
+            ("Minimize", WebviewWindow::minimize),
+            (size, crate::window::toggle_maximised),
+            ("Close", WebviewWindow::close),
+        ];
+        let menu = gtk::Menu::new();
+        for (label, act) in lines {
+            let line = gtk::MenuItem::with_label(label);
+            let window = window.clone();
+            line.connect_activate(move |_| {
+                let _ = act(&window);
+            });
+            menu.append(&line);
+        }
+        menu.set_attach_widget(Some(gtk_window));
+        // The picked line acts after this signal, so the menu may not go inside it.
+        menu.connect_selection_done(|menu| {
+            let menu = menu.clone();
+            glib::idle_add_local_once(move || menu.detach());
+        });
+        menu.show_all();
+        menu.popup_at_pointer(Some(press));
         Ok(())
     }
 
