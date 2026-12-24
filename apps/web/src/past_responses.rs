@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 use protocol::history::{HistoryEntry, HistoryQuery, HistoryRow};
 
 use crate::bridge;
-use crate::controls::{Button, Tier, Variant};
+use crate::controls::{Button, Tier, Variant, icon_button_class};
 use crate::history_pane::{HistoryFeed, clock, row_tag};
 use crate::hooks::use_effect;
 use crate::icons::{self, CARET_SIZE, ICON_SIZE, glyph};
@@ -16,10 +16,12 @@ use crate::model::history::{
 };
 use crate::model::response::format_duration;
 use crate::popover::{Align, Anchor};
+use crate::response_pane::header_compact;
 use crate::session::{Overlay, SessionStore};
 use crate::workspace::WorkspaceStore;
 
 const CHIP_ID: &str = "response-history";
+const EARLIER: &str = "Earlier responses";
 const CHIP_SELECTOR: &str = "#response-history";
 /// The field's metrics, as `ProtoChip` wears them, so it reads as a control and not as a fact.
 const CHIP_CLASS: &str = "flex h-control shrink-0 items-center gap-1 rounded-sm border border-line-strong bg-control px-1.5 font-mono text-2xs text-ink hover:bg-hover";
@@ -121,6 +123,7 @@ pub fn use_past_responses(node_id: &str) -> PastResponses {
 pub fn PastPicker(node_id: String, live: Option<String>, past: PastResponses) -> Element {
     let mut session = use_context::<SessionStore>();
     let mut menu = use_signal(|| None::<Anchor>);
+    let compact = header_compact();
     let rows = past.rows_for(&node_id);
     let shown = past.shown(&node_id, live.as_deref()).map(|entry| entry.row.id);
     let Some((named, position)) = chip_row(&rows, shown) else {
@@ -128,6 +131,8 @@ pub fn PastPicker(node_id: String, live: Option<String>, past: PastResponses) ->
     };
     let time = clock(named.at);
     let count = pick_position(position, rows.len());
+    // A narrow pane names the response only while it is not the latest one.
+    let glyph_only = compact && shown.is_none();
     let time_class = if shown.is_some() {
         CHIP_PICKED_TIME_CLASS
     } else {
@@ -170,16 +175,21 @@ pub fn PastPicker(node_id: String, live: Option<String>, past: PastResponses) ->
         }
         button {
             id: CHIP_ID,
-            class: CHIP_CLASS,
+            class: if glyph_only { icon_button_class(false) } else { CHIP_CLASS.to_owned() },
             r#type: "button",
-            title: "Earlier responses",
+            title: EARLIER,
+            aria_label: glyph_only.then_some(EARLIER),
             aria_haspopup: "menu",
             "aria-expanded": "{menu.read().is_some()}",
             onclick: move |_| menu.set(Anchor::below_element(CHIP_SELECTOR, Align::End)),
-            {glyph(icons::HISTORY, ICON_SIZE, "text-glyph")}
-            span { class: time_class, "{time}" }
-            span { class: "text-ink-dim", "· {count}" }
-            {glyph(icons::PICKER, CARET_SIZE, "text-glyph")}
+            {glyph(icons::HISTORY, ICON_SIZE, if glyph_only { "" } else { "text-glyph" })}
+            if !glyph_only {
+                span { class: time_class, "{time}" }
+                if !compact {
+                    span { class: "text-ink-dim", "· {count}" }
+                }
+                {glyph(icons::PICKER, CARET_SIZE, "text-glyph")}
+            }
         }
         // A list, so each opening mounts afresh and takes focus.
         for anchor in menu() {

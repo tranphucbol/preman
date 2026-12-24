@@ -11,11 +11,11 @@ use serde_json::{Map, Value};
 
 use crate::body_viewer::BodyViewer;
 use crate::console_drawer::LineRow;
-use crate::controls::{Banner, BannerTone, TabTrigger, Variant, button_class, hint, status_tag};
+use crate::controls::{Banner, BannerTone, TabTrigger, Variant, button_class, hint, icon_button_class, status_tag};
 use crate::dom;
 use crate::editor::CodeEditor;
 use crate::hooks::use_future;
-use crate::icons::{self, CARET_SIZE, glyph};
+use crate::icons::{self, CARET_SIZE, ICON_SIZE, glyph};
 use crate::kafka_view::{ConsumerView, ProducerResult};
 use crate::mock_pane::{ExampleFrom, ask_example, saved_line};
 use crate::model::body::{CodeLanguage, format_bytes};
@@ -68,6 +68,8 @@ const NO_COOKIES_HINT: &str = "The response set no cookies.";
 const NO_TESTS_HINT: &str = "This request ran no assertions.";
 const NO_BODY_HINT: &str = "This request returned no body.";
 const NOTHING_SENT: &str = "Nothing was sent.";
+const SAVE_EXAMPLE: &str = "Save as example";
+const EXAMPLE_SAVED: &str = "Saved";
 const NOT_SENT: &str = "Not sent";
 const NO_CONSOLE_HINT: &str = "The scripts logged nothing.";
 const KAFKA_BODY_LABEL: &str = "Records";
@@ -87,6 +89,22 @@ impl ResponseTabMemory {
     pub fn new() -> Self {
         Self(Signal::new(ResponseTab::Body))
     }
+}
+
+/// Which parts of a response are drawn short because its pane is narrow (`model/exchange.rs`). Only
+/// a request tab provides it, so the runner and the history draw theirs whole.
+#[derive(Clone, Copy)]
+pub struct ResponseRoom {
+    pub header: Memo<bool>,
+    pub records: Memo<bool>,
+}
+
+pub fn header_compact() -> bool {
+    try_use_context::<ResponseRoom>().is_some_and(|room| (room.header)())
+}
+
+pub fn records_compact() -> bool {
+    try_use_context::<ResponseRoom>().is_some_and(|room| (room.records)())
 }
 
 #[component]
@@ -155,6 +173,7 @@ fn SaveExample(node_id: String, run: RequestRun) -> Element {
     let session = use_context::<SessionStore>();
     let workspace = use_context::<WorkspaceStore>();
     let saved = use_signal(|| None::<SavedExample>);
+    let compact = header_compact();
     let Some(head) = run.head.clone() else {
         return rsx! {};
     };
@@ -190,15 +209,26 @@ fn SaveExample(node_id: String, run: RequestRun) -> Element {
             saved,
         );
     };
+    let words = if saved().is_some() { EXAMPLE_SAVED } else { SAVE_EXAMPLE };
+    let title = saved()
+        .map(|saved| saved_line(&saved))
+        .or_else(|| compact.then(|| SAVE_EXAMPLE.to_owned()));
     rsx! {
         button {
             id: "response-save-example",
             r#type: "button",
-            class: button_class(Variant::Quiet, None),
-            title: saved().map(|saved| saved_line(&saved)).unwrap_or_default(),
+            class: if compact { icon_button_class(false) } else { button_class(Variant::Quiet, None) },
+            title: title.unwrap_or_default(),
+            aria_label: compact.then_some(words),
             "data-saved": saved().map(|saved| saved.file).unwrap_or_default(),
             onclick: save,
-            if saved().is_some() { "Saved" } else { "Save as example" }
+            if !compact {
+                "{words}"
+            } else if saved().is_some() {
+                {glyph(icons::CHECK, ICON_SIZE, "")}
+            } else {
+                {glyph(icons::SAVE, ICON_SIZE, "")}
+            }
         }
     }
 }
@@ -223,6 +253,7 @@ pub fn ResponseView(
 ) -> Element {
     let local = use_signal(|| ResponseTab::Body);
     let mut tab = remembered.unwrap_or(local);
+    let compact = header_compact();
     let Some(run) = run else {
         return rsx! {
             div { id: "response-pane", class: "relative flex min-h-0 flex-1 flex-col",
@@ -261,7 +292,7 @@ pub fn ResponseView(
             if running {
                 div { class: "inflight-bar" }
             }
-            div { class: "flex shrink-0 items-center gap-2 border-b border-line pr-2",
+            div { class: if compact { "flex shrink-0 items-center gap-1 border-b border-line pr-2" } else { "flex shrink-0 items-center gap-2 border-b border-line pr-2" },
                 div {
                     role: "tablist",
                     "aria-label": "Response sections",
@@ -430,9 +461,18 @@ fn Summary(run: RequestRun, note: Option<String>) -> Element {
     let running = run.status == RequestStatus::Running;
     let redis_failure = redis_failure(&run);
     // preman stopped the command before a connection opened, so there is no time to tell.
+    let compact = header_compact();
+    // The body's own toolbar says its size too, so a narrow header leaves it to the tooltip.
+    let size = run.body.as_ref().map(|body| format_bytes(body.byte_length));
+    let events = run
+        .stream
+        .as_ref()
+        .filter(|_| !is_grpc(&run))
+        .map(|stream| format!("{}, {}", frame_tally(stream.total), format_bytes(stream.byte_length)));
     let never_sent = redis_failure.is_some_and(|failure| redis_refusal(&failure.message));
     rsx! {
         div { id: "response-summary", class: "flex shrink-0 items-center gap-2 text-2xs",
+            title: events.or_else(|| size.clone()).filter(|_| compact),
             if running {
                 span { class: "text-ink-faint", "{RUNNING_HINT}" }
             }
@@ -454,12 +494,14 @@ fn Summary(run: RequestRun, note: Option<String>) -> Element {
             }
             if let Some(stream) = &run.stream {
                 // A gRPC stream's count heads its viewer; the summary reads as a unary call's.
-                if !is_grpc(&run) {
+                if is_grpc(&run) {
+                    span { class: "text-ink-dim tabular-nums", "{format_bytes(stream.byte_length)}" }
+                } else if !compact {
                     span { class: "text-ink-dim", "{frame_tally(stream.total)}" }
+                    span { class: "text-ink-dim tabular-nums", "{format_bytes(stream.byte_length)}" }
                 }
-                span { class: "text-ink-dim tabular-nums", "{format_bytes(stream.byte_length)}" }
-            } else if let Some(body) = &run.body {
-                span { id: "response-size", class: "text-ink-dim", "{format_bytes(body.byte_length)}" }
+            } else if let Some(size) = size.as_ref().filter(|_| !compact) {
+                span { id: "response-size", class: "text-ink-dim", "{size}" }
             }
             // A refused SQL statement exits 3 like a gRPC return code; its ERROR tag already says it.
             if let Some(code) = run.exit_code.filter(|code| !is_clean_exit(*code) && !refused_sql(&run, *code) && redis_failure.is_none()) {

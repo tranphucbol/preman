@@ -25,7 +25,7 @@ use crate::model::kafka::{
 };
 use crate::model::response::failure_copy;
 use crate::model::stream::frame_time;
-use crate::response_pane::ResponseFailure;
+use crate::response_pane::{ResponseFailure, records_compact};
 use crate::session::SessionStore;
 use crate::shell::AppearanceStore;
 use crate::stream_viewer::editor_box_height;
@@ -52,9 +52,21 @@ const TIME_COLUMN: &str = "w-[6.5rem] shrink-0";
 const PARTITION_COLUMN: &str = "w-14 shrink-0 text-right";
 const OFFSET_COLUMN: &str = "w-20 shrink-0 text-right";
 const KEY_COLUMN: &str = "w-36 shrink-0";
+/// In a narrow pane the partition, which the lanes above and the open record both say, gives its
+/// room to the value, and these two give some of theirs.
+const OFFSET_COLUMN_NARROW: &str = "w-14 shrink-0 text-right";
+const KEY_COLUMN_NARROW: &str = "w-24 shrink-0";
 const COLUMN_HEAD: &str = "text-2xs text-ink-faint";
 pub const FIGURE: &str = "text-2xl font-medium text-ink tabular-nums";
 const FIGURE_LABEL: &str = "text-2xs text-ink-dim";
+
+fn record_columns(narrow: bool) -> (&'static str, &'static str) {
+    if narrow {
+        (OFFSET_COLUMN_NARROW, KEY_COLUMN_NARROW)
+    } else {
+        (OFFSET_COLUMN, KEY_COLUMN)
+    }
+}
 
 /// Why a read stopped, as the reader would say it.
 fn stopped_label(reason: &str) -> &'static str {
@@ -192,6 +204,8 @@ pub fn ConsumerView(read: KafkaRead, failure: Option<Failure>) -> Element {
             stopped_label(read.reason.as_deref().unwrap_or_default()).to_owned(),
         )
     };
+    let narrow = records_compact();
+    let (offset_column, key_column) = record_columns(narrow);
     rsx! {
         div { id: "kafka-read-view", class: "flex min-h-0 flex-1 flex-col",
             "data-open": "{read.open}",
@@ -280,9 +294,11 @@ pub fn ConsumerView(read: KafkaRead, failure: Option<Failure>) -> Element {
             } else {
                 div { class: "flex h-row shrink-0 items-center gap-2 border-b border-line pr-6 pl-7",
                     span { class: "{TIME_COLUMN} {COLUMN_HEAD}", "Time" }
-                    span { class: "{PARTITION_COLUMN} {COLUMN_HEAD}", "Partition" }
-                    span { class: "{OFFSET_COLUMN} {COLUMN_HEAD}", "Offset" }
-                    span { class: "{KEY_COLUMN} {COLUMN_HEAD}", "Key" }
+                    if !narrow {
+                        span { class: "{PARTITION_COLUMN} {COLUMN_HEAD}", "Partition" }
+                    }
+                    span { class: "{offset_column} {COLUMN_HEAD}", "Offset" }
+                    span { class: "{key_column} {COLUMN_HEAD}", "Key" }
                     span { class: "min-w-0 flex-1 {COLUMN_HEAD}", "Value" }
                 }
                 VirtualRows { id: "kafka-messages", keys, expanded, row: paint }
@@ -336,6 +352,8 @@ fn MessageRow(
     offset_minutes: i32,
     on_toggle: EventHandler<()>,
 ) -> Element {
+    let narrow = records_compact();
+    let (offset_column, key_column) = record_columns(narrow);
     let caret = format!(
         "shrink-0 transition-transform duration-(--duration-glyph) ease-out text-glyph{}",
         if open { " rotate-90" } else { "" }
@@ -356,9 +374,11 @@ fn MessageRow(
                 onclick: move |_| on_toggle.call(()),
                 {glyph(icons::INBOUND, ARROW_SIZE, "shrink-0 text-method-kafka")}
                 span { class: "{TIME_COLUMN} font-mono text-2xs text-ink-faint", "{time}" }
-                span { class: "{PARTITION_COLUMN} font-mono text-2xs text-ink-dim tabular-nums", "{message.partition}" }
-                span { class: "{OFFSET_COLUMN} font-mono text-2xs text-ink-dim tabular-nums", "{message.offset}" }
-                span { class: "{KEY_COLUMN} truncate font-mono text-2xs {quiet(key_quiet)}", "{key}" }
+                if !narrow {
+                    span { class: "{PARTITION_COLUMN} font-mono text-2xs text-ink-dim tabular-nums", "{message.partition}" }
+                }
+                span { class: "{offset_column} font-mono text-2xs text-ink-dim tabular-nums", "{message.offset}" }
+                span { class: "{key_column} truncate font-mono text-2xs {quiet(key_quiet)}", "{key}" }
                 span { class: "min-w-0 flex-1 truncate font-mono text-2xs {quiet(value_quiet)}", "{value}" }
                 {glyph(icons::CARET_RIGHT, CARET_SIZE, &caret)}
             }
