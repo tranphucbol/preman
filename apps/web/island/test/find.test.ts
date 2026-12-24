@@ -15,10 +15,20 @@ import {
   PREFILL_MAX_CHARS,
   countMatches,
   counterText,
+  findKeys,
   nearestMatch,
   openingQuery,
 } from "../src/model/find.js";
 import { editability } from "../src/ui/findPanel.js";
+
+describe("the find bar's shortcuts", () => {
+  it("name the Mac's keys on a Mac only", () => {
+    expect(findKeys("MacIntel")).toEqual({ previous: "⇧Enter", replace: "⌘⌥F" });
+    for (const platform of ["Win32", "Linux x86_64"]) {
+      expect(findKeys(platform)).toEqual({ previous: "Shift+Enter", replace: "Ctrl+Alt+F" });
+    }
+  });
+});
 
 const THREE_HITS = "id one id two id";
 const HIT = "id";

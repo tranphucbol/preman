@@ -546,7 +546,7 @@ pub fn ResourcesSection() -> Element {
             div { id: "resources-notes", class: "flex max-w-prose flex-col gap-1 text-2xs text-ink-faint",
                 p { {LOAD_LEGEND} }
                 p { {MEMORY_CAVEAT} }
-                if dom::runs_on("Mac") {
+                if dom::platform().starts_with(dom::MAC) {
                     p { {WEBKIT_CAVEAT} }
                 }
             }

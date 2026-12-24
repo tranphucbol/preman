@@ -32,6 +32,15 @@ const LINE_BREAK = "\n";
 const NUMBER_LOCALE = "en-US";
 const FIRST = 1;
 
+const MAC = "Mac";
+
+/** The bar's shortcuts as the system `navigator.platform` names writes them. */
+export function findKeys(platform: string): { readonly previous: string; readonly replace: string } {
+  return platform.startsWith(MAC)
+    ? { previous: "⇧Enter", replace: "⌘⌥F" }
+    : { previous: "Shift+Enter", replace: "Ctrl+Alt+F" };
+}
+
 export interface FindCount {
   readonly total: number;
   /** 1-based, or `null` when the selection is not on a hit - which is the bar's `?`. */

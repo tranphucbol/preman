@@ -130,11 +130,14 @@ pub fn ask_editor(input_type: &str) -> bool {
         })
 }
 
-/// Whether the page runs on `platform`: `Mac`, `Linux` or `Win`.
-pub fn runs_on(platform: &str) -> bool {
+/// How [`platform`] starts on a Mac.
+pub const MAC: &str = "Mac";
+
+/// The system the page runs on, as the webview names it: `MacIntel`, `Linux x86_64` or `Win32`.
+pub fn platform() -> String {
     web_sys::window()
         .and_then(|window| window.navigator().platform().ok())
-        .is_some_and(|name| name.starts_with(platform))
+        .unwrap_or_default()
 }
 
 /// Clicks the element when it is a closed combobox, so its list opens as a press would open it.

@@ -26,6 +26,7 @@ import {
   countOf,
   FIND_COUNT_DEBOUNCE_MS,
   FIND_COUNT_EAGER_CHARS,
+  findKeys,
   findMatches,
   type FindCount,
   type FoundMatches,
@@ -40,11 +41,11 @@ const ENTER = "Enter";
 const FIND_LABEL = "Find";
 const REPLACE_LABEL = "Replace";
 const REPLACE_ALL_LABEL = "Replace all";
-const ON_LINUX = navigator.platform.startsWith("Linux");
-const PREVIOUS_HINT = `Previous match (${ON_LINUX ? "Shift+" : "⇧"}Enter)`;
+const KEYS = findKeys(navigator.platform);
+const PREVIOUS_HINT = `Previous match (${KEYS.previous})`;
 const NEXT_HINT = "Next match (Enter)";
 const CLOSE_HINT = "Close (Esc)";
-const SHOW_REPLACE_HINT = `Replace (${ON_LINUX ? "Ctrl+Alt+F" : "⌘⌥F"})`;
+const SHOW_REPLACE_HINT = `Replace (${KEYS.replace})`;
 const HIDE_REPLACE_HINT = "Hide replace";
 const REMOTE_HINT = "Bodies preman does not hold are searched exactly as typed";
 

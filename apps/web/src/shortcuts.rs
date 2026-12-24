@@ -62,17 +62,21 @@ pub fn shortcut(key: &str, command: bool, ctrl: bool, shift: bool, in_editor: bo
 
 /// A label or a shortcut as this system writes its keys. The page's own text names the Mac's.
 pub fn shown(text: &str) -> String {
-    if dom::runs_on("Linux") {
-        linux_keys(text)
-    } else {
+    shown_on(&dom::platform(), text)
+}
+
+fn shown_on(platform: &str, text: &str) -> String {
+    if platform.starts_with(dom::MAC) {
         text.to_owned()
+    } else {
+        pc_keys(text)
     }
 }
 
-/// The modifiers in the order Linux writes them, whichever order the Mac's glyphs come in.
+/// The modifiers in the order Linux and Windows write them, whichever order the Mac's glyphs come in.
 const MODIFIERS: [(char, &str); 3] = [('⌘', "Ctrl+"), ('⌥', "Alt+"), ('⇧', "Shift+")];
 
-fn linux_keys(text: &str) -> String {
+fn pc_keys(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     let mut held = [false; MODIFIERS.len()];
     for letter in text.replace("Cmd", "Ctrl").chars() {
@@ -161,18 +165,21 @@ mod tests {
     }
 
     #[test]
-    fn given_the_macs_keys_in_a_label_when_shown_on_linux_then_they_are_linuxs() {
-        for (mac, linux) in [
+    fn given_the_macs_keys_in_a_label_when_shown_then_only_the_mac_keeps_them() {
+        for (mac, pc) in [
             ("⌘⇧O", "Ctrl+Shift+O"),
             ("⌥⌘W", "Ctrl+Alt+W"),
             ("⌘,", "Ctrl+,"),
             ("⌥↵", "Alt+Enter"),
             ("Format (⇧⌥F)", "Format (Alt+Shift+F)"),
             ("Search (Cmd+Shift+F)", "Search (Ctrl+Shift+F)"),
+            ("Open one with Cmd+Shift+O.", "Open one with Ctrl+Shift+O."),
             ("Ctrl+Alt+I", "Ctrl+Alt+I"),
             ("Settings", "Settings"),
         ] {
-            assert_eq!(linux_keys(mac), linux);
+            assert_eq!(shown_on("Win32", mac), pc);
+            assert_eq!(shown_on("Linux x86_64", mac), pc);
+            assert_eq!(shown_on("MacIntel", mac), mac);
         }
     }
 
