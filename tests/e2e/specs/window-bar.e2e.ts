@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { $, $$, browser, expect } from "@wdio/globals";
 
-import { atRest, closeAll, closeSettings, invoke, open, rightClick, waitForTree } from "../support.js";
+import { atRest, closeAll, closeSettings, invoke, MOD, open, rightClick, waitForTree } from "../support.js";
 
 // The one bar of a Linux window (record 141). WebDriver's keys go to the page and never to GTK, so
 // the shortcuts are pressed with xdotool, as a keyboard would press them.
@@ -186,6 +186,30 @@ async function expectOneTap(): Promise<void> {
   pressKeys("Alt_L");
   await menuIsOpen(false);
 }
+
+const UNSAVED = "button[aria-label='Close Ping, unsaved']";
+
+/** Every dialog that dims the page, how it opens, and what it leaves to put away. */
+const DIALOGS: { name: string; show: () => Promise<void>; after?: () => Promise<void> }[] = [
+  { name: "create", show: () => pickLine("File", "Create New Workspace") },
+  { name: "migrate", show: () => pickLine("File", "Migrate from Postman") },
+  { name: "import", show: () => pickLine("File", "Import from cURL") },
+  { name: "palette", show: () => browser.keys([MOD, "k"]) },
+  {
+    name: "close",
+    show: async () => {
+      await open("Ping");
+      await $(MESSAGE).click();
+      await browser.keys(["x"]);
+      await $("#request-tab-body").click();
+      await $(UNSAVED).click();
+    },
+    after: async () => {
+      await $(UNSAVED).click();
+      await $("#close-discard").click();
+    },
+  },
+];
 
 const linux = process.platform === "linux" ? describe : describe.skip;
 
@@ -430,13 +454,10 @@ linux("the one bar of a Linux window", () => {
     await expect($(BUTTONS)).toBeDisplayed();
   });
 
-  for (const [entry, name] of [
-    ["Create New Workspace", "create"],
-    ["Migrate from Postman", "migrate"],
-  ]) {
+  for (const { name, show, after: putAway } of DIALOGS) {
     it(`givenTheDialogOf_${name}_whenTheWindowsButtonsAndTheBarArePressed_thenTheyWorkAndTheDialogStays`, async () => {
       await invoke("control_window", { action: "frame" });
-      await pickLine("File", entry);
+      await show();
       await expect($(MODAL)).toBeDisplayed();
       await atRest();
       await shoot(`dialog-${name}`);
@@ -469,6 +490,7 @@ linux("the one bar of a Linux window", () => {
       await expect($(MODAL)).toBeDisplayed();
       await browser.keys("Escape");
       await expect($(MODAL)).not.toBeExisting();
+      await putAway?.();
     });
   }
 
