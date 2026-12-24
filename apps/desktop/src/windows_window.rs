@@ -154,18 +154,19 @@ mod on_screen {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
         ReleaseCapture, SendInput, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_CONTROL,
-        VK_F4, VK_LBUTTON, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RMENU, VK_SHIFT, VK_SPACE,
+        VK_ESCAPE, VK_F4, VK_LBUTTON, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RMENU, VK_SHIFT, VK_SPACE,
     };
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, FindWindowExW, GWL_STYLE, GetClientRect, GetParent, GetWindowLongW,
+        CreateWindowExW, DefWindowProcW, EndMenu, FindWindowExW, GWL_STYLE, GetClientRect, GetParent, GetWindowLongW,
         GetWindowRect, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW, IsZoomed,
-        KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SC_CLOSE, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE,
-        SC_MOVE, SC_RESTORE, SM_CXSIZEFRAME, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-        SWP_SHOWWINDOW, SetTimer, SetWindowPos, WINDOW_EX_STYLE, WM_APP, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
-        WM_KEYUP, WM_NCACTIVATE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
-        WM_NCMOUSEMOVE, WM_PAINT, WM_SIZE, WM_STYLECHANGED, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
-        WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_SIZEBOX, WS_VISIBLE,
+        KillTimer, LoadCursorW, MF_SYSMENU, PostMessageW, RegisterClassExW, SC_CLOSE, SC_KEYMENU, SC_MAXIMIZE,
+        SC_MINIMIZE, SC_MOVE, SC_RESTORE, SM_CXSIZEFRAME, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SetTimer, SetWindowPos, WINDOW_EX_STYLE, WM_APP, WM_DPICHANGED,
+        WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_NCACTIVATE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
+        WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_SIZE, WM_STYLECHANGED, WM_SYSCOMMAND,
+        WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_UNINITMENUPOPUP, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_SIZEBOX,
+        WS_VISIBLE,
     };
     use windows::core::{BOOL, Interface, PCWSTR, w};
 
@@ -644,6 +645,12 @@ mod on_screen {
             WM_SIZE | WM_STYLECHANGED | WM_DPICHANGED => {
                 lay_out();
                 later(Work::Tell);
+            }
+            // Escape closes the window's menu, yet Windows would go on as if a menu bar had the keys
+            // and swallow the next one.
+            WM_UNINITMENUPOPUP if (lparam.0 as u32 >> 16) == MF_SYSMENU.0 && is_down(VK_ESCAPE) => {
+                // SAFETY: a call without arguments, on the thread whose menu it is.
+                let _ = unsafe { EndMenu() };
             }
             _ => {}
         }
