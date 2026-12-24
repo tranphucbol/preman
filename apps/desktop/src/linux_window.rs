@@ -168,6 +168,7 @@ mod on_screen {
 
     use gtk::gdk;
     use gtk::gdk::{ModifierType, WindowState};
+    use gtk::glib;
     use gtk::glib::Propagation;
     use gtk::prelude::*;
     use protocol::window::{APP_MENU, Frame, MENUS, WINDOW_FRAME_EVENT};
@@ -194,6 +195,10 @@ mod on_screen {
         /// The portal's own placement, which outranks GTK's.
         static PLACEMENT: RefCell<Option<Placement>> = const { RefCell::new(None) };
         static SYSTEM: Cell<bool> = const { Cell::new(false) };
+        /// The desktop's title bar is there in place of a page that does not answer.
+        static STAND_IN: Cell<bool> = const { Cell::new(false) };
+        /// The page has painted, and its process has not ended since.
+        static PAINTED: Cell<bool> = const { Cell::new(false) };
         /// The size the window had when the desktop last left it to the user.
         static FREE: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
         /// What the window is filled with while no page covers it.
@@ -256,17 +261,21 @@ mod on_screen {
         })
     }
 
-    /// Turns the window tauri built, not yet shown, into preman's.
+    /// Turns the window tauri built, not yet shown, into preman's. `run` does what a shortcut says,
+    /// and `page` hears that the page stopped answering, or answers again.
     pub fn attach<R: Runtime>(
         window: &WebviewWindow<R>,
         system_title_bar: bool,
         least: (f64, f64),
         run: fn(&AppHandle<R>, &str),
+        page: fn(&AppHandle<R>, bool),
     ) -> tauri::Result<()> {
         let gtk_window = window.gtk_window()?;
         // On the content and not the window: GTK counts a window's own minimum with the shadow in.
         window.default_vbox()?.set_size_request(least.0 as i32, least.1 as i32);
         SYSTEM.set(system_title_bar);
+        STAND_IN.set(false);
+        PAINTED.set(false);
         TOLD.take();
         if !system_title_bar {
             gtk_window.set_titlebar(Some(&hidden_title_bar()));
@@ -324,8 +333,10 @@ mod on_screen {
             }
             Propagation::Proceed
         });
-        window.with_webview(|webview| {
+        let app = window.app_handle().clone();
+        window.with_webview(move |webview| {
             let webview = webview.inner();
+            watch_page(&webview, &app, page);
             webview.connect_button_press_event(|_, event| {
                 ALT.take();
                 PRESS.replace(Some((**event).clone()));
@@ -336,6 +347,37 @@ mod on_screen {
                 Propagation::Proceed
             });
         })
+    }
+
+    /// WebKit says when the page's process ended, and when it has left a click or a key unanswered for
+    /// some seconds. The title bar changes after WebKit's signal and not inside it, for that takes
+    /// the webview off the screen.
+    fn watch_page<R: Runtime>(webview: &webkit2gtk::WebView, app: &AppHandle<R>, page: fn(&AppHandle<R>, bool)) {
+        let told = {
+            let app = app.clone();
+            move |webview: &webkit2gtk::WebView| {
+                let (webview, app) = (webview.clone(), app.clone());
+                glib::idle_add_local_once(move || {
+                    page(&app, PAINTED.get() && webview.is_web_process_responsive());
+                });
+            }
+        };
+        let ended = told.clone();
+        webview.connect_web_process_terminated(move |webview, _| {
+            PAINTED.set(false);
+            ended(webview);
+        });
+        webview.connect_is_web_process_responsive_notify(told);
+    }
+
+    /// The page has painted: a new one, or the one that was late.
+    pub fn page_painted() {
+        PAINTED.set(true);
+    }
+
+    /// Whether the desktop's title bar stands in for the page's, whatever the preference says.
+    pub fn stand_in(on: bool) {
+        STAND_IN.set(on);
     }
 
     fn is_alt(event: &gdk::EventKey) -> bool {
@@ -411,6 +453,7 @@ mod on_screen {
     /// screen for it: GTK takes a title bar only from a window that is not realized, and a
     /// compositor decides whose title bar it draws when the window appears.
     pub fn set_system_title_bar<R: Runtime>(window: &WebviewWindow<R>, on: bool) -> tauri::Result<()> {
+        let on = on || STAND_IN.get();
         if SYSTEM.replace(on) == on {
             return Ok(());
         }

@@ -173,7 +173,13 @@ pub fn create<R: Runtime>(
     crate::traffic_lights::attach(&window, traffic_light_position(painted.bar_height_px()))?;
     #[cfg(target_os = "linux")]
     {
-        linux_window::attach(&window, system_title_bar, (MIN_WIDTH, MIN_HEIGHT), crate::on_menu)?;
+        linux_window::attach(
+            &window,
+            system_title_bar,
+            (MIN_WIDTH, MIN_HEIGHT),
+            crate::on_menu,
+            crate::page_answers,
+        )?;
         crate::gtk_chrome::paint(&window, &painted)?;
     }
     Ok(window)
@@ -223,18 +229,20 @@ pub fn apply_chrome<R: Runtime>(app: &AppHandle<R>, preferences: &Preferences) -
     Ok(())
 }
 
-/// The window of a page that has not painted in time: the desktop's title bar, for the page's own
-/// bar is not there to close or move it with, over the colour nothing covers.
+/// The window of a page that has not painted in time, hangs or crashed: the desktop's title bar, for
+/// the page's own bar is not there to close or move it with, over the colour nothing covers.
 #[cfg(target_os = "linux")]
 pub fn stand_in<R: Runtime>(window: &WebviewWindow<R>, preferences: &Preferences) -> tauri::Result<()> {
     linux_window::fill(window, Some(background(preferences)))?;
+    linux_window::stand_in(true);
     linux_window::set_system_title_bar(window, true)
 }
 
-/// The page painted after all.
+/// The page is there after all.
 #[cfg(target_os = "linux")]
 pub fn stand_down<R: Runtime>(window: &WebviewWindow<R>, preferences: &Preferences) -> tauri::Result<()> {
     linux_window::fill(window, None)?;
+    linux_window::stand_in(false);
     apply_chrome(window.app_handle(), preferences)
 }
 

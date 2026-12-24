@@ -244,13 +244,16 @@ fn create_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let handle = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(SHOW_FALLBACK);
-        // In one step on the main thread: once `show` has run, `stand_in` leaves the window alone.
+        // In one step on the main thread, so the window never appears without a title bar.
         #[cfg(target_os = "linux")]
         {
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || {
-                stand_in(&app);
-                show(&app, &app.state::<Shell>());
+                let shell = app.state::<Shell>();
+                if !shell.shown.load(Ordering::SeqCst) {
+                    stand_in(&app);
+                }
+                show(&app, &shell);
             });
         }
         #[cfg(not(target_os = "linux"))]
@@ -259,18 +262,46 @@ fn create_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Gives a window whose page is late a title bar that works without the page.
+/// Gives a window whose page is late, hangs or crashed a title bar that works without the page.
 #[cfg(target_os = "linux")]
 fn stand_in<R: Runtime>(app: &AppHandle<R>) {
     let shell = app.state::<Shell>();
-    if shell.shown.load(Ordering::SeqCst) {
-        return;
-    }
     let painted = app.state::<system_mode::Known>().painted(&shell.store.preferences());
     if let Some(window) = app.get_webview_window(window::MAIN_LABEL)
         && let Err(error) = window::stand_in(&window, &painted)
     {
         shell.note(Level::Warn, &format!("the window has no title bar: {error}"));
+    }
+}
+
+/// Gives the title bar back to the page.
+#[cfg(target_os = "linux")]
+fn stand_down<R: Runtime>(app: &AppHandle<R>) {
+    let shell = app.state::<Shell>();
+    let painted = app.state::<system_mode::Known>().painted(&shell.store.preferences());
+    if let Some(window) = app.get_webview_window(window::MAIN_LABEL)
+        && let Err(error) = window::stand_down(&window, &painted)
+    {
+        shell.note(
+            Level::Warn,
+            &format!("the window keeps the desktop's title bar: {error}"),
+        );
+    }
+}
+
+/// What WebKit says of the page between two paints: it hangs or crashed, or it answers again.
+#[cfg(target_os = "linux")]
+fn page_answers<R: Runtime>(app: &AppHandle<R>, answers: bool) {
+    let shell = app.state::<Shell>();
+    if answers {
+        shell.note(Level::Info, "the page answers again");
+        stand_down(app);
+    } else {
+        shell.note(
+            Level::Warn,
+            "the page hangs or crashed, so the desktop's title bar stands in; Ctrl+R loads the page again",
+        );
+        stand_in(app);
     }
 }
 
@@ -305,14 +336,9 @@ fn page_error(shell: State<'_, Shell>, message: String) {
 #[tauri::command]
 fn page_ready(app: AppHandle, shell: State<'_, Shell>, updater: State<'_, AppUpdater>) {
     #[cfg(target_os = "linux")]
-    if let Some(window) = app.get_webview_window(window::MAIN_LABEL) {
-        let painted = app.state::<system_mode::Known>().painted(&shell.store.preferences());
-        if let Err(error) = window::stand_down(&window, &painted) {
-            shell.note(
-                Level::Warn,
-                &format!("the window keeps the desktop's title bar: {error}"),
-            );
-        }
+    {
+        linux_window::page_painted();
+        stand_down(&app);
     }
     show(&app, &shell);
     updates::start(&updater, &shell);

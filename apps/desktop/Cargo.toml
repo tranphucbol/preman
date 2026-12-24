@@ -94,7 +94,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # draws (`src/gtk_chrome.rs`). The versions Tauri already links, so neither adds a crate.
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { version = "0.18", features = ["v3_24"] }
-webkit2gtk = "2.0"
+webkit2gtk = { version = "2.0", features = ["v2_34"] }
 
 # The workspace's lints, except that `unsafe_code` is `deny` rather than `forbid`: a `forbid` cannot
 # be lifted for one module, and ADR-029 needs exactly one. `main.rs` lifts it on `traffic_lights`
