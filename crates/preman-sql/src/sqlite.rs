@@ -71,7 +71,7 @@ pub(crate) async fn execute<F: Finish>(
     let sql = query.bound.sql.clone();
     let params = query.bound.params.clone();
     let row_limit = query.settings.row_limit;
-    let timeout_ms = query.settings.timeout_ms;
+    let timeout_ms = stop.timeout_ms();
     let read_only = query.write == WriteMode::ReadOnly;
     let task = tokio::task::spawn_blocking(move || {
         let outcome = statement(&connection, &sql, &params, row_limit, timeout_ms, read_only);

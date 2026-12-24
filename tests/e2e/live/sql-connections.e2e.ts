@@ -6,13 +6,14 @@ import { closeAll, closeSettings, pick, pickItem, waitForTree } from "../support
 
 // Connections made, edited, tested, traced and deleted from the window (record 134), on a copy of
 // tests/fixtures/sql-ws (sql.ts). The servers are the ones crates/preman-sql/tests/live.rs uses,
-// named by PREMAN_SQL_MYSQL_URL, PREMAN_SQL_TIDB_URL and PREMAN_SQL_POSTGRES_URL; a test whose
-// server is not named is skipped.
+// named by PREMAN_SQL_MYSQL_URL, PREMAN_SQL_MARIADB_URL, PREMAN_SQL_TIDB_URL and
+// PREMAN_SQL_POSTGRES_URL; a test whose server is not named is skipped.
 const FIXTURE_ROW_COUNT = 5;
 const SHARED_ENVIRONMENT = "local";
 const PERSONAL_ENVIRONMENT = "mine";
 const CREATE_PERSONAL_ENVIRONMENT = "\u0000create-personal";
 const MYSQL_URL = process.env.PREMAN_SQL_MYSQL_URL ?? "";
+const MARIADB_URL = process.env.PREMAN_SQL_MARIADB_URL ?? "";
 const TIDB_URL = process.env.PREMAN_SQL_TIDB_URL ?? "";
 const POSTGRES_URL = process.env.PREMAN_SQL_POSTGRES_URL ?? "";
 const WORKSPACE = process.env.PREMAN_WORKSPACE ?? "";
@@ -20,6 +21,7 @@ const CONNECTIONS_FILE = join(WORKSPACE, ".postman", "connections.yaml");
 const SCREENSHOT_DIR = process.env.PREMAN_SCREENSHOT_DIR;
 const SETTLE_MS = 400;
 const ORDERS = "orders_db";
+const STOCK = "stock";
 const RISK = "risk";
 const LEDGER = "ledger";
 const MOVED_PASSWORD = "{{ordersPw}}";
@@ -203,6 +205,17 @@ describe("connections edited from the window", () => {
     await move(new URL(MYSQL_URL).password);
     await test();
     await expect($("#connection-test-tag")).toHaveText("CONNECTED");
+  });
+
+  it("givenAMariadbUrl_whenTested_thenMariadbAnswers", async function () {
+    if (!MARIADB_URL) this.skip();
+    await newConnection(STOCK, MARIADB_URL.replace(/^mysql:/, "mariadb:"));
+    await expect($("#connection-kind")).toHaveText(expect.stringContaining("MariaDB"));
+    await test();
+    await expect($("#connection-test-tag")).toHaveText("CONNECTED");
+    await expect($("#connection-test-result")).toHaveText(expect.stringContaining("MariaDB"));
+    await save();
+    await shoot("connection-mariadb-connected");
   });
 
   it("givenATidbUrl_whenTested_thenTidbAnswers", async function () {
