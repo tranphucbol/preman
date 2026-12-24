@@ -15,6 +15,8 @@ pub const SIDEBAR_MIN: f64 = 0.14;
 pub const SIDEBAR_MAX: f64 = 0.40;
 pub const CONSOLE_DEFAULT: f64 = 0.30;
 pub const REQUEST_DEFAULT: f64 = 0.55;
+/// Beside each other the two start even: a good share of the height is not one of the width.
+pub const REQUEST_WIDTH_DEFAULT: f64 = 0.5;
 pub const COMMAND_DEFAULT: f64 = 1.0 / 3.0;
 pub const RUNNER_LIST_DEFAULT: f64 = 0.38;
 /// A drag writes a share on every pointer move; the file is written once it settles.
@@ -26,9 +28,15 @@ pub struct LayoutStore {
     pub sidebar_open: Signal<bool>,
     pub console: Signal<f64>,
     pub request: Signal<f64>,
+    /// The response stands beside the request when there is room (record 142).
+    pub beside: Signal<bool>,
+    pub request_width: Signal<f64>,
     pub command: Signal<f64>,
     pub runner: Signal<f64>,
     pub sections: Signal<SidebarSections>,
+    /// The exchange's width in pixels, measured and never saved. It is kept here because the
+    /// exchange is remounted with every tab and would draw one frame before it knew its own.
+    pub exchange_width: Signal<f64>,
 }
 
 impl LayoutStore {
@@ -38,9 +46,12 @@ impl LayoutStore {
             sidebar_open: Signal::new(layout.sidebar_open.unwrap_or(true)),
             console: Signal::new(layout.console.unwrap_or(CONSOLE_DEFAULT)),
             request: Signal::new(layout.request.unwrap_or(REQUEST_DEFAULT)),
+            beside: Signal::new(layout.beside.unwrap_or(false)),
+            request_width: Signal::new(layout.request_width.unwrap_or(REQUEST_WIDTH_DEFAULT)),
             command: Signal::new(layout.command.unwrap_or(COMMAND_DEFAULT)),
             runner: Signal::new(layout.runner.unwrap_or(RUNNER_LIST_DEFAULT)),
             sections: Signal::new(layout.sections.unwrap_or_default()),
+            exchange_width: Signal::new(0.0),
         }
     }
 }
@@ -61,6 +72,8 @@ pub fn use_layout_persistence(layout: LayoutStore, console_open: Signal<bool>) {
             console: Some((layout.console)()),
             console_open: Some(console_open()),
             request: Some((layout.request)()),
+            beside: Some((layout.beside)()),
+            request_width: Some((layout.request_width)()),
             command: Some((layout.command)()),
             runner: Some((layout.runner)()),
             sections: Some((layout.sections)()),
