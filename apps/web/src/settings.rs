@@ -36,6 +36,7 @@ use crate::shell::AppearanceStore;
 use crate::style::is_font_available;
 use crate::update::UpdateStore;
 use crate::variables_pane::use_escape;
+use crate::window_bar::WindowStore;
 use crate::workspace::WorkspaceStore;
 
 const NAV: &str = "flex w-44 shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-r border-line px-2 py-3";
@@ -542,6 +543,7 @@ const SIDES: &str = "grid grid-cols-[repeat(auto-fit,minmax(15rem,1fr))] gap-4";
 #[component]
 fn AppearanceSection() -> Element {
     let store = use_context::<AppearanceStore>();
+    let window = use_context::<WindowStore>();
     let saved = use_context::<Saved>();
     let preferences = (store.preferences)();
     let change = move |edit: &dyn Fn(&mut Preferences)| {
@@ -575,6 +577,19 @@ fn AppearanceSection() -> Element {
                             span { class: "text-xs text-ink", "{title_case(style.as_str())}" }
                             span { class: "text-2xs text-ink-faint", "{window_style_detail(style)}" }
                         }
+                    }
+                }
+            }
+        }
+        if window.frame.read().is_some() {
+            SettingRow { title: "Title bar", hint: "Where the window's buttons are.", on_top: true,
+                div { class: PANEL,
+                    Switch {
+                        id: "system-title-bar",
+                        title: "Use the system title bar",
+                        detail: "The desktop draws a title bar with its own buttons above this one.",
+                        checked: preferences.system_title_bar,
+                        on_change: move |on| change(&|next| next.system_title_bar = on),
                     }
                 }
             }

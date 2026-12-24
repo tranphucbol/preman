@@ -38,6 +38,8 @@ pub struct Preferences {
     /// null and not left out, because the shell merges a save into the stored keys.
     pub light_theme_id: Option<String>,
     pub dark_theme_id: Option<String>,
+    /// Linux only: the title bar the desktop draws, above preman's own bar.
+    pub system_title_bar: bool,
 }
 
 impl Default for Preferences {
@@ -54,6 +56,7 @@ impl Default for Preferences {
             follow_system: false,
             light_theme_id: None,
             dark_theme_id: None,
+            system_title_bar: false,
         }
     }
 }
@@ -330,7 +333,7 @@ mod tests {
         let json = serde_json::to_string(&Preferences::default()).unwrap_or_default();
         assert_eq!(
             json,
-            r#"{"themeId":"preman-dark","density":"default","windowStyle":"islands","editorFontSize":12.0,"fontMono":null,"fontSans":null,"alertPosition":"bottom-right","sqlMark":"label","followSystem":false,"lightThemeId":null,"darkThemeId":null}"#
+            r#"{"themeId":"preman-dark","density":"default","windowStyle":"islands","editorFontSize":12.0,"fontMono":null,"fontSans":null,"alertPosition":"bottom-right","sqlMark":"label","followSystem":false,"lightThemeId":null,"darkThemeId":null,"systemTitleBar":false}"#
         );
         assert_eq!(Preferences::default().window_background(), "#20232c");
         assert_eq!(Preferences::default().bar_height_px(), 40.0);

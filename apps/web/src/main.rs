@@ -87,6 +87,7 @@ mod token_box;
 mod update;
 mod variables_pane;
 mod virtual_rows;
+mod window_bar;
 mod workspace;
 
 fn main() {

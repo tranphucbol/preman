@@ -844,4 +844,8 @@ whole page holds at 6.25 MiB.
 one dark theme, and turning it off paints the single theme again. The shell reads the mode, on Linux
 from the desktop portal, because the window library cannot tell light from no answer.
 
+141 makes the page's bar the only bar on Linux, with the window's buttons in the desktop's order and
+the menu behind one button. The desktop still draws the shadow and the resize border. A setting gives
+the system's title bar back, without a restart. A finger cannot move the window by the bar.
+
 `TEMPLATE.md` is the shape of a new one.

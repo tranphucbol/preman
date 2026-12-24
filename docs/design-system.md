@@ -299,10 +299,16 @@ every button inside inherits that without a variant of its own. Both are derived
 and both are held to the same floors as the five: `ink` and `ink-dim` still read on them. The Islands
 section below says how.
 
-On Linux GTK draws a title bar and the File / Edit / View / Window menu above the page. `gtk_chrome.rs`
-in `apps/desktop` paints them with the same frame, and their menus as `menu.rs` paints the page's, so
-neither takes the desktop's light or dark. Where the window manager draws the title bar instead (X11,
-probably KDE), that bar keeps the desktop's colours and only the menu bar and its menus are ours.
+On Linux the bar is also the window's (`window_bar.rs`, [record 141](decisions/141-one-bar-on-linux-drawn-by-the-page.md)):
+the menu button comes before the workspace picker, and Minimize, Maximize and Close sit at the end
+the desktop puts them, 4px apart and 12px from preman's own controls. They are `IconButton`s, and their
+press areas reach the bar's and the window's edges, so a press in the corner of a maximised window closes
+it. In a window without the focus everything on the bar is `ink-faint`. The page rounds its corners at
+12px (`shell.css`), the figure `gtk_chrome.rs` gives the shadow.
+
+With **Use the system title bar** on, GNOME's bar is drawn by GTK, and `gtk_chrome.rs` paints it with
+the same frame. KDE and most X11 window managers draw their own, in the desktop's colours, and the
+page is square under it.
 
 `bg-selected` is a **row** tint and stops there. It sits at hover luminance so that a 5,000-row tree
 does not shimmer, which costs it contrast — about 1.2:1 against the panel — and a row can afford

@@ -143,7 +143,8 @@ fn mode_of(theme: tauri::Theme) -> SystemMode {
 /// for no preference and for no answer alike.
 #[cfg(target_os = "linux")]
 mod portal {
-    use std::cell::OnceCell;
+    use std::cell::{Cell, OnceCell};
+    use std::rc::Rc;
 
     use appearance::system_mode::SystemMode;
     use gtk::gio::prelude::*;
@@ -151,11 +152,15 @@ mod portal {
     use gtk::glib::{Error, Variant, VariantTy};
     use tauri::{AppHandle, Runtime};
 
+    use crate::linux_window::{Placement, place_buttons};
+
     const NAME: &str = "org.freedesktop.portal.Desktop";
     const PATH: &str = "/org/freedesktop/portal/desktop";
     const SETTINGS: &str = "org.freedesktop.portal.Settings";
     const NAMESPACE: &str = "org.freedesktop.appearance";
     const KEY: &str = "color-scheme";
+    /// The window buttons of each side, in order. New enough that most portals do not know it.
+    const PLACEMENT_KEY: &str = "button-placement";
     const READ: &str = "ReadOne";
     /// The same question to a portal older than version 2, which wraps the answer once more.
     const OLD_READ: &str = "Read";
@@ -174,13 +179,25 @@ mod portal {
         static BUS: OnceCell<Option<DBusConnection>> = const { OnceCell::new() };
     }
 
-    fn mode_of(value: &Variant) -> SystemMode {
+    fn unwrapped(value: &Variant) -> Variant {
         let mut value = value.clone();
         // Not `as_variant`, which makes GLib log a critical for the number inside.
         while value.is_type(VariantTy::VARIANT) {
             value = value.child_value(0);
         }
-        match value.get::<u32>() {
+        value
+    }
+
+    fn placement_of(value: &Variant) -> Option<Placement> {
+        let (left, right) = unwrapped(value).get::<(Vec<String>, Vec<String>)>()?;
+        Some(Placement::of(
+            left.iter().map(String::as_str),
+            right.iter().map(String::as_str),
+        ))
+    }
+
+    fn mode_of(value: &Variant) -> SystemMode {
+        match unwrapped(value).get::<u32>() {
             Some(PREFER_DARK) => SystemMode::Dark,
             Some(PREFER_LIGHT) => SystemMode::Light,
             Some(_) => SystemMode::NoPreference,
@@ -199,8 +216,8 @@ mod portal {
         matches!(reply, Err(error) if error.message().contains(UNKNOWN_METHOD))
     }
 
-    fn question() -> Variant {
-        (NAMESPACE, KEY).to_variant()
+    fn question(key: &str) -> Variant {
+        (NAMESPACE, key).to_variant()
     }
 
     pub(super) fn read(bus: &DBusConnection, timeout_ms: i32) -> SystemMode {
@@ -210,7 +227,7 @@ mod portal {
                 PATH,
                 SETTINGS,
                 method,
-                Some(&question()),
+                Some(&question(KEY)),
                 None::<&VariantTy>,
                 DBusCallFlags::NONE,
                 timeout_ms,
@@ -221,13 +238,13 @@ mod portal {
         answered(if is_old(&reply) { read(OLD_READ) } else { reply })
     }
 
-    fn call(bus: &DBusConnection, method: &str, then: impl FnOnce(Result<Variant, Error>) + 'static) {
+    fn call(bus: &DBusConnection, method: &str, key: &str, then: impl FnOnce(Result<Variant, Error>) + 'static) {
         bus.call(
             Some(NAME),
             PATH,
             SETTINGS,
             method,
-            Some(&question()),
+            Some(&question(key)),
             None::<&VariantTy>,
             DBusCallFlags::NONE,
             DEFAULT_TIMEOUT,
@@ -236,7 +253,19 @@ mod portal {
         );
     }
 
-    pub(super) fn watch(bus: &DBusConnection, seen: impl Fn(SystemMode) + 'static) {
+    /// `call` in the method this portal has.
+    fn look_up(bus: &DBusConnection, key: &'static str, then: impl FnOnce(Result<Variant, Error>) + 'static) {
+        let again = bus.clone();
+        call(bus, READ, key, move |reply| {
+            if is_old(&reply) {
+                call(&again, OLD_READ, key, then);
+            } else {
+                then(reply);
+            }
+        });
+    }
+
+    pub(super) fn watch(bus: &DBusConnection, key: &'static str, seen: impl Fn(&Variant) + 'static) {
         bus.signal_subscribe(
             Some(NAME),
             Some(SETTINGS),
@@ -245,11 +274,31 @@ mod portal {
             Some(NAMESPACE),
             DBusSignalFlags::NONE,
             move |_, _, _, _, _, change| {
-                if change.n_children() > 2 && change.child_value(1).str() == Some(KEY) {
-                    seen(mode_of(&change.child_value(2)));
+                if change.n_children() > 2 && change.child_value(1).str() == Some(key) {
+                    seen(&change.child_value(2));
                 }
             },
         );
+    }
+
+    /// The setting as it stands and each change after it. An answer that comes after a change was
+    /// told is older than it, and is dropped.
+    fn follow(bus: &DBusConnection, key: &'static str, seen: impl Fn(&Variant) + 'static) {
+        let seen = Rc::new(seen);
+        let changed = Rc::new(Cell::new(false));
+        let (told, later) = (seen.clone(), changed.clone());
+        watch(bus, key, move |value| {
+            later.set(true);
+            told(value);
+        });
+        look_up(bus, key, move |reply| {
+            if let Ok(reply) = reply
+                && reply.n_children() > 0
+                && !changed.get()
+            {
+                seen(&reply.child_value(0));
+            }
+        });
     }
 
     fn bus() -> Option<DBusConnection> {
@@ -268,11 +317,20 @@ mod portal {
             return;
         };
         let handle = app.clone();
-        watch(&bus, move |mode| super::seen(&handle, mode));
+        watch(&bus, KEY, move |value| super::seen(&handle, mode_of(value)));
+        place(app, &bus);
         match read(&bus, FIRST_READ_MS) {
             SystemMode::Unreadable => ask(app),
             mode => super::seen(app, mode),
         }
+    }
+
+    /// The window's buttons, without waiting: GTK's own setting stands until the portal has one.
+    fn place<R: Runtime>(app: &AppHandle<R>, bus: &DBusConnection) {
+        let handle = app.clone();
+        follow(bus, PLACEMENT_KEY, move |value| {
+            place_buttons(&handle, placement_of(value));
+        });
     }
 
     /// Asks again without waiting.
@@ -281,14 +339,7 @@ mod portal {
             return;
         };
         let app = app.clone();
-        let again = bus.clone();
-        call(&bus, READ, move |reply| {
-            if is_old(&reply) {
-                call(&again, OLD_READ, move |reply| super::seen(&app, answered(reply)));
-            } else {
-                super::seen(&app, answered(reply));
-            }
-        });
+        look_up(&bus, KEY, move |reply| super::seen(&app, answered(reply)));
     }
 
     #[cfg(test)]
@@ -298,7 +349,6 @@ mod portal {
         use std::fs;
         use std::io::{self, BufRead, BufReader};
         use std::process::{Child, Command, Stdio};
-        use std::rc::Rc;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, mpsc};
         use std::thread;
@@ -426,6 +476,15 @@ mod portal {
         }
 
         #[test]
+        fn given_the_portals_button_placement_when_read_then_each_side_keeps_its_order() {
+            let sides = (vec!["close"], vec!["minimize", "shade", "maximize"]).to_variant();
+            let expected = Placement::of(["close"], ["minimize", "maximize"]);
+            assert_eq!(placement_of(&sides), Some(expected.clone()));
+            assert_eq!(placement_of(&sides.to_variant().to_variant()), Some(expected));
+            assert_eq!(placement_of(&PREFER_DARK.to_variant()), None);
+        }
+
+        #[test]
         fn given_no_portal_or_a_silent_one_when_read_then_the_mode_is_unreadable() -> Outcome {
             let bus = Bus::start()?;
             assert_eq!(read(&bus.connect()?, PATIENCE_MS), SystemMode::Unreadable);
@@ -443,7 +502,7 @@ mod portal {
                 let client = bus.connect()?;
                 let seen = Rc::new(RefCell::new(Vec::new()));
                 let into = seen.clone();
-                watch(&client, move |mode| into.borrow_mut().push(mode));
+                watch(&client, KEY, move |value| into.borrow_mut().push(mode_of(value)));
                 let deadline = Instant::now() + PATIENCE;
                 while seen.borrow().is_empty() && Instant::now() < deadline {
                     for (key, value) in [("contrast", PREFER_LIGHT), (KEY, PREFER_DARK)] {
@@ -456,6 +515,68 @@ mod portal {
             })??;
             assert!(!told.is_empty(), "the change never arrived");
             assert!(told.iter().all(|mode| *mode == SystemMode::Dark), "{told:?}");
+            Ok(())
+        }
+
+        /// Runs the portal's loop and the client's by turns, so the test says which comes first.
+        fn turns(portal: &MainContext, client: &MainContext, done: impl Fn() -> bool) {
+            let deadline = Instant::now() + PATIENCE;
+            while !done() && Instant::now() < deadline {
+                while portal.iteration(false) {}
+                while client.iteration(false) {}
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        #[test]
+        fn given_a_change_told_before_the_first_answer_when_followed_then_the_older_answer_is_dropped() -> Outcome {
+            let bus = Bus::start()?;
+            let (there, here) = (MainContext::new(), MainContext::new());
+            let portal =
+                there.with_thread_default(|| fake::serve(&bus.address, READ, || Some(PREFER_LIGHT.to_variant())))??;
+            let told = here.with_thread_default(|| -> Result<Vec<SystemMode>, Box<dyn StdError>> {
+                let client = bus.connect()?;
+                let seen = Rc::new(RefCell::new(Vec::new()));
+                let into = seen.clone();
+                follow(&client, KEY, move |value| into.borrow_mut().push(mode_of(value)));
+                // Until the client's subscription is in place the change is lost, so wait for the bus's word on something else.
+                client.call_sync(
+                    Some("org.freedesktop.DBus"),
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                    "GetId",
+                    None,
+                    None::<&VariantTy>,
+                    DBusCallFlags::NONE,
+                    PATIENCE_MS,
+                    Cancellable::NONE,
+                )?;
+                fake::announce(&portal, KEY, PREFER_DARK)?;
+                let answered = Rc::new(Cell::new(false));
+                let done = answered.clone();
+                look_up(&client, KEY, move |_| done.set(true));
+                turns(&there, &here, || answered.get());
+                assert!(answered.get(), "the portal never answered");
+                Ok(seen.take())
+            })??;
+            assert_eq!(told, [SystemMode::Dark]);
+            Ok(())
+        }
+
+        #[test]
+        fn given_no_change_when_followed_then_the_first_answer_is_told() -> Outcome {
+            let bus = Bus::start()?;
+            let _portal = bus.portal(READ, Some(PREFER_LIGHT.to_variant()))?;
+            let here = MainContext::new();
+            let told = here.with_thread_default(|| -> Result<Vec<SystemMode>, Box<dyn StdError>> {
+                let client = bus.connect()?;
+                let seen = Rc::new(RefCell::new(Vec::new()));
+                let into = seen.clone();
+                follow(&client, KEY, move |value| into.borrow_mut().push(mode_of(value)));
+                turns(&here, &here, || !seen.borrow().is_empty());
+                Ok(seen.take())
+            })??;
+            assert_eq!(told, [SystemMode::Light]);
             Ok(())
         }
     }

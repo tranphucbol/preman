@@ -1,0 +1,314 @@
+import { execFileSync, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { $, $$, browser, expect } from "@wdio/globals";
+
+import { atRest, closeAll, closeSettings, invoke, open, waitForTree } from "../support.js";
+
+// The one bar of a Linux window (record 141). WebDriver's keys go to the page and never to GTK, so
+// the shortcuts are pressed with xdotool, as a keyboard would press them.
+const FIXTURE_ROW_COUNT = 7;
+const MENU_BUTTON = "#app-menu";
+const MENU = "[role=menu]";
+const MENU_ITEM = "[role=menuitem]";
+const BUTTONS = ".window-buttons";
+const SWITCH = "#system-title-bar";
+const MESSAGE = "[data-editor='json-template'] .cm-content";
+const FILTER = "#tree-filter";
+const TYPED = "typedhere";
+const CUTS = 6;
+/** What xev, a plain window of its own, is called. */
+const OTHER_WINDOW = "Event Tester";
+const STATE_FILE = "state.json";
+const MENUS = ["File", "Edit", "View", "Window"];
+const SCREENSHOT_DIR = process.env.PREMAN_SCREENSHOT_DIR;
+
+interface Frame {
+  left: string[];
+  right: string[];
+  maximized: boolean;
+  focused: boolean;
+  corners: "none" | "all" | "bottom";
+  developerTools: boolean;
+}
+const FRAME: Frame = {
+  left: [],
+  right: ["minimize", "maximize", "close"],
+  maximized: false,
+  focused: true,
+  corners: "all",
+  developerTools: false,
+};
+
+async function shoot(name: string): Promise<void> {
+  if (!SCREENSHOT_DIR) return;
+  await atRest();
+  await browser.saveScreenshot(join(SCREENSHOT_DIR, `window-bar-${name}.png`));
+}
+
+function saved(): Record<string, unknown> {
+  const profile = process.env.PREMAN_PROFILE_DIR;
+  if (!profile) throw new Error("PREMAN_PROFILE_DIR is not set; wdio.conf.ts makes it");
+  const state = JSON.parse(readFileSync(join(profile, STATE_FILE), "utf8")) as {
+    preferences: Record<string, unknown>;
+  };
+  return state.preferences;
+}
+
+function pressKeys(...keys: string[]): void {
+  execFileSync("xdotool", ["key", "--clearmodifiers", ...keys]);
+}
+
+/** Says how the window is, as the shell does when the desktop changes it. */
+async function windowIs(change: Partial<Frame>): Promise<void> {
+  await invoke("e2e_window_frame", { frame: { ...FRAME, ...change } });
+}
+
+/** The names of the bar's buttons from left to right. */
+function barButtons(): Promise<string[]> {
+  return browser.execute(() =>
+    [...document.querySelectorAll<HTMLElement>("#title-bar button")]
+      .sort((one, other) => one.getBoundingClientRect().x - other.getBoundingClientRect().x)
+      .map((button) => button.getAttribute("aria-label") ?? button.id),
+  );
+}
+
+async function waitForBar(names: string[]): Promise<void> {
+  await browser.waitUntil(async () => (await barButtons()).join() === names.join(), {
+    timeoutMsg: `the bar never read ${names.join()}`,
+  });
+}
+
+function hasFocus(selector: string): Promise<boolean> {
+  return browser.execute((wanted: string) => document.activeElement?.matches(wanted) ?? false, selector);
+}
+
+function rows(menu: number): Promise<string[]> {
+  return browser.execute(
+    (index: number, item: string, menus: string) =>
+      [...(document.querySelectorAll(menus)[index]?.querySelectorAll(item) ?? [])].map(
+        (row) => row.textContent?.trim() ?? "",
+      ),
+    menu,
+    MENU_ITEM,
+    MENU,
+  );
+}
+
+async function menuIsOpen(open: boolean): Promise<void> {
+  await expect($(MENU_BUTTON)).toHaveAttribute("aria-expanded", String(open));
+  await expect($$(MENU)).toBeElementsArrayOfSize(open ? 1 : 0);
+}
+
+/** Opens the menu, then one of its four lists, and picks a line of it. */
+async function pickLine(title: string, label: string): Promise<void> {
+  await $(MENU_BUTTON).click();
+  await menuIsOpen(true);
+  await line(0, title).click();
+  await expect($$(MENU)).toBeElementsArrayOfSize(2);
+  await line(1, label).click();
+  await menuIsOpen(false);
+}
+
+/** A line of the menu that opened first or second, by its name: its shortcut follows the name. */
+function line(menu: number, label: string): ReturnType<typeof $> {
+  return $(`(//*[@role='menu'])[${menu + 1}]//*[@role='menuitem'][starts-with(normalize-space(.), '${label}')]`);
+}
+
+const linux = process.platform === "linux" ? describe : describe.skip;
+
+linux("the one bar of a Linux window", () => {
+  before(async () => {
+    await waitForTree(FIXTURE_ROW_COUNT);
+  });
+
+  it("givenALaunch_whenTheBarIsDrawn_thenItHoldsTheMenuAndTheWindowsButtons", async () => {
+    await windowIs({});
+    await waitForBar(["Menu (F10)", "workspace-picker", "Settings", "Minimize", "Maximize", "Close window"]);
+    await expect($(BUTTONS)).toHaveAttribute("role", "group");
+    await expect($(BUTTONS)).toHaveAttribute("aria-label", "Window");
+    await expect($(MENU_BUTTON)).toHaveAttribute("aria-haspopup", "menu");
+    await shoot("bar");
+  });
+
+  it("givenButtonsOnTheLeft_whenTheDesktopSaysSo_thenTheyComeFirstAndInItsOrder", async () => {
+    await windowIs({ left: ["close", "minimize", "maximize"], right: [] });
+    await waitForBar(["Close window", "Minimize", "Maximize", "Menu (F10)", "workspace-picker", "Settings"]);
+    await shoot("left");
+    await windowIs({ right: ["close"] });
+    await waitForBar(["Menu (F10)", "workspace-picker", "Settings", "Close window"]);
+    await windowIs({ right: [] });
+    await waitForBar(["Menu (F10)", "workspace-picker", "Settings"]);
+    await windowIs({});
+  });
+
+  it("givenTheWindowsState_whenItChanges_thenTheBarFollows", async () => {
+    await windowIs({ maximized: true, corners: "none" });
+    await waitForBar(["Menu (F10)", "workspace-picker", "Settings", "Minimize", "Restore", "Close window"]);
+    await expect($("html")).toHaveAttribute("data-corners", "none");
+    await windowIs({ focused: false });
+    await expect($("#title-bar")).toHaveAttribute("data-unfocused");
+    await expect($("html")).toHaveAttribute("data-corners", "all");
+    await shoot("unfocused");
+    await windowIs({});
+    await expect($("#title-bar")).not.toHaveAttribute("data-unfocused");
+  });
+
+  // This box's window manager never says which window is focused, so GTK's own word has to do.
+  it("givenTheWindow_whenAnotherWindowTakesTheFocus_thenTheBarFadesUntilItReturns", async () => {
+    await expect($("#title-bar")).not.toHaveAttribute("data-unfocused");
+    const other = spawn("xev", { stdio: "ignore" });
+    try {
+      const [id] = execFileSync("xdotool", ["search", "--sync", "--name", OTHER_WINDOW], { encoding: "utf8" }).split(
+        "\n",
+      );
+      execFileSync("xdotool", ["windowactivate", "--sync", id]);
+      await expect($("#title-bar")).toHaveAttribute("data-unfocused");
+    } finally {
+      other.kill();
+    }
+    await expect($("#title-bar")).not.toHaveAttribute("data-unfocused");
+  });
+
+  it("givenAMaximizedWindow_whenTheLastButtonIsMeasured_thenItReachesTheVeryCorner", async () => {
+    await windowIs({ maximized: true, corners: "none" });
+    await expect($("html")).toHaveAttribute("data-corners", "none");
+    const hit = await browser.execute((group: string) => {
+      const last = document.querySelector<HTMLElement>(`${group} > button:last-child`);
+      const bar = document.querySelector<HTMLElement>("#title-bar")?.getBoundingClientRect();
+      if (!last || !bar) return [];
+      const middle = last.getBoundingClientRect().x + 4;
+      return [
+        document.elementFromPoint(bar.right - 1, bar.top),
+        document.elementFromPoint(middle, bar.top + 1),
+        document.elementFromPoint(middle, bar.bottom - 2),
+      ].map((element) => element?.closest("button") === last);
+    }, BUTTONS);
+    expect(hit).toEqual([true, true, true]);
+    await windowIs({});
+  });
+
+  it("givenTheMenuButton_whenPressedAndPressedAgain_thenTheMenuOpensUnmarkedAndCloses", async () => {
+    await $(MENU_BUTTON).click();
+    await menuIsOpen(true);
+    expect((await rows(0)).map((name) => MENUS.find((menu) => name.startsWith(menu)))).toEqual(MENUS);
+    await expect($(`${MENU} [data-highlighted]`)).not.toBeExisting();
+    await browser.keys("Escape");
+    await menuIsOpen(false);
+  });
+
+  it("givenTheEditor_whenF10AndAltAreTapped_thenTheMenuTakesTheKeysAndGivesTheFocusBack", async () => {
+    await open("Ping");
+    await $(MESSAGE).click();
+    pressKeys("ctrl+End");
+    for (const key of ["F10", "Alt_L"]) {
+      pressKeys(key);
+      await menuIsOpen(true);
+      await browser.keys("ArrowRight");
+      await expect($$(MENU)).toBeElementsArrayOfSize(2);
+      await shoot(`menu-${key}`);
+      pressKeys(key);
+      await menuIsOpen(false);
+      expect(await hasFocus(".cm-content")).toBe(true);
+    }
+    // The caret is where it was: what is typed lands at the end, not in front of it all.
+    await browser.keys(TYPED);
+    await expect($(MESSAGE)).toHaveText(new RegExp(`${TYPED}$`));
+    pressKeys("ctrl+z");
+    await expect($(MESSAGE)).not.toHaveText(expect.stringContaining(TYPED));
+  });
+
+  it("givenTheEditMenu_whenItsLinesArePicked_thenTheyActOnTheEditorAndOnAField", async () => {
+    await open("Ping");
+    const before = await $(MESSAGE).getText();
+    await $(MESSAGE).click();
+    await browser.keys(TYPED);
+    await pickLine("Edit", "Undo");
+    await expect($(MESSAGE)).toHaveText(before);
+    await pickLine("Edit", "Redo");
+    await expect($(MESSAGE)).toHaveText(expect.stringContaining(TYPED));
+    // More than once: a command that overtakes the editor's selection fails only some of the time.
+    for (let round = 0; round < CUTS; round += 1) {
+      await pickLine("Edit", "Select All");
+      await pickLine("Edit", "Cut");
+      await expect($(MESSAGE)).not.toHaveText(expect.stringContaining(TYPED));
+      await pickLine("Edit", "Undo");
+      await expect($(MESSAGE)).toHaveText(expect.stringContaining(TYPED));
+      await pickLine("Edit", "Redo");
+      await expect($(MESSAGE)).not.toHaveText(expect.stringContaining(TYPED));
+      await pickLine("Edit", "Undo");
+      await expect($(MESSAGE)).toHaveText(expect.stringContaining(TYPED));
+    }
+    await pickLine("Edit", "Select All");
+    await pickLine("Edit", "Cut");
+    await expect($(MESSAGE)).not.toHaveText(expect.stringContaining(TYPED));
+    await pickLine("Edit", "Paste");
+    await expect($(MESSAGE)).toHaveText(expect.stringContaining(TYPED));
+
+    await $(FILTER).click();
+    await browser.keys(TYPED);
+    await pickLine("Edit", "Select All");
+    await pickLine("Edit", "Copy");
+    // One trip through the shell, so the copy is done before the text goes.
+    await invoke("e2e_menu_items");
+    await browser.keys("Delete");
+    await expect($(FILTER)).toHaveValue("");
+    await pickLine("Edit", "Paste");
+    await expect($(FILTER)).toHaveValue(TYPED);
+    await pickLine("Edit", "Undo");
+    await expect($(FILTER)).not.toHaveValue(TYPED);
+    await $(FILTER).setValue("");
+    await closeAll();
+  });
+
+  it("givenNoMenuBar_whenAShortcutIsPressed_thenItRunsOnceInTheEditorAndInAField", async () => {
+    await open("Ping");
+    for (const field of [MESSAGE, FILTER]) {
+      await $(field).click();
+      pressKeys("ctrl+comma");
+      await expect($("#settings")).toBeDisplayed();
+      await closeSettings();
+    }
+    await closeAll();
+  });
+
+  it("givenTheWindowsEntries_whenPicked_thenTheWindowDoesThem", async () => {
+    await invoke("control_window", { action: "frame" });
+    const plain = await browser.execute(() => window.innerWidth);
+    await pickLine("Window", "Maximize");
+    await expect($(`${BUTTONS} [aria-label=Restore]`)).toBeDisplayed();
+    await expect($("html")).toHaveAttribute("data-corners", "none");
+    await $(`${BUTTONS} [aria-label=Restore]`).click();
+    await expect($(`${BUTTONS} [aria-label=Maximize]`)).toBeDisplayed();
+    await browser.waitUntil(async () => (await browser.execute(() => window.innerWidth)) === plain, {
+      timeoutMsg: "the window never came back to its size",
+    });
+    pressKeys("F11");
+    await expect($(BUTTONS)).not.toBeExisting();
+    await expect($(MENU_BUTTON)).toBeDisplayed();
+    pressKeys("F11");
+    await expect($(BUTTONS)).toBeDisplayed();
+  });
+
+  it("givenTheSystemTitleBar_whenItIsTurnedOnAndOff_thenTheButtonsGoAndComeBackAndThePageStays", async () => {
+    await browser.execute(() => {
+      document.body.dataset.mark = "kept";
+    });
+    await $("#open-settings").click();
+    await $("#settings-tab-appearance").click();
+    await $(SWITCH).scrollIntoView({ block: "center" });
+    await expect($(SWITCH)).not.toBeChecked();
+    await shoot("setting-off");
+    await $(SWITCH).click();
+    await expect($(BUTTONS)).not.toBeExisting();
+    await expect($(MENU_BUTTON)).toBeDisplayed();
+    await browser.waitUntil(() => saved().systemTitleBar === true, { timeoutMsg: "the setting was never saved" });
+    await shoot("setting-on");
+    await $(SWITCH).click();
+    await expect($(BUTTONS)).toBeDisplayed();
+    await browser.waitUntil(() => saved().systemTitleBar === false, { timeoutMsg: "the setting was never saved" });
+    await expect($("body")).toHaveAttribute("data-mark", "kept");
+    await closeSettings();
+  });
+});

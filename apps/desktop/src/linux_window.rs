@@ -1,0 +1,652 @@
+//! The Linux window (record 141): one bar the page draws, with the desktop's shadow and resize
+//! border around it, or the title bar the desktop draws when the preference asks for that.
+//!
+//! The window keeps its decorations and gets a header bar that is never shown as its title bar.
+//! GTK then draws the shadow and the border and no bar, which `decorations(false)` has neither of.
+//! The header bar and not an empty box: a box takes the clicks of the top row of pixels, where a
+//! maximised window's Close is.
+
+use protocol::window::{Button, Corners, Frame};
+
+/// The buttons on each side of the bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placement {
+    left: Vec<Button>,
+    right: Vec<Button>,
+}
+
+impl Placement {
+    /// Names preman draws no button for are left out, and a repeated one is drawn once.
+    pub fn of<'a>(left: impl IntoIterator<Item = &'a str>, right: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut placement = Self {
+            left: Vec::new(),
+            right: Vec::new(),
+        };
+        let named = left
+            .into_iter()
+            .map(|name| (true, name))
+            .chain(right.into_iter().map(|name| (false, name)));
+        for (on_left, name) in named {
+            let button = match name.trim() {
+                "minimize" => Button::Minimize,
+                "maximize" => Button::Maximize,
+                "close" => Button::Close,
+                _ => continue,
+            };
+            if placement.left.contains(&button) || placement.right.contains(&button) {
+                continue;
+            }
+            if on_left {
+                placement.left.push(button);
+            } else {
+                placement.right.push(button);
+            }
+        }
+        placement
+    }
+
+    /// GTK's `gtk-decoration-layout`: the left side, a colon, the right side. A layout that is
+    /// missing or empty gets all three buttons; a lone colon asks for none.
+    pub fn from_gtk(layout: Option<&str>) -> Self {
+        match layout.map(str::trim).filter(|layout| !layout.is_empty()) {
+            Some(layout) => {
+                let (left, right) = layout.split_once(':').unwrap_or((layout, ""));
+                Self::of(left.split(','), right.split(','))
+            }
+            None => Self::of([], ["minimize", "maximize", "close"]),
+        }
+    }
+}
+
+/// What the window is, as GDK says it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Shown {
+    maximized: bool,
+    tiled: bool,
+    full_screen: bool,
+    focused: bool,
+    /// Without a compositor nothing is transparent, and a rounded corner is a black one.
+    composited: bool,
+    system_title_bar: bool,
+    /// The desktop draws the whole frame and not GTK. Its line is square at the bottom, and a page
+    /// rounded inside it would show the desktop in the corners.
+    desktop_frame: bool,
+}
+
+fn frame(shown: Shown, placement: &Placement) -> Frame {
+    let square = shown.maximized || shown.tiled || shown.full_screen || shown.desktop_frame || !shown.composited;
+    let buttons = !shown.full_screen && !shown.system_title_bar;
+    let side = |side: &Vec<Button>| if buttons { side.clone() } else { Vec::new() };
+    Frame {
+        left: side(&placement.left),
+        right: side(&placement.right),
+        maximized: shown.maximized,
+        focused: shown.focused,
+        corners: match (square, shown.system_title_bar) {
+            (true, _) => Corners::None,
+            (false, true) => Corners::Bottom,
+            (false, false) => Corners::All,
+        },
+        // Tauri compiles the inspector into debug builds only.
+        developer_tools: cfg!(debug_assertions),
+    }
+}
+
+/// The desktop's `gtk-titlebar-double-click`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DoubleClick {
+    Maximise,
+    Minimise,
+    Lower,
+    WindowMenu,
+    Nothing,
+}
+
+/// Maximising stands in for the two one-way kinds GTK 3 cannot ask for, and for a missing setting.
+fn double_click_kind(setting: Option<&str>) -> DoubleClick {
+    match setting {
+        Some("none") => DoubleClick::Nothing,
+        Some("minimize") => DoubleClick::Minimise,
+        Some("lower") => DoubleClick::Lower,
+        Some("menu") => DoubleClick::WindowMenu,
+        _ => DoubleClick::Maximise,
+    }
+}
+
+/// `Ctrl+Shift+O` as GTK reads an accelerator.
+fn accelerator(keys: &str) -> String {
+    let mut parts: Vec<&str> = keys.split('+').collect();
+    let key = parts.pop().unwrap_or_default();
+    let modifiers: String = parts
+        .iter()
+        .map(|part| match *part {
+            "Ctrl" => "<Control>",
+            "Shift" => "<Shift>",
+            _ => "<Alt>",
+        })
+        .collect();
+    let key = match key {
+        "," => "comma",
+        "=" => "equal",
+        "-" => "minus",
+        key => key,
+    };
+    format!("{modifiers}{key}")
+}
+
+/// Alt pressed and released alone opens the menu. Any key, click, scroll or loss of focus in
+/// between makes it part of something else.
+#[derive(Default)]
+struct AltTap(bool);
+
+impl AltTap {
+    fn pressed(&mut self, alt_alone: bool) {
+        self.0 = alt_alone;
+    }
+
+    fn released(&mut self, alt: bool) -> bool {
+        std::mem::take(&mut self.0) && alt
+    }
+}
+
+/// The size to open with: at least the minimum, and no larger than the screen. Earlier versions
+/// stored the shadow and the title bar with the size, so theirs grew at every start.
+fn fitted_size(stored: (f64, f64), least: (f64, f64), screen: Option<(f64, f64)>) -> (f64, f64) {
+    let fit = |stored: f64, least: f64, screen: Option<f64>| stored.min(screen.unwrap_or(stored)).max(least);
+    (
+        fit(stored.0, least.0, screen.map(|screen| screen.0)),
+        fit(stored.1, least.1, screen.map(|screen| screen.1)),
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub use on_screen::*;
+
+#[cfg(target_os = "linux")]
+mod on_screen {
+    use std::cell::{Cell, RefCell};
+
+    use gtk::gdk;
+    use gtk::gdk::{ModifierType, WindowState};
+    use gtk::glib::Propagation;
+    use gtk::prelude::*;
+    use protocol::window::{APP_MENU, Frame, MENUS, WINDOW_FRAME_EVENT};
+    use tauri::window::Color;
+    use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
+    use webkit2gtk::WebViewExt;
+
+    use super::{AltTap, DoubleClick, Placement, Shown};
+    use crate::window::{MAIN_LABEL, TITLE};
+
+    /// Forces the desktop's title bar whatever the preference says, for a desktop where preman's bar
+    /// cannot be used to change it.
+    const SYSTEM_TITLE_BAR_ENV: &str = "PREMAN_SYSTEM_TITLE_BAR";
+    /// How GTK names what `F10` and Alt open.
+    const MENU_KEY: &str = "F10";
+    const EDIT_MENU: &str = "Edit";
+    /// The class GTK gives a window whose frame it draws itself.
+    const GTK_FRAME: &str = "csd";
+
+    thread_local! {
+        /// The last press in the page, which a window menu has to be asked with.
+        static PRESS: RefCell<Option<gdk::Event>> = const { RefCell::new(None) };
+        static ALT: RefCell<AltTap> = RefCell::new(AltTap::default());
+        /// The portal's own placement, which outranks GTK's.
+        static PLACEMENT: RefCell<Option<Placement>> = const { RefCell::new(None) };
+        static SYSTEM: Cell<bool> = const { Cell::new(false) };
+        /// The size the window had when the desktop last left it to the user.
+        static FREE: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+        /// What the window is filled with while no page covers it.
+        static FILL: Cell<Option<Color>> = const { Cell::new(None) };
+        /// The last frame told, so a state event that changes nothing sends nothing.
+        static TOLD: RefCell<Option<Frame>> = const { RefCell::new(None) };
+    }
+
+    /// Whether the window should have the desktop's title bar.
+    pub fn wants_system_title_bar(preference: bool) -> bool {
+        preference || std::env::var_os(SYSTEM_TITLE_BAR_ENV).is_some_and(|value| value == "1")
+    }
+
+    /// Fills the window behind the page. Not Tauri's `set_background_color`: on a transparent window
+    /// tao 0.37 hands cairo the channels as 0 to 255 where it takes 0 to 1, so every colour is white.
+    pub fn fill<R: Runtime>(window: &WebviewWindow<R>, colour: Option<Color>) -> tauri::Result<()> {
+        FILL.set(colour);
+        window.gtk_window()?.queue_draw();
+        Ok(())
+    }
+
+    fn hidden_title_bar() -> gtk::Widget {
+        let bar = gtk::HeaderBar::new();
+        // GTK names the window after its header bar, an unnamed one after the program's file.
+        bar.set_title(Some(TITLE));
+        // tao shows a window with everything in it.
+        bar.set_no_show_all(true);
+        bar.upcast()
+    }
+
+    pub fn opening_size(stored: (f64, f64), least: (f64, f64)) -> (f64, f64) {
+        let screen = gdk::Display::default()
+            .and_then(|display| display.primary_monitor().or_else(|| display.monitor(0)))
+            .map(|monitor| monitor.workarea())
+            .map(|area| (f64::from(area.width()), f64::from(area.height())));
+        super::fitted_size(stored, least, screen)
+    }
+
+    /// The frame of a window not built yet, for the page's first paint: it opens free and focused,
+    /// and is told when a tiling window manager had it otherwise.
+    pub fn first_frame(system_title_bar: bool) -> Frame {
+        let composited = gdk::Screen::default().is_some_and(|screen| screen.is_composited());
+        super::frame(
+            Shown {
+                focused: true,
+                composited,
+                system_title_bar,
+                // Known once the window is on the screen. Square is right on every desktop.
+                desktop_frame: system_title_bar,
+                ..Shown::default()
+            },
+            &placement(),
+        )
+    }
+
+    fn placement() -> Placement {
+        PLACEMENT.with_borrow(Clone::clone).unwrap_or_else(|| {
+            let layout = gtk::Settings::default().and_then(|settings| settings.gtk_decoration_layout());
+            Placement::from_gtk(layout.as_deref())
+        })
+    }
+
+    /// Turns the window tauri built, not yet shown, into preman's.
+    pub fn attach<R: Runtime>(
+        window: &WebviewWindow<R>,
+        system_title_bar: bool,
+        least: (f64, f64),
+        run: fn(&AppHandle<R>, &str),
+    ) -> tauri::Result<()> {
+        let gtk_window = window.gtk_window()?;
+        // On the content and not the window: GTK counts a window's own minimum with the shadow in.
+        window.default_vbox()?.set_size_request(least.0 as i32, least.1 as i32);
+        SYSTEM.set(system_title_bar);
+        TOLD.take();
+        if !system_title_bar {
+            gtk_window.set_titlebar(Some(&hidden_title_bar()));
+        }
+        bind_shortcuts(&gtk_window, window.app_handle(), run);
+
+        FREE.take();
+        gtk_window.connect_size_allocate(|gtk_window, _| {
+            if let Some(size) = free_size(gtk_window) {
+                FREE.set(Some(size));
+            }
+        });
+        FILL.take();
+        // On the content and not the window: tao clears a transparent window in a handler of its own,
+        // connected after this one.
+        window.default_vbox()?.connect_draw(|_, context| {
+            if let Some(Color(red, green, blue, _)) = FILL.get() {
+                let [red, green, blue] = [red, green, blue].map(|channel| f64::from(channel) / f64::from(u8::MAX));
+                context.set_source_rgb(red, green, blue);
+                let _ = context.paint();
+            }
+            Propagation::Proceed
+        });
+        let app = window.app_handle().clone();
+        gtk_window.connect_window_state_event(move |_, _| {
+            tell(&app);
+            Propagation::Proceed
+        });
+        // GTK's own word and not the FOCUSED state: some X11 window managers never set that one.
+        let app = window.app_handle().clone();
+        gtk_window.connect_is_active_notify(move |_| {
+            ALT.take();
+            tell(&app);
+        });
+        let app = window.app_handle().clone();
+        if let Some(screen) = gdk::Screen::default() {
+            screen.connect_composited_changed(move |_| tell(&app));
+        }
+        if let Some(settings) = gtk::Settings::default() {
+            let app = window.app_handle().clone();
+            settings.connect_gtk_decoration_layout_notify(move |_| tell(&app));
+        }
+
+        gtk_window.connect_key_press_event(|_, event| {
+            let bare = !event
+                .state()
+                .intersects(ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK | ModifierType::SUPER_MASK);
+            ALT.with_borrow_mut(|alt| alt.pressed(is_alt(event) && bare));
+            Propagation::Proceed
+        });
+        let app = window.app_handle().clone();
+        gtk_window.connect_key_release_event(move |_, event| {
+            if ALT.with_borrow_mut(|alt| alt.released(is_alt(event))) {
+                run(&app, APP_MENU);
+            }
+            Propagation::Proceed
+        });
+        window.with_webview(|webview| {
+            let webview = webview.inner();
+            webview.connect_button_press_event(|_, event| {
+                ALT.take();
+                PRESS.replace(Some((**event).clone()));
+                Propagation::Proceed
+            });
+            webview.connect_scroll_event(|_, _| {
+                ALT.take();
+                Propagation::Proceed
+            });
+        })
+    }
+
+    fn is_alt(event: &gdk::EventKey) -> bool {
+        matches!(
+            event.keyval(),
+            gdk::keys::constants::Alt_L | gdk::keys::constants::Alt_R
+        )
+    }
+
+    /// Every shortcut of the menu but Edit's, which the webview answers itself.
+    fn bind_shortcuts<R: Runtime>(window: &gtk::ApplicationWindow, app: &AppHandle<R>, run: fn(&AppHandle<R>, &str)) {
+        let group = gtk::AccelGroup::new();
+        let lines = MENUS
+            .iter()
+            .filter(|(menu, _)| *menu != EDIT_MENU)
+            .flat_map(|(_, lines)| lines.iter())
+            .filter(|line| !line.keys.is_empty())
+            .map(|line| (line.id, line.keys))
+            .chain([(APP_MENU, MENU_KEY)]);
+        for (id, keys) in lines {
+            let (key, modifiers) = gtk::accelerator_parse(&super::accelerator(keys));
+            let app = app.clone();
+            group.connect_accel_group(key, modifiers, gtk::AccelFlags::empty(), move |_, _, _, _| {
+                run(&app, id);
+                true
+            });
+        }
+        window.add_accel_group(&group);
+    }
+
+    /// The window's frame now. On the main thread, as everything here is.
+    fn frame<R: Runtime>(window: &WebviewWindow<R>) -> Option<Frame> {
+        let gtk_window = window.gtk_window().ok()?;
+        let state = state(&gtk_window);
+        Some(super::frame(
+            Shown {
+                maximized: state.contains(WindowState::MAXIMIZED),
+                tiled: state.contains(WindowState::TILED),
+                full_screen: state.contains(WindowState::FULLSCREEN),
+                focused: gtk_window.is_active(),
+                composited: WidgetExt::screen(&gtk_window).is_some_and(|screen| screen.is_composited()),
+                system_title_bar: SYSTEM.get(),
+                desktop_frame: SYSTEM.get() && !gtk_window.style_context().has_class(GTK_FRAME),
+            },
+            &placement(),
+        ))
+    }
+
+    /// Tells the page its frame when it is another one than the last told.
+    fn tell<R: Runtime>(app: &AppHandle<R>) {
+        let Some(frame) = app.get_webview_window(MAIN_LABEL).and_then(|window| frame(&window)) else {
+            return;
+        };
+        if TOLD.with_borrow(|told| told.as_ref() != Some(&frame)) {
+            let sent = app.emit(WINDOW_FRAME_EVENT, &frame).is_ok();
+            TOLD.replace(sent.then_some(frame));
+        }
+    }
+
+    /// Tells the page its frame whatever was told before: it asks once it listens, and a tiling
+    /// window manager had the window's state changed before that.
+    pub fn tell_again<R: Runtime>(app: &AppHandle<R>) {
+        TOLD.take();
+        tell(app);
+    }
+
+    pub fn place_buttons<R: Runtime>(app: &AppHandle<R>, placement: Option<Placement>) {
+        PLACEMENT.replace(placement);
+        tell(app);
+    }
+
+    /// Changes between preman's bar and the desktop's without a new page. The window leaves the
+    /// screen for it: GTK takes a title bar only from a window that is not realized, and a
+    /// compositor decides whose title bar it draws when the window appears.
+    pub fn set_system_title_bar<R: Runtime>(window: &WebviewWindow<R>, on: bool) -> tauri::Result<()> {
+        if SYSTEM.replace(on) == on {
+            return Ok(());
+        }
+        let gtk_window = window.gtk_window()?;
+        let shown = gtk_window.is_visible();
+        // A maximized window stays maximized through this, and has to know what to go back to.
+        let (width, height) = free_size(&gtk_window)
+            .or(FREE.get())
+            .unwrap_or_else(|| gtk_window.size());
+        gtk_window.hide();
+        gtk_window.unrealize();
+        if on {
+            gtk_window.set_titlebar(None::<&gtk::Widget>);
+        } else {
+            gtk_window.set_titlebar(Some(&hidden_title_bar()));
+        }
+        gtk_window.resize(width, height);
+        if shown {
+            gtk_window.show();
+            gtk_window.present();
+        }
+        tell(window.app_handle());
+        Ok(())
+    }
+
+    pub fn double_click<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
+        let setting = gtk::Settings::default().and_then(|settings| settings.gtk_titlebar_double_click());
+        match super::double_click_kind(setting.as_deref()) {
+            DoubleClick::Maximise => crate::window::toggle_maximised(window),
+            DoubleClick::Minimise => window.minimize(),
+            DoubleClick::Lower => {
+                if let Some(surface) = window.gtk_window()?.window() {
+                    surface.lower();
+                }
+                Ok(())
+            }
+            DoubleClick::WindowMenu => window_menu(window),
+            DoubleClick::Nothing => Ok(()),
+        }
+    }
+
+    /// The desktop's own menu for the window, at the last press.
+    pub fn window_menu<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
+        if let (Some(mut press), Some(surface)) = (PRESS.with_borrow(Clone::clone), window.gtk_window()?.window()) {
+            surface.show_window_menu(&mut press);
+        }
+        Ok(())
+    }
+
+    /// Runs one of WebKit's editing commands on what has the focus in the page.
+    pub fn edit<R: Runtime>(window: &WebviewWindow<R>, command: &'static str) -> tauri::Result<()> {
+        window.with_webview(move |webview| webview.inner().execute_editing_command(command))
+    }
+
+    /// The size without the shadow, which is what `inner_size` takes when the window is made, and
+    /// what `window.inner_size()` adds the shadow to. `None` while the desktop decides it.
+    pub fn stored_size<R: Runtime>(window: &WebviewWindow<R>) -> Option<(f64, f64)> {
+        let (width, height) = free_size(&window.gtk_window().ok()?)?;
+        Some((f64::from(width), f64::from(height)))
+    }
+
+    fn free_size(gtk_window: &gtk::ApplicationWindow) -> Option<(i32, i32)> {
+        (!state(gtk_window).intersects(WindowState::MAXIMIZED | WindowState::TILED | WindowState::FULLSCREEN))
+            .then(|| gtk_window.size())
+    }
+
+    fn state(gtk_window: &gtk::ApplicationWindow) -> WindowState {
+        gtk_window
+            .window()
+            .map_or(WindowState::empty(), |surface| surface.state())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::window::MENUS;
+
+    fn placed(layout: &str) -> (Vec<Button>, Vec<Button>) {
+        let Placement { left, right } = Placement::from_gtk(Some(layout));
+        (left, right)
+    }
+
+    const ALL: [Button; 3] = [Button::Minimize, Button::Maximize, Button::Close];
+
+    #[test]
+    fn given_a_desktops_layout_when_read_then_its_sides_and_order_are_kept() {
+        assert_eq!(placed("menu:close"), (vec![], vec![Button::Close]));
+        assert_eq!(placed("icon:minimize,maximize,close"), (vec![], ALL.to_vec()));
+        assert_eq!(
+            placed("close,minimize,maximize:"),
+            (vec![Button::Close, Button::Minimize, Button::Maximize], vec![])
+        );
+        assert_eq!(
+            placed("close:minimize,maximize"),
+            (vec![Button::Close], vec![Button::Minimize, Button::Maximize])
+        );
+    }
+
+    #[test]
+    fn given_names_unknown_or_repeated_when_read_then_each_button_is_drawn_once() {
+        assert_eq!(
+            placed("close,shade, close :spacer,minimize,close,minimize"),
+            (vec![Button::Close], vec![Button::Minimize])
+        );
+    }
+
+    #[test]
+    fn given_no_layout_when_read_then_three_buttons_and_for_a_lone_colon_none() {
+        for missing in [None, Some(""), Some("  ")] {
+            assert_eq!(Placement::from_gtk(missing).right, ALL.to_vec());
+        }
+        assert_eq!(placed(":"), (vec![], vec![]));
+    }
+
+    #[test]
+    fn given_the_windows_state_when_told_then_only_a_free_window_has_round_corners() {
+        let free = Shown {
+            composited: true,
+            focused: true,
+            ..Shown::default()
+        };
+        let placement = Placement::from_gtk(None);
+        let corners = |shown| frame(shown, &placement).corners;
+        assert_eq!(corners(free), Corners::All);
+        let system = Shown {
+            system_title_bar: true,
+            ..free
+        };
+        assert_eq!(corners(system), Corners::Bottom);
+        assert_eq!(
+            corners(Shown {
+                desktop_frame: true,
+                ..system
+            }),
+            Corners::None
+        );
+        for base in [free, system] {
+            assert_eq!(
+                corners(Shown {
+                    maximized: true,
+                    ..base
+                }),
+                Corners::None
+            );
+            assert_eq!(corners(Shown { tiled: true, ..base }), Corners::None);
+            assert_eq!(
+                corners(Shown {
+                    full_screen: true,
+                    ..base
+                }),
+                Corners::None
+            );
+            assert_eq!(
+                corners(Shown {
+                    composited: false,
+                    ..base
+                }),
+                Corners::None
+            );
+        }
+    }
+
+    #[test]
+    fn given_full_screen_or_the_desktops_title_bar_when_told_then_the_page_draws_no_buttons() {
+        let placement = Placement::from_gtk(Some("close:minimize,maximize"));
+        let drawn = |shown| {
+            let frame = frame(shown, &placement);
+            (frame.left.len(), frame.right.len())
+        };
+        assert_eq!(drawn(Shown::default()), (1, 2));
+        assert_eq!(
+            drawn(Shown {
+                full_screen: true,
+                ..Shown::default()
+            }),
+            (0, 0)
+        );
+        assert_eq!(
+            drawn(Shown {
+                system_title_bar: true,
+                ..Shown::default()
+            }),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn given_the_desktops_double_click_when_read_then_an_unknown_one_maximises() {
+        assert_eq!(double_click_kind(Some("none")), DoubleClick::Nothing);
+        assert_eq!(double_click_kind(Some("minimize")), DoubleClick::Minimise);
+        assert_eq!(double_click_kind(Some("lower")), DoubleClick::Lower);
+        assert_eq!(double_click_kind(Some("menu")), DoubleClick::WindowMenu);
+        for other in [None, Some("toggle-maximize"), Some("toggle-maximize-vertically")] {
+            assert_eq!(double_click_kind(other), DoubleClick::Maximise);
+        }
+    }
+
+    #[test]
+    fn given_a_shortcut_as_shown_when_bound_then_gtk_reads_it() {
+        assert_eq!(accelerator("Ctrl+Shift+O"), "<Control><Shift>O");
+        assert_eq!(accelerator("Ctrl+Alt+W"), "<Control><Alt>W");
+        assert_eq!(accelerator("Ctrl+,"), "<Control>comma");
+        assert_eq!(accelerator("Ctrl+-"), "<Control>minus");
+        assert_eq!(accelerator("F11"), "F11");
+        for line in MENUS.iter().flat_map(|(_, lines)| lines.iter()) {
+            let bound = accelerator(line.keys);
+            let key = bound.rsplit('>').next().unwrap_or_default();
+            assert!(key.chars().all(|letter| letter.is_ascii_alphanumeric()), "{bound}");
+        }
+    }
+
+    #[test]
+    fn given_alt_when_released_then_only_a_press_of_its_own_counts() {
+        let mut alt = AltTap::default();
+        alt.pressed(true);
+        assert!(alt.released(true));
+        assert!(!alt.released(true), "one press opens once");
+        alt.pressed(true);
+        alt.pressed(false);
+        assert!(!alt.released(true), "Alt+F4 is not Alt");
+        alt.pressed(true);
+        assert!(!alt.released(false));
+    }
+
+    #[test]
+    fn given_a_stored_size_when_opened_then_it_is_kept_inside_the_minimum_and_the_screen() {
+        let least = (900.0, 560.0);
+        let screen = Some((1920.0, 1080.0));
+        assert_eq!(fitted_size((1200.0, 800.0), least, screen), (1200.0, 800.0));
+        assert_eq!(fitted_size((2064.0, 1378.0), least, screen), (1920.0, 1080.0));
+        assert_eq!(fitted_size((400.0, 300.0), least, screen), least);
+        assert_eq!(
+            fitted_size((1200.0, 800.0), least, Some((800.0, 600.0))),
+            (900.0, 600.0)
+        );
+        assert_eq!(fitted_size((3000.0, 800.0), least, None), (3000.0, 800.0));
+    }
+}

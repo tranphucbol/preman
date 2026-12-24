@@ -5,14 +5,17 @@ use appearance::color::rgb;
 use appearance::preferences::Preferences;
 use appearance::system_mode::SystemMode;
 use protocol::session::Layout;
+use protocol::window::Frame;
 use serde::Serialize;
 use tauri::window::Color;
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
+#[cfg(target_os = "linux")]
+use crate::linux_window;
 use crate::store::WindowBounds;
 
 pub const MAIN_LABEL: &str = "main";
-const TITLE: &str = "preman";
+pub const TITLE: &str = "preman";
 /// `main.ts`'s floor; the first-launch size is the store's default bounds.
 const MIN_WIDTH: f64 = 900.0;
 const MIN_HEIGHT: f64 = 560.0;
@@ -46,6 +49,8 @@ struct Boot<'a> {
     system_mode: SystemMode,
     title_bar_gutter: f64,
     layout: &'a Layout,
+    /// The bar the page draws around its own controls, on Linux alone.
+    frame: Option<Frame>,
 }
 
 /// Where the traffic lights go for a bar of this height: `main.ts`'s `trafficLightPosition`.
@@ -75,13 +80,19 @@ fn gutter() -> f64 {
 /// every custom property already written, so the first frame the webview paints is the chosen
 /// theme rather than `app.css`'s literals corrected once the wasm has loaded. ADR-022's synchronous
 /// preload read, in the shape a webview offers it.
-pub fn boot_script(preferences: &Preferences, system_mode: SystemMode, layout: &Layout) -> String {
+pub fn boot_script(
+    preferences: &Preferences,
+    system_mode: SystemMode,
+    layout: &Layout,
+    frame: Option<Frame>,
+) -> String {
     let painted = preferences.painted(system_mode);
     let boot = Boot {
         preferences,
         system_mode,
         title_bar_gutter: gutter(),
         layout,
+        frame,
     };
     let declarations: Vec<(String, Option<String>)> = preference_declarations(painted.theme(), &painted.appearance())
         .into_iter()
@@ -119,14 +130,27 @@ pub fn create<R: Runtime>(
     bounds: WindowBounds,
 ) -> tauri::Result<WebviewWindow<R>> {
     let painted = preferences.painted(system_mode);
+    let (width, height, frame) = (bounds.width, bounds.height, None);
+    #[cfg(target_os = "linux")]
+    let system_title_bar = linux_window::wants_system_title_bar(preferences.system_title_bar);
+    #[cfg(target_os = "linux")]
+    let ((width, height), frame) = (
+        linux_window::opening_size((width, height), (MIN_WIDTH, MIN_HEIGHT)),
+        frame.or_else(|| Some(linux_window::first_frame(system_title_bar))),
+    );
     let builder = WebviewWindowBuilder::new(app, MAIN_LABEL, WebviewUrl::default())
         .title(TITLE)
-        .inner_size(bounds.width, bounds.height)
-        .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
-        .background_color(background(&painted))
+        .inner_size(width, height)
         // Shown once the page has painted (`page_ready`), as Electron's `ready-to-show`.
         .visible(false)
-        .initialization_script(boot_script(preferences, system_mode, layout));
+        .initialization_script(boot_script(preferences, system_mode, layout, frame));
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder
+        .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
+        .background_color(background(&painted));
+    // The page rounds the corners, and what is outside them has to show through.
+    #[cfg(target_os = "linux")]
+    let builder = builder.transparent(true);
     let builder = match (bounds.x, bounds.y) {
         (Some(x), Some(y)) => builder.position(x, y),
         _ => builder,
@@ -148,39 +172,78 @@ pub fn create<R: Runtime>(
     #[cfg(target_os = "macos")]
     crate::traffic_lights::attach(&window, traffic_light_position(painted.bar_height_px()))?;
     #[cfg(target_os = "linux")]
-    crate::gtk_chrome::paint(&window, &painted)?;
+    {
+        linux_window::attach(&window, system_title_bar, (MIN_WIDTH, MIN_HEIGHT), crate::on_menu)?;
+        crate::gtk_chrome::paint(&window, &painted)?;
+    }
     Ok(window)
 }
 
 /// `getBounds()` in logical points, what the store keeps: the frame's place, and the inner size
 /// that `create` and `set_size` take. On macOS the overlay title bar makes the two sizes one; on
-/// Linux the outer one adds the decorations, and storing it grew the window by them on every
-/// launch.
+/// Linux both have the shadow in them, and storing either grew the window on every launch, so
+/// the size is GTK's own, and none while the desktop decides it.
 pub fn bounds<R: Runtime>(window: &WebviewWindow<R>) -> Option<WindowBounds> {
     let scale = window.scale_factor().ok()?;
     let position = window.outer_position().ok()?.to_logical::<f64>(scale);
-    let size = window.inner_size().ok()?.to_logical::<f64>(scale);
+    #[cfg(not(target_os = "linux"))]
+    let (width, height) = {
+        let size = window.inner_size().ok()?.to_logical::<f64>(scale);
+        (size.width, size.height)
+    };
+    #[cfg(target_os = "linux")]
+    let (width, height) = linux_window::stored_size(window)?;
     Some(WindowBounds {
         x: Some(position.x.round()),
         y: Some(position.y.round()),
-        width: size.width.round(),
-        height: size.height.round(),
+        width: width.round(),
+        height: height.round(),
     })
 }
 
 /// Repaints what the page's stylesheet does not reach after a preference or the system's mode
 /// changed, from the painted preferences and not the stored ones: the background,
 /// on macOS the window buttons, which centre in a bar whose height is the density's, and on Linux
-/// the title bar and the menus GTK draws.
+/// the title bar and the menus GTK draws, and whose title bar it is.
 pub fn apply_chrome<R: Runtime>(app: &AppHandle<R>, preferences: &Preferences) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(MAIN_LABEL) {
+        #[cfg(not(target_os = "linux"))]
         window.set_background_color(Some(background(preferences)))?;
         #[cfg(target_os = "macos")]
         crate::traffic_lights::place(&window, traffic_light_position(preferences.bar_height_px()))?;
         #[cfg(target_os = "linux")]
-        crate::gtk_chrome::paint(&window, preferences)?;
+        {
+            crate::gtk_chrome::paint(&window, preferences)?;
+            linux_window::set_system_title_bar(
+                &window,
+                linux_window::wants_system_title_bar(preferences.system_title_bar),
+            )?;
+        }
     }
     Ok(())
+}
+
+/// The window of a page that has not painted in time: the desktop's title bar, for the page's own
+/// bar is not there to close or move it with, over the colour nothing covers.
+#[cfg(target_os = "linux")]
+pub fn stand_in<R: Runtime>(window: &WebviewWindow<R>, preferences: &Preferences) -> tauri::Result<()> {
+    linux_window::fill(window, Some(background(preferences)))?;
+    linux_window::set_system_title_bar(window, true)
+}
+
+/// The page painted after all.
+#[cfg(target_os = "linux")]
+pub fn stand_down<R: Runtime>(window: &WebviewWindow<R>, preferences: &Preferences) -> tauri::Result<()> {
+    linux_window::fill(window, None)?;
+    apply_chrome(window.app_handle(), preferences)
+}
+
+pub fn toggle_maximised<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
+    if window.is_maximized()? {
+        window.unmaximize()
+    } else {
+        window.maximize()
+    }
 }
 
 /// What a double click on the title bar does: System Settings' "Double-click a window's title
@@ -214,7 +277,8 @@ fn double_click_setting() -> Option<String> {
 }
 
 /// A double click on the title bar, done the way the system says: on macOS with AppKit's own
-/// zoom and miniaturize, elsewhere as the maximise toggle the window's own button is.
+/// zoom and miniaturize, on Linux as the desktop's setting says, on Windows as the maximise toggle
+/// the window's own button is.
 pub fn title_bar_double_click<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     {
@@ -224,13 +288,13 @@ pub fn title_bar_double_click<R: Runtime>(window: &WebviewWindow<R>) -> tauri::R
             DoubleClick::Nothing => Ok(()),
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
-        if window.is_maximized()? {
-            window.unmaximize()
-        } else {
-            window.maximize()
-        }
+        linux_window::double_click(window)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        toggle_maximised(window)
     }
 }
 
@@ -257,7 +321,7 @@ mod tests {
 
     #[test]
     fn boot_script_carries_preferences_and_every_token() {
-        let script = boot_script(&Preferences::default(), SystemMode::Dark, &Layout::default());
+        let script = boot_script(&Preferences::default(), SystemMode::Dark, &Layout::default(), None);
         assert!(script.starts_with("window.__PREMAN_BOOT__ = {\"preferences\":{\"themeId\":\"preman-dark\""));
         assert!(script.contains(r##"["--color-canvas","#0e1016"]"##));
         assert!(script.contains(r##"["--color-frame","#20232c"]"##));
@@ -269,11 +333,11 @@ mod tests {
     fn given_following_when_the_window_starts_in_light_then_the_stored_theme_stays_and_the_light_one_is_painted() {
         let mut preferences = Preferences::default();
         preferences.follow(true);
-        let script = boot_script(&preferences, SystemMode::Light, &Layout::default());
+        let script = boot_script(&preferences, SystemMode::Light, &Layout::default(), None);
         assert!(script.contains(r#""themeId":"preman-dark""#));
         assert!(script.contains(r#""systemMode":"light""#));
         assert!(script.contains(r#"["color-scheme","light"]"#));
-        let dark = boot_script(&preferences, SystemMode::Dark, &Layout::default());
+        let dark = boot_script(&preferences, SystemMode::Dark, &Layout::default(), None);
         assert!(dark.contains(r#"["color-scheme","dark"]"#));
     }
 }

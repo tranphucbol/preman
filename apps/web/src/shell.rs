@@ -54,6 +54,7 @@ use crate::sidebar::Sidebar;
 use crate::style;
 use crate::tab_strip::{CloseConfirm, TabStrip};
 use crate::variables_pane::VariablesPane;
+use crate::window_bar::{AppMenu, MenuButton, WindowButtons, WindowStore};
 use crate::workspace::{Status, WorkspaceStore};
 
 /// `Island.tsx`: a pane as a rounded `canvas` card on the frame, re-pointing `--color-panel`.
@@ -194,6 +195,7 @@ pub fn App() -> Element {
             system_mode: Signal::new(boot.system_mode),
         }
     });
+    let window = use_context_provider(|| WindowStore::new(boot.frame.clone()));
     let workspace = use_context_provider(WorkspaceStore::new);
     let session = use_context_provider(SessionStore::new);
     use_context_provider(crate::suggest::SuggestStore::new);
@@ -386,6 +388,12 @@ pub fn App() -> Element {
             return;
         }
         while let Some(id) = picks.next().await {
+            if id == protocol::window::APP_MENU {
+                window.toggle_menu(Some(0));
+                continue;
+            }
+            // A shortcut pressed with the menu open does its work and leaves no menu over it.
+            window.close_menu();
             match id.as_str() {
                 MENU_SETTINGS => overlay.set(Some(Overlay::Settings)),
                 MENU_CHECK_FOR_UPDATES => {
@@ -430,6 +438,7 @@ pub fn App() -> Element {
             if let Ok(mode) = bridge::system_mode().await {
                 store.system_changed(mode);
             }
+            window.follow().await;
             // Outside the shell there is no window to show.
             let _ = bridge::page_ready().await;
         });
@@ -1102,6 +1111,9 @@ fn TitleBar(gutter: f64, on_settings: EventHandler<()>) -> Element {
     } else {
         String::new()
     };
+    let window = use_context::<WindowStore>();
+    let own = window.frame.read().is_some();
+    let unfocused = window.frame.read().as_ref().is_some_and(|frame| !frame.focused);
     let session = use_context::<SessionStore>();
     let mut picking = use_signal(|| None::<(Vec<WorkspaceHandle>, Anchor)>);
     // Where the second press of a double click landed: the zoom waits for its release there, as
@@ -1118,6 +1130,13 @@ fn TitleBar(gutter: f64, on_settings: EventHandler<()>) -> Element {
             id: "title-bar",
             class: "flex h-bar shrink-0 items-center gap-2 px-2 drag-region {surface}",
             style: padding,
+            "data-unfocused": unfocused.then_some(""),
+            oncontextmenu: move |event| {
+                if own && press_on_bar(&event).is_some() {
+                    event.prevent_default();
+                    bridge::control_window(protocol::window::WINDOW_MENU);
+                }
+            },
             onmousedown: move |event| {
                 let Some(press) = drag_press(&event) else {
                     return;
@@ -1136,7 +1155,11 @@ fn TitleBar(gutter: f64, on_settings: EventHandler<()>) -> Element {
                     bridge::control_window(DOUBLE_CLICK_TITLE_BAR);
                 }
             },
-            div { class: "flex items-center no-drag",
+            WindowButtons { left: true }
+            div { class: "flex items-center gap-1 no-drag",
+                if own {
+                    MenuButton {}
+                }
                 button {
                     id: "workspace-picker",
                     class: "flex h-control items-center gap-1.5 rounded-sm px-1.5 text-xs text-ink hover:bg-hover",
@@ -1166,7 +1189,9 @@ fn TitleBar(gutter: f64, on_settings: EventHandler<()>) -> Element {
                     {glyph(icons::SETTINGS, ICON_SIZE, "")}
                 }
             }
+            WindowButtons { left: false }
         }
+        AppMenu {}
         // A list, so each opening mounts afresh and takes focus.
         for (workspaces, anchor) in picking() {
             ContextMenu {
@@ -1198,24 +1223,24 @@ fn TitleBar(gutter: f64, on_settings: EventHandler<()>) -> Element {
 const DRAG_WINDOW: &str = "drag";
 const DOUBLE_CLICK_TITLE_BAR: &str = "title-bar-double-click";
 
-/// A primary press on the title bar itself: where `-webkit-app-region: drag` reaches in Electron,
-/// which is everything in the header but what sits inside a `no-drag` group.
+/// A primary press on the title bar itself.
 struct DragPress {
     detail: i32,
     x: f64,
     y: f64,
 }
 
-fn drag_press(event: &MouseEvent) -> Option<DragPress> {
+/// The event when it is on the bare title bar: where `-webkit-app-region: drag` reaches in Electron,
+/// which is everything in the header but what sits inside a `no-drag` group.
+fn press_on_bar(event: &MouseEvent) -> Option<web_sys::MouseEvent> {
     use wasm_bindgen::JsCast;
     let native = event.data().downcast::<web_sys::MouseEvent>()?.clone();
-    if native.button() != 0 {
-        return None;
-    }
     let target = native.target()?.dyn_into::<web_sys::Element>().ok()?;
-    if target.closest(".no-drag").ok().flatten().is_some() {
-        return None;
-    }
+    target.closest(".no-drag").ok().flatten().is_none().then_some(native)
+}
+
+fn drag_press(event: &MouseEvent) -> Option<DragPress> {
+    let native = press_on_bar(event).filter(|native| native.button() == 0)?;
     Some(DragPress {
         detail: native.detail(),
         x: f64::from(native.client_x()),

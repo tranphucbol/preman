@@ -100,6 +100,21 @@ async function invoke<T>(browser: Browser, command: string, args: Record<string,
   return value as T | null;
 }
 
+type Bounds = typeof MOVED;
+
+/** Where the window is once it has the asked size: it is moved first, then sized. */
+async function boundsOnceSized(browser: Browser, asked: Bounds): Promise<Bounds> {
+  let now: Bounds | null = null;
+  await browser.waitUntil(
+    async () => {
+      now = await invoke<Bounds>(browser, "e2e_bounds");
+      return now?.width === asked.width && now.height === asked.height;
+    },
+    { timeoutMsg: "the window never took the asked size" },
+  );
+  return now ?? asked;
+}
+
 async function waitForTree(browser: Browser, count = FIXTURE_ROW_COUNT): Promise<void> {
   await browser.waitUntil(async () => (await browser.$$(ROW_SELECTOR).length) === count, {
     timeoutMsg: `the tree never showed ${count} rows`,
@@ -180,7 +195,13 @@ describe("the app's lifecycle and the data it keeps", () => {
     await browser.$(`${ROW_SELECTOR}[data-node-id="${NESTED_ID}"]`).click();
     await browser.keys("ArrowLeft");
     await expect(browser.$(`${ROW_SELECTOR}[data-node-id="${NESTED_ID}"]`)).toHaveAttribute("aria-expanded", "false");
+    const opened = await invoke<Bounds>(browser, "e2e_bounds");
     await invoke(browser, "e2e_set_bounds", MOVED);
+    const moved = await boundsOnceSized(browser, MOVED);
+    // Without a compositor GTK's border lies inside the window, and a move of an open one lands
+    // that border's width away (record 141).
+    if (process.platform !== "linux") expect(moved).toEqual(MOVED);
+    expect([moved.x, moved.y]).not.toEqual([opened?.x, opened?.y]);
     // Two steps of the sidebar's divider, from the keyboard as `react-resizable-panels` takes it.
     await browser.execute((selector: string) => {
       document.querySelector<HTMLElement>(selector)?.focus();
@@ -205,7 +226,7 @@ describe("the app's lifecycle and the data it keeps", () => {
     await quit(first);
 
     const state = readState(profile);
-    expect(state.window).toEqual(MOVED);
+    expect(state.window).toEqual(moved);
     expect(state.activeRoot).toBe(workspace);
     const saved = storedWorkspace(profile, workspace);
     expect(saved?.tabs.map((tab) => tab.nodeId)).toEqual([PING_ID, ECHO_ID]);
@@ -228,7 +249,7 @@ describe("the app's lifecycle and the data it keeps", () => {
     await expect(again.$("#request-tab-scripts")).toHaveAttribute("aria-selected", "true");
     await expect(again.$(`${ROW_SELECTOR}[data-node-id="${NESTED_ID}"]`)).toHaveAttribute("aria-expanded", "false");
     await expect(again.$("#workspace-picker")).toHaveText(expect.stringContaining(basename(workspace)));
-    expect(await invoke(again, "e2e_bounds")).toEqual(MOVED);
+    expect(await invoke(again, "e2e_bounds")).toEqual(moved);
     const share = Number(await again.$("#sidebar").getAttribute("data-share"));
     expect(Math.abs(share - WIDENED_SIDEBAR)).toBeLessThan(SHARE_SLACK);
   });
