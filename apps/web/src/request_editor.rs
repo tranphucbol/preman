@@ -246,7 +246,7 @@ pub fn RequestEditor(node_id: String) -> Element {
         return notice(NOTHING_LOADED);
     };
     if tab.loading {
-        return notice(LOADING);
+        return rsx! { LoadingEditor { node_id } };
     }
     if let Some(error) = &tab.error {
         return load_failure(&error.message, &error.details);
@@ -381,6 +381,23 @@ pub fn RequestEditor(node_id: String) -> Element {
                 }
                 div { role: "tabpanel", class: "flex min-h-0 flex-1 flex-col focus:outline-none", {pane} }
             }
+        }
+    }
+}
+
+/// A request whose file is still being read. Beside the response it keeps the head's row, with the
+/// location it already knows and an empty bar, or the response would jump up to the tabs and back.
+#[component]
+fn LoadingEditor(node_id: String) -> Element {
+    rsx! {
+        div { class: "flex min-h-0 flex-1 flex-col group-data-[view=beside]/exchange:contents",
+            div { class: "col-span-full row-start-1 hidden shrink-0 flex-col group-data-[view=beside]/exchange:flex",
+                DocumentChrome { node_id }
+                div { class: "border-b border-line px-gutter py-2",
+                    div { class: "h-control-lg" }
+                }
+            }
+            div { class: "col-start-1 row-start-2 flex min-h-0 min-w-0 flex-1 flex-col", {notice(LOADING)} }
         }
     }
 }

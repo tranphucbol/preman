@@ -302,6 +302,38 @@ describe("the response below or beside the request", () => {
     expect(views).not.toContain("below");
   });
 
+  it("givenBeside_whenATabNotReadYetOpens_thenTheResponseStaysAtItsHeight", async () => {
+    await open("Login");
+    await choose("beside");
+    await shows("beside");
+    const { response } = await panes();
+    // Read at every change of the page rather than at every frame: the file may be read within one.
+    await browser.execute(() => {
+      const seen = window as unknown as { tops: number[]; loading: boolean; watching: MutationObserver };
+      seen.tops = [];
+      seen.loading = false;
+      seen.watching = new MutationObserver(() => {
+        const pane = document.querySelector("#response-pane");
+        if (pane) seen.tops.push(pane.getBoundingClientRect().top);
+        if (pane && !document.querySelector("#request-editor")) seen.loading = true;
+      });
+      seen.watching.observe(document.body, { subtree: true, childList: true, attributes: true });
+    });
+    await open("Profile");
+    await expect($("#request-editor[data-node$='/Profile.request.yaml']")).toBeDisplayed();
+    const seen = await browser.execute(() => {
+      const { tops, loading, watching } = window as unknown as {
+        tops: number[];
+        loading: boolean;
+        watching: MutationObserver;
+      };
+      watching.disconnect();
+      return { tops: [...new Set(tops)], loading };
+    });
+    expect(seen.loading).toBe(true);
+    expect(seen.tops.filter((top) => Math.abs(top - response.top) >= EDGE_SLACK_PX)).toEqual([]);
+  });
+
   it("givenTheMenuLineAndThePalette_whenChosen_thenTheViewChangesOnce", async () => {
     await open("Login");
     await invoke("e2e_menu", { id: "toggle-beside" });
