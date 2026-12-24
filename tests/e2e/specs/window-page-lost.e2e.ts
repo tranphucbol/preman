@@ -1,8 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { $, browser, expect } from "@wdio/globals";
 
+import { APP_PID_ENV, BINARY, freePort, PORT_ENV, PROFILE_ENV, throwawayProfile } from "../launch.js";
 import { waitForTree } from "../support.js";
 
 // The bar is drawn by the page, so a page that crashed or hangs must not take the window's buttons
@@ -13,6 +15,12 @@ const PAGE_PROCESS = "WebKitWebProces";
 const BUTTONS = "#title-bar .window-buttons";
 /** The shell gives the page three seconds to answer. */
 const NOTICED_MS = 15_000;
+/** Short against the time a page takes to paint. */
+const POLL_MS = 5;
+const STARTED_MS = 30_000;
+
+/** The app the questions below are about. */
+let app = Number(process.env[APP_PID_ENV]);
 
 function run(command: string, ...args: string[]): string {
   return execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
@@ -21,7 +29,11 @@ function run(command: string, ...args: string[]): string {
 /** The window as the desktop has it now: a switch of title bars makes a new one. */
 function windowId(): string {
   try {
-    return run("xdotool", "search", "--onlyvisible", "--name", WINDOW_NAME).split("\n").at(-1) ?? "";
+    return (
+      run("xdotool", "search", "--all", "--onlyvisible", "--pid", String(app), "--name", WINDOW_NAME)
+        .split("\n")
+        .at(-1) ?? ""
+    );
   } catch {
     return "";
   }
@@ -45,9 +57,8 @@ async function waitForDesktopBar(shown: boolean): Promise<void> {
   );
 }
 
-/** The process that runs this app's page: other apps under test have their own. */
-function pageProcess(): number {
-  const app = run("xdotool", "getwindowpid", windowId());
+/** The process that runs this app's page, if there is one: other apps under test have their own. */
+function findPageProcess(): number | undefined {
   const processes = readdirSync("/proc")
     .filter((name) => /^\d+$/.test(name))
     .flatMap((pid) => {
@@ -59,10 +70,20 @@ function pageProcess(): number {
       }
     });
   const under = (pid: string): boolean =>
-    pid === app || processes.some((process) => process.pid === pid && under(process.parent));
+    pid === String(app) || processes.some((process) => process.pid === pid && under(process.parent));
   const page = processes.find(({ name, state, pid }) => name === PAGE_PROCESS && state !== "Z" && under(pid));
-  if (!page) throw new Error("this app has no page process");
-  return Number(page.pid);
+  return page && Number(page.pid);
+}
+
+function pageProcess(): number {
+  const page = findPageProcess();
+  if (page === undefined) throw new Error("this app has no page process");
+  return page;
+}
+
+function loadAgain(): void {
+  run("xdotool", "windowactivate", "--sync", windowId());
+  run("xdotool", "key", "--clearmodifiers", "ctrl+r");
 }
 
 const linux = process.platform === "linux" ? describe : describe.skip;
@@ -92,8 +113,7 @@ linux("a Linux window whose page is lost", () => {
     process.kill(page, "SIGSTOP");
     run("xdotool", "mousemove", "--window", windowId(), "600", "500", "click", "1");
     await waitForDesktopBar(true);
-    run("xdotool", "windowactivate", "--sync", windowId());
-    run("xdotool", "key", "--clearmodifiers", "ctrl+r");
+    loadAgain();
     await waitForDesktopBar(false);
     await waitForTree(FIXTURE_ROW_COUNT);
     expect(pageProcess()).not.toBe(page);
@@ -102,10 +122,32 @@ linux("a Linux window whose page is lost", () => {
   it("givenAPageThatCrashed_whenItIsLoadedAgain_thenTheDesktopsTitleBarStandsInUntilThen", async () => {
     process.kill(pageProcess(), "SIGKILL");
     await waitForDesktopBar(true);
-    run("xdotool", "windowactivate", "--sync", windowId());
-    run("xdotool", "key", "--clearmodifiers", "ctrl+r");
+    loadAgain();
     await waitForDesktopBar(false);
     await waitForTree(FIXTURE_ROW_COUNT);
     await expect($(BUTTONS)).toBeDisplayed();
+  });
+
+  it("givenAPageThatStopsBeforeItPaints_whenItIsLoadedAgain_thenANewOneTakesItsPlace", async () => {
+    const first = app;
+    const started = spawn(BINARY, [], {
+      env: { ...process.env, [PROFILE_ENV]: throwawayProfile(), [PORT_ENV]: String(await freePort()) },
+      stdio: "ignore",
+    });
+    try {
+      app = Number(started.pid);
+      const deadline = Date.now() + STARTED_MS;
+      while (findPageProcess() === undefined && Date.now() < deadline) await sleep(POLL_MS);
+      const page = pageProcess();
+      process.kill(page, "SIGSTOP");
+      await waitForDesktopBar(true);
+      loadAgain();
+      // Only a page that has painted takes the desktop's title bar away.
+      await waitForDesktopBar(false);
+      expect(pageProcess()).not.toBe(page);
+    } finally {
+      started.kill("SIGKILL");
+      app = first;
+    }
   });
 });

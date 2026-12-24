@@ -62,8 +62,9 @@ it is hidden, so the shell needs its own accelerators either way, and one list t
   preman puts it back where it was.
 - A hang is noticed only after a press or a key: the shell then asks the page, and three seconds
   without an answer count as a hang. WebKit's own signal for it, `is-web-process-responsive`, had not
-  come 15 seconds after a click on a stopped page (WebKitGTK 2.52 and 2.54). `Ctrl+R` ends a hanging
-  page's process first, because such a page would never load again by itself.
+  come 15 seconds after a click on a stopped page (WebKitGTK 2.52 and 2.54). `Ctrl+R` ends the
+  process of a page that hangs, or that has not painted yet, because such a page would never load
+  again by itself.
 - A crashed page leaves the window empty under the desktop's title bar until `Ctrl+R` loads it again:
   preman does not reload by itself, because a page that crashes at once would do so for ever.
 - A window cannot be moved by a finger on the bar: neither GTK nor Tauri turns a touch into a move. It

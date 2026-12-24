@@ -368,6 +368,8 @@ mod on_screen {
         /// When the page was asked for a sign of life it has not given yet.
         static ASKED: Cell<Option<Instant>> = const { Cell::new(None) };
         static HANGS: Cell<bool> = const { Cell::new(false) };
+        /// Where the page is loaded from. WebKit forgets it when a page stops before it began to load.
+        static ADDRESS: RefCell<Option<glib::GString>> = const { RefCell::new(None) };
         /// The window's place and its size without the shadow, as the user left them.
         static BOUNDS: RefCell<Rested<WindowBounds>> = const { RefCell::new(Rested::NONE) };
         static GOES_BACK_TO: Cell<Option<Return<WindowBounds>>> = const { Cell::new(None) };
@@ -597,6 +599,7 @@ mod on_screen {
     fn watch_page<R: Runtime>(webview: &webkit2gtk::WebView, app: &AppHandle<R>, page: fn(&AppHandle<R>, bool)) {
         ASKED.take();
         HANGS.set(false);
+        ADDRESS.replace(webview.uri());
         let ended = app.clone();
         webview.connect_web_process_terminated(move |_, _| {
             PAINTED.set(false);
@@ -653,14 +656,19 @@ mod on_screen {
         });
     }
 
-    /// Loads the page again. One that hangs would never do it, so its process ends first.
+    /// Loads the page again. One that hangs would never do it, so its process ends first, and so does
+    /// that of a page that has not painted: nobody asked that one whether it hangs.
     pub fn reload<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
         window.with_webview(|webview| {
             let webview = webview.inner();
-            if HANGS.get() {
+            let painted = PAINTED.get();
+            if HANGS.get() || !painted {
                 webview.terminate_web_process();
             }
-            webview.reload();
+            match ADDRESS.with_borrow(Clone::clone).filter(|_| !painted) {
+                Some(address) => webview.load_uri(&address),
+                None => webview.reload(),
+            }
         })
     }
 
