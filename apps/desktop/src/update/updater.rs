@@ -241,16 +241,6 @@ impl<H: Host> Updater<H> {
         self.lock().busy = false;
     }
 
-    /// On Windows a downloaded update and a failure the reader has to act on both stay until they do:
-    /// a check would replace them with the same offer again, and the next press would download it again.
-    fn awaits_the_reader(&self) -> bool {
-        self.settings.target.kind() == Some(Platform::Windows)
-            && matches!(
-                self.status(),
-                UpdateStatus::Ready { .. } | UpdateStatus::NotInstalled { .. }
-            )
-    }
-
     fn ineligibility(&self) -> Option<Ineligibility> {
         update_eligibility(&self.host.facts())
     }
@@ -270,17 +260,58 @@ impl<H: Host> Updater<H> {
         if !self.begin() {
             return;
         }
-        if trigger == Trigger::Automatic && self.awaits_the_reader() {
-            self.end();
-            return;
+        if trigger == Trigger::Automatic {
+            match self.status() {
+                UpdateStatus::Ready { version } => {
+                    self.end();
+                    return self.check_past(&version);
+                }
+                // A failure the reader has to act on is not replaced by the same offer again.
+                UpdateStatus::NotInstalled { .. } => return self.end(),
+                _ => {}
+            }
         }
         self.set(UpdateStatus::Checking);
-        let status = self.checked(trigger);
-        self.set(status);
+        match self.latest(trigger) {
+            Ok(manifest) => self.offer(manifest),
+            Err(status) => self.set(status),
+        }
         self.end();
     }
 
-    fn checked(&self, trigger: Trigger) -> UpdateStatus {
+    /// The automatic check while `ready` is downloaded: only a newer version takes its place, since
+    /// offering the same one again would download it again. It asks without the slot, so that a
+    /// restart pressed meanwhile does not wait for the network.
+    fn check_past(&self, ready: &str) {
+        let Ok(manifest) = self.latest(Trigger::Automatic) else {
+            return;
+        };
+        if !compare_versions(ready, &manifest.version).is_lt() || !self.begin() {
+            return;
+        }
+        {
+            let _swapping = self.swapping.lock().unwrap_or_else(PoisonError::into_inner);
+            let waiting = matches!(self.status(), UpdateStatus::Ready { version } if version == ready);
+            if waiting && self.lock().staged.is_some() {
+                self.discard_staging();
+                self.offer(manifest);
+            }
+        }
+        self.end();
+    }
+
+    fn offer(&self, manifest: Manifest) {
+        let status = UpdateStatus::Available {
+            version: manifest.version.clone(),
+            notes_url: manifest.notes_url.clone(),
+            size_bytes: manifest.asset.size_bytes,
+        };
+        self.lock().offered = Some(manifest);
+        self.set(status);
+    }
+
+    /// The published version when this install can be offered it, or what to say instead.
+    fn latest(&self, trigger: Trigger) -> Result<Manifest, UpdateStatus> {
         let url = &self.settings.manifest_url;
         let signature_url = format!("{url}{SIGNATURE_SUFFIX}");
         let (body, signature) = std::thread::scope(|scope| {
@@ -297,15 +328,15 @@ impl<H: Host> Updater<H> {
                 self.host
                     .note(Level::Warn, &format!("the update check did not complete: {sentence}"));
                 if let Some(reason) = self.ineligibility() {
-                    return UpdateStatus::Unsupported { reason };
+                    return Err(UpdateStatus::Unsupported { reason });
                 }
-                return match trigger {
+                return Err(match trigger {
                     Trigger::Manual => UpdateStatus::Failed {
                         message: UNEXPECTED_FAILURE.to_owned(),
                         details: vec![sentence],
                     },
                     Trigger::Automatic => UpdateStatus::Idle,
-                };
+                });
             }
         };
         self.host.mark_checked();
@@ -318,7 +349,7 @@ impl<H: Host> Updater<H> {
             &settings.trust,
         ) {
             Ok(manifest) => manifest,
-            Err(rejected) if rejected.reason == Rejection::NotNewer => return UpdateStatus::Current,
+            Err(rejected) if rejected.reason == Rejection::NotNewer => return Err(UpdateStatus::Current),
             Err(rejected) => {
                 let level = if rejected.reason == Rejection::Signature {
                     Level::Error
@@ -333,30 +364,22 @@ impl<H: Host> Updater<H> {
                         rejected.detail
                     ),
                 );
-                return UpdateStatus::Failed {
+                return Err(UpdateStatus::Failed {
                     message: UNVERIFIED_UPDATE.to_owned(),
                     details: vec![rejected.detail],
-                };
+                });
             }
         };
         if self.host.skipped_version().as_deref() == Some(manifest.version.as_str()) {
-            return UpdateStatus::Current;
+            return Err(UpdateStatus::Current);
         }
         match self.ineligibility() {
-            Some(Ineligibility::PackageManaged) => UpdateStatus::Released {
+            Some(Ineligibility::PackageManaged) => Err(UpdateStatus::Released {
                 version: manifest.version,
                 notes_url: manifest.notes_url,
-            },
-            Some(reason) => UpdateStatus::Unsupported { reason },
-            None => {
-                let status = UpdateStatus::Available {
-                    version: manifest.version.clone(),
-                    notes_url: manifest.notes_url.clone(),
-                    size_bytes: manifest.asset.size_bytes,
-                };
-                self.lock().offered = Some(manifest);
-                status
-            }
+            }),
+            Some(reason) => Err(UpdateStatus::Unsupported { reason }),
+            None => Ok(manifest),
         }
     }
 
@@ -697,6 +720,7 @@ impl<H: Host> Updater<H> {
 
     /// Hands over to the swap script, which waits for this process to end.
     fn hand_over(&self) -> bool {
+        let _swapping = self.swapping.lock().unwrap_or_else(PoisonError::into_inner);
         let (staged, staging) = {
             let state = self.lock();
             match (&state.staged, &state.staging) {
@@ -766,6 +790,11 @@ impl<H: Host> Updater<H> {
         self.next_generation();
         let _swapping = self.swapping.lock().unwrap_or_else(PoisonError::into_inner);
         self.discard_staging();
+        // On macOS the app outlives its window: the next one must not offer a restart into nothing.
+        let mut state = self.lock();
+        if matches!(state.status, Some(UpdateStatus::Ready { .. })) {
+            state.status = Some(UpdateStatus::Idle);
+        }
     }
 
     fn next_generation(&self) -> u64 {
@@ -826,11 +855,17 @@ mod tests {
         skipped: Mutex<Option<String>>,
         launched: Mutex<Vec<(String, Vec<String>)>>,
         starts: Mutex<Vec<io::Result<()>>>,
+        /// Run once, while the next request is on its way.
+        meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         unfinished: Mutex<Option<Unfinished>>,
     }
 
     impl Host for Arc<Fake> {
         fn open(&self, url: &str) -> Result<Download, String> {
+            let meanwhile = self.meanwhile.lock().expect("meanwhile").take();
+            if let Some(meanwhile) = meanwhile {
+                meanwhile();
+            }
             let answer = self
                 .answers
                 .lock()
@@ -924,12 +959,16 @@ mod tests {
 
     impl Rig {
         fn publish(&self, payload: &[u8], sha256: Option<&str>, target: Target) {
+            self.publish_version("1.3.0", payload, sha256, target);
+        }
+
+        fn publish_version(&self, version: &str, payload: &[u8], sha256: Option<&str>, target: Target) {
             let mut digest = Context::new(&SHA256);
             digest.update(payload);
             let hash = sha256.map_or_else(|| sha256_hex(digest), str::to_owned);
             let body = serde_json::to_vec(&json!({
                 "schema": 1,
-                "version": "1.3.0",
+                "version": version,
                 "arch": target.arch,
                 "platform": target.platform,
                 "asset": { "url": ASSET_URL, "sizeBytes": payload.len(), "sha256": hash },
@@ -1092,6 +1131,8 @@ mod tests {
                 version: "1.3.0".to_owned()
             }
         );
+        rig.updater.check(Trigger::Automatic);
+        assert!(matches!(rig.last(), UpdateStatus::Ready { .. }), "it stays ready");
         assert!(Rig::entries(&rig.temp).is_empty());
         let staging = Rig::entries(&rig.apps);
         assert_eq!(staging.len(), 1);
@@ -1188,15 +1229,103 @@ mod tests {
         );
     }
 
+    /// 1.3.0 downloaded beside the installed app, for the platforms whose payload is one raw file.
+    fn ready(target: Target) -> Rig {
+        if target == WINDOWS {
+            return ready_on_windows();
+        }
+        let rig = rig(target, "preman.AppImage");
+        rig.publish(b"new", None, target);
+        rig.updater.check(Trigger::Manual);
+        rig.updater.download();
+        assert!(matches!(rig.last(), UpdateStatus::Ready { .. }));
+        rig
+    }
+
     #[test]
-    fn given_a_ready_update_on_windows_when_checked_automatically_then_it_stays_ready() {
-        let rig = ready_on_windows();
-        let staged = Rig::entries(&rig.apps);
-        let reports = rig.fake.reports.lock().expect("reports").len();
+    fn given_a_ready_update_when_checked_automatically_then_it_stays_ready() {
+        for target in [LINUX, WINDOWS] {
+            let rig = ready(target);
+            let staged = Rig::entries(&rig.apps);
+            let reports = rig.fake.reports.lock().expect("reports").len();
+            rig.updater.check(Trigger::Automatic);
+            rig.fake.answers.lock().expect("answers").clear();
+            rig.updater.check(Trigger::Automatic);
+            assert_eq!(
+                rig.fake.reports.lock().expect("reports").len(),
+                reports,
+                "neither the same version nor a failed check says anything"
+            );
+            assert_eq!(Rig::entries(&rig.apps), staged);
+            assert!(rig.updater.install(true), "the download is still there");
+        }
+    }
+
+    #[test]
+    fn given_a_ready_update_when_a_newer_version_is_published_then_that_one_is_offered() {
+        for target in [LINUX, WINDOWS] {
+            let rig = ready(target);
+            let staged = Rig::entries(&rig.apps);
+            rig.publish_version("1.4.0", b"newer", None, target);
+            *rig.fake.skipped.lock().expect("skipped") = Some("1.4.0".to_owned());
+            rig.updater.check(Trigger::Automatic);
+            assert!(matches!(rig.last(), UpdateStatus::Ready { .. }), "a skipped one is not");
+            assert_eq!(Rig::entries(&rig.apps), staged);
+            *rig.fake.skipped.lock().expect("skipped") = None;
+            rig.updater.check(Trigger::Automatic);
+            assert!(matches!(rig.last(), UpdateStatus::Available { version, .. } if version == "1.4.0"));
+            assert!(
+                !rig.updater.install(true),
+                "1.3.0 is not installed under the name of 1.4.0"
+            );
+            rig.updater.download();
+            assert_eq!(
+                rig.last(),
+                UpdateStatus::Ready {
+                    version: "1.4.0".to_owned()
+                }
+            );
+            assert!(rig.updater.install(true));
+        }
+    }
+
+    #[test]
+    fn given_a_ready_update_when_its_window_is_closed_then_the_next_check_offers_it_again() {
+        let rig = ready(LINUX);
+        rig.updater.stop();
+        assert_eq!(rig.updater.status(), UpdateStatus::Idle);
+        assert!(!rig.updater.install(true));
         rig.updater.check(Trigger::Automatic);
-        assert_eq!(rig.fake.reports.lock().expect("reports").len(), reports);
-        assert_eq!(Rig::entries(&rig.apps), staged);
-        assert!(rig.updater.install(true), "the download is still there");
+        assert!(matches!(rig.last(), UpdateStatus::Available { version, .. } if version == "1.3.0"));
+        rig.publish_version("1.4.0", b"newer", None, LINUX);
+        rig.updater.check(Trigger::Automatic);
+        assert!(matches!(rig.last(), UpdateStatus::Available { version, .. } if version == "1.4.0"));
+        rig.updater.download();
+        assert!(rig.updater.install(true));
+    }
+
+    #[test]
+    fn given_a_restart_pressed_during_an_automatic_check_when_a_newer_version_is_found_then_the_restart_wins() {
+        for target in [LINUX, WINDOWS] {
+            let rig = ready(target);
+            rig.publish_version("1.4.0", b"newer", None, target);
+            let (updater, pressed) = (Arc::clone(&rig.updater), Arc::new(Mutex::new(false)));
+            let seen = Arc::clone(&pressed);
+            *rig.fake.meanwhile.lock().expect("meanwhile") = Some(Box::new(move || {
+                *seen.lock().expect("pressed") = updater.install(true);
+            }));
+            rig.updater.check(Trigger::Automatic);
+            assert!(
+                *pressed.lock().expect("pressed"),
+                "the press does not wait for the check"
+            );
+            assert!(!matches!(rig.last(), UpdateStatus::Available { .. }));
+            let left = Rig::entries(&rig.apps);
+            assert!(
+                left.iter().any(|name| name.starts_with(STAGING_PREFIX)),
+                "what the restart needs is left alone: {left:?}"
+            );
+        }
     }
 
     #[test]

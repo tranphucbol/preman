@@ -22,10 +22,11 @@ A file another program holds is waited for, up to five seconds a step. When a st
 it are undone, preman stays open, and it says what failed, that the installer on the release page helps
 and what Windows answered. **Try again** uses the download that is there.
 
-On Windows the automatic check leaves a downloaded update and a failure alone until preman is started
-again, so a newer version is offered only after that. Before, a check ten seconds after the start or
-two hours later put a downloaded update back to an offer, and the next press downloaded it again. macOS
-and Linux still do that.
+The automatic check leaves such a failure alone until preman is started again.
+
+On every platform a downloaded update stays ready when the automatic check runs, and only a newer version
+takes its place. Before, a check ten seconds after the start or two hours later put it back to an offer, and
+the next press downloaded it again.
 
 The version a restart should bring is noted in the app data before the swap. A start that is still
 the older version says so once and clears the note.
