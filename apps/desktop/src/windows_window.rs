@@ -10,6 +10,8 @@ use protocol::window::{APP_MENU, Button, Corners, Frame, MENUS};
 /// Windows draws its buttons this wide at every height of the title bar.
 const BUTTON_WIDTH: f64 = 46.0;
 const BUTTONS: [Button; 3] = [Button::Minimize, Button::Maximize, Button::Close];
+/// What a division that comes out whole may be off by.
+const ROUNDING: f64 = 1e-3;
 /// What `F10` and Alt open.
 const MENU_KEY: &str = "F10";
 /// The webview answers this menu's shortcuts itself.
@@ -50,12 +52,24 @@ fn buttons_size(bar_height: f64, scale: f64) -> (i32, i32) {
     (pixels(BUTTON_WIDTH * BUTTONS.len() as f64), pixels(bar_height))
 }
 
+/// How wide WebView2 draws the page in a window of `width` pixels: whole points of the display's
+/// scale, so at a fractional scale the page's right end lies a pixel or two outside the window.
+fn drawn_width(width: i32, scale: f64) -> i32 {
+    let points = (f64::from(width) / scale - ROUNDING).ceil();
+    (points * scale - ROUNDING).ceil() as i32
+}
+
 /// The button at `x` pixels from the left end of the three. A point beyond an end is on the button
 /// there: the last column of the screen belongs to Close.
 fn button_at(x: i32, width: i32) -> Button {
     let last = BUTTONS.len() as i32 - 1;
     let index = (x * BUTTONS.len() as i32).checked_div(width).unwrap_or(last);
     BUTTONS[index.clamp(0, last) as usize]
+}
+
+/// A length in pixels at one count of dots per inch, at another.
+fn scaled(length: i32, before: u32, now: u32) -> i32 {
+    (f64::from(length) * f64::from(now) / f64::from(before.max(1))).round() as i32
 }
 
 /// The modifier keys that are down with a key.
@@ -168,16 +182,17 @@ mod on_screen {
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, CreateWindowExW, DefWindowProcW, EnableMenuItem, FindWindowExW, GUITHREADINFO, GWL_STYLE,
-        GetClientRect, GetGUIThreadInfo, GetParent, GetSystemMenu, GetWindowLongW, GetWindowRect,
+        GetClientRect, GetGUIThreadInfo, GetParent, GetSystemMenu, GetWindowLongW, GetWindowPlacement, GetWindowRect,
         GetWindowThreadProcessId, HHOOK, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP,
         IDC_ARROW, IsZoomed, KillTimer, LoadCursorW, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, PostMessageW,
         RegisterClassExW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SM_CXSIZEFRAME,
         SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SetMenuDefaultItem,
-        SetTimer, SetWindowPos, SetWindowsHookExW, TPM_RETURNCMD, TrackPopupMenu, UnhookWindowsHookEx, WH_MOUSE_LL,
-        WINDOW_EX_STYLE, WM_APP, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
-        WM_NCACTIVATE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
-        WM_NCMOUSEMOVE, WM_PAINT, WM_SIZE, WM_STYLECHANGED, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
-        WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_SIZEBOX, WS_VISIBLE,
+        SetTimer, SetWindowPlacement, SetWindowPos, SetWindowsHookExW, TPM_RETURNCMD, TrackPopupMenu,
+        UnhookWindowsHookEx, WH_MOUSE_LL, WINDOW_EX_STYLE, WINDOWPLACEMENT, WM_APP, WM_DPICHANGED, WM_ERASEBKGND,
+        WM_KEYDOWN, WM_KEYUP, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
+        WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_SIZE, WM_STYLECHANGED,
+        WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_SIZEBOX,
+        WS_VISIBLE,
     };
     use windows::core::{BOOL, Interface, PCWSTR, w};
 
@@ -242,6 +257,8 @@ mod on_screen {
         static STAND_IN: Cell<bool> = const { Cell::new(false) };
         static FOCUSED: Cell<bool> = const { Cell::new(true) };
         static BAR_HEIGHT: Cell<f64> = const { Cell::new(0.0) };
+        /// The dots per inch when the window last began to fill the screen, or stopped to.
+        static FILLED_AT: Cell<u32> = const { Cell::new(0) };
         /// The button under the pointer.
         static OVER: Cell<Option<Button>> = const { Cell::new(None) };
         /// The button that is held down, wherever the pointer is.
@@ -504,27 +521,28 @@ mod on_screen {
 
     /* The child window over the buttons */
 
-    /// How many pixels of the screen a pixel of the page is: the display's scale, Windows' text size and
-    /// preman's zoom.
-    fn page_scale() -> f64 {
-        let scale = |controller: ICoreWebView2Controller| {
-            let (mut zoom, mut scale) = (0.0, 0.0);
+    /// The display's scale with Windows' text size in it, and preman's zoom.
+    fn page_scales() -> (f64, f64) {
+        let scales = |controller: ICoreWebView2Controller| {
+            let (mut display, mut zoom) = (0.0, 0.0);
             // SAFETY: the controller is alive, and writes one number each time.
             unsafe {
-                controller.ZoomFactor(&mut zoom)?;
                 controller
                     .cast::<ICoreWebView2Controller3>()?
-                    .RasterizationScale(&mut scale)?;
+                    .RasterizationScale(&mut display)?;
+                controller.ZoomFactor(&mut zoom)?;
             }
-            windows::core::Result::Ok(zoom * scale)
+            windows::core::Result::Ok((display, zoom))
         };
         let webview = WEBVIEW.with_borrow(Clone::clone);
         webview
-            .and_then(|controller| scale(controller).ok())
-            .unwrap_or_else(|| {
-                // SAFETY: a question about this thread's own window.
-                f64::from(unsafe { GetDpiForWindow(WINDOW.get()) }) / DPI
-            })
+            .and_then(|controller| scales(controller).ok())
+            .unwrap_or_else(|| (f64::from(dpi()) / DPI, 1.0))
+    }
+
+    fn dpi() -> u32 {
+        // SAFETY: a question about this thread's own window.
+        unsafe { GetDpiForWindow(WINDOW.get()) }
     }
 
     /// The page has just been zoomed, which WebView2 tells only when it did so itself.
@@ -532,11 +550,41 @@ mod on_screen {
         window.with_webview(|_| lay_out())
     }
 
+    /// Fills the screen, or stops to. Windows gives a window its old size back in pixels of the
+    /// screen, which is another size when the display's scale has changed in the meantime.
+    pub fn fill_screen<R: Runtime>(window: &WebviewWindow<R>, on: bool) -> tauri::Result<()> {
+        window.set_fullscreen(on)?;
+        window.with_webview(move |_| {
+            let before = FILLED_AT.replace(dpi());
+            if !on && before != dpi() {
+                scale_free_size(before, dpi());
+            }
+        })
+    }
+
+    fn scale_free_size(before: u32, now: u32) {
+        let mut placement = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..WINDOWPLACEMENT::default()
+        };
+        // SAFETY: plain calls on this thread's own window, with pointers to a local.
+        unsafe {
+            if GetWindowPlacement(WINDOW.get(), &mut placement).is_err() {
+                return;
+            }
+            let free = &mut placement.rcNormalPosition;
+            free.right = free.left + super::scaled(free.right - free.left, before, now);
+            free.bottom = free.top + super::scaled(free.bottom - free.top, before, now);
+            let _ = SetWindowPlacement(WINDOW.get(), &placement);
+        }
+    }
+
     /// Puts the child window over the buttons of the page, and Tauri's top edge above that: the
     /// edge resizes the window there too.
     fn lay_out() {
         let (window, child) = (WINDOW.get(), CHILD.get());
-        let (width, height) = super::buttons_size(BAR_HEIGHT.get(), page_scale());
+        let (display, zoom) = page_scales();
+        let (width, height) = super::buttons_size(BAR_HEIGHT.get(), display * zoom);
         // SAFETY: plain calls on this thread's own windows, with pointers to locals.
         unsafe {
             let mut client = RECT::default();
@@ -549,7 +597,7 @@ mod on_screen {
             let _ = SetWindowPos(
                 child,
                 Some(HWND_TOP),
-                client.right - width,
+                super::drawn_width(client.right, display) - width,
                 0,
                 width,
                 height,
@@ -758,9 +806,13 @@ mod on_screen {
     impl Wheel {
         fn listen() -> Option<Self> {
             // SAFETY: the procedure lives as long as the program, and runs on this thread.
-            unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(wheel_proc), None, 0) }
-                .ok()
-                .map(Self)
+            // Windows refuses a hook of the whole system that names no module.
+            unsafe {
+                let program = GetModuleHandleW(None).ok()?;
+                SetWindowsHookExW(WH_MOUSE_LL, Some(wheel_proc), Some(program.into()), 0)
+            }
+            .ok()
+            .map(Self)
         }
     }
 
@@ -1133,6 +1185,28 @@ mod tests {
         assert_eq!(buttons_size(40.0, 1.0), (138, 40));
         assert_eq!(buttons_size(36.0, 1.25), (173, 45));
         assert_eq!(buttons_size(44.0, 1.5), (207, 66));
+    }
+
+    #[test]
+    fn given_a_fractional_scale_when_measured_then_the_page_ends_where_webview2_draws_it() {
+        for (width, scale, drawn) in [
+            (1100, 1.0, 1100),
+            (1100, 1.1, 1100),
+            (1100, 1.5, 1101),
+            (1650, 1.5, 1650),
+            (1652, 1.5, 1653),
+            (1652, 1.65, 1654),
+            (1652, 2.25, 1654),
+            (1652, 3.0, 1653),
+        ] {
+            assert_eq!(drawn_width(width, scale), drawn, "{width} at {scale}");
+        }
+    }
+
+    #[test]
+    fn given_another_scale_when_the_screen_is_left_then_the_size_goes_with_it() {
+        assert_eq!(scaled(1116, 96, 144), 1674);
+        assert_eq!(scaled(1674, 144, 96), 1116);
     }
 
     #[test]

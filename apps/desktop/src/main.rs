@@ -1658,6 +1658,11 @@ fn system_entry<R: Runtime>(app: &AppHandle<R>, id: &str) -> bool {
         entry::QUIT => window.close(),
         entry::MINIMISE => window.minimize(),
         entry::MAXIMISE => window::toggle_maximised(&window),
+        #[cfg(windows)]
+        entry::FULL_SCREEN => window
+            .is_fullscreen()
+            .and_then(|on| own_window::fill_screen(&window, !on)),
+        #[cfg(not(windows))]
         entry::FULL_SCREEN => window.is_fullscreen().and_then(|on| window.set_fullscreen(!on)),
         entry::UNDO => own_window::edit(&window, "Undo"),
         entry::REDO => own_window::edit(&window, "Redo"),
