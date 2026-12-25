@@ -32,7 +32,7 @@ import type { RemoteFind } from "./model/find.js";
 import { FORMAT_KEY, formatAsk, formatChange, type FormatAsk } from "./model/format.js";
 import { tokenOpenAt } from "./model/variableCompletion.js";
 import { TooltipProvider } from "./ui/Controls.js";
-import { EDITOR_KEYMAP } from "./ui/editorKeymap.js";
+import { EDITOR_KEYMAP, WINDOWS_REDO } from "./ui/editorKeymap.js";
 import { completionFor, offersData, offersOnMount } from "./ui/completion.js";
 import { checkAsked, checked, checkIsStale, showAnswer } from "./ui/check.js";
 import { SELECTING_ATTRIBUTE, THEMES } from "./ui/editorTheme.js";
@@ -214,6 +214,7 @@ export function create(parent: HTMLElement, init: EditorInit, emit: (event: Edit
           ...findKeymap(!init.readOnly),
           ...searchKeymap,
           ...historyKeymap,
+          WINDOWS_REDO,
           ...foldKeymap,
           indentWithTab,
         ]),

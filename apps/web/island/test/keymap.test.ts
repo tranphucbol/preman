@@ -6,10 +6,10 @@
  * a stray blank line in it. What is asserted is that the editor no longer claims the key, and
  * that nothing else of the default keymap went with it.
  */
-import { defaultKeymap } from "@codemirror/commands";
+import { defaultKeymap, historyKeymap, redo } from "@codemirror/commands";
 import { describe, expect, it } from "bun:test";
 
-import { EDITOR_KEYMAP, SEND_KEY } from "../src/ui/editorKeymap.js";
+import { EDITOR_KEYMAP, SEND_KEY, WINDOWS_REDO } from "../src/ui/editorKeymap.js";
 
 /** The only binding the editor drops from CodeMirror's defaults. */
 const DROPPED_BINDINGS = 1;
@@ -23,5 +23,12 @@ describe("the editor keymap", () => {
   it("givenDefaultKeymap_whenEditorKeymapBuilt_thenEveryOtherBindingIsKept", () => {
     expect(EDITOR_KEYMAP).toHaveLength(defaultKeymap.length - DROPPED_BINDINGS);
     expect(EDITOR_KEYMAP.every((binding) => defaultKeymap.includes(binding))).toBe(true);
+  });
+
+  it("givenWindows_whenTheMenusRedoKeyIsPressed_thenTheEditorRedoes", () => {
+    const names = (binding: { key?: string; win?: string }) => (binding.win ?? binding.key)?.toLowerCase();
+    expect(historyKeymap.some((binding) => names(binding) === "mod-shift-z")).toBe(false);
+    expect(names(WINDOWS_REDO)).toBe("mod-shift-z");
+    expect(WINDOWS_REDO.run).toBe(redo);
   });
 });

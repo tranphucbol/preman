@@ -1,6 +1,6 @@
 # 073: One module may be unsafe: the macOS traffic lights
 
-Status: Accepted
+Status: Accepted; [record 143](143-one-bar-on-windows.md) adds a second module on Windows
 
 Condenses ADR-029 of the migration ([docs/migration/DECISIONS.md](../migration/DECISIONS.md)).
 
@@ -24,4 +24,4 @@ placed them.
 
 It is the one place in the app where a wrong Objective-C call can crash the process instead of
 returning an error, and it must be re-checked on each Tauri and macOS upgrade. Any second `unsafe`
-needs a record of its own.
+needs a record of its own. `windows_window.rs` has [record 143](143-one-bar-on-windows.md).

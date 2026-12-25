@@ -44,6 +44,15 @@ mod traffic_lights;
 mod update;
 mod updates;
 mod window;
+#[cfg(any(windows, test))]
+#[cfg_attr(
+    windows,
+    expect(
+        unsafe_code,
+        reason = "record 143: the window's buttons and its keys have no safe binding"
+    )
+)]
+mod windows_window;
 mod workspace;
 
 use std::path::{Path, PathBuf};
@@ -80,6 +89,11 @@ use crate::updates::AppUpdater;
 use crate::workspace::Workspace;
 use preman_history::{History, Origin};
 
+#[cfg(target_os = "linux")]
+use linux_window as own_window;
+#[cfg(windows)]
+use windows_window as own_window;
+
 /// If the page never says it painted — a wasm that failed to load — the window still appears,
 /// showing the background colour and whatever the page did manage, rather than nothing at all.
 const SHOW_FALLBACK: Duration = Duration::from_secs(3);
@@ -110,6 +124,9 @@ struct Shell {
     shown: AtomicBool,
     /// The View menu's zoom level, as Chromium counts it: 0 is actual size.
     zoom: Mutex<f64>,
+    /// `Ctrl+R` after all of WebView2 ended: only a new preman has a page again.
+    #[cfg(windows)]
+    starts_again: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -245,7 +262,7 @@ fn create_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     std::thread::spawn(move || {
         std::thread::sleep(SHOW_FALLBACK);
         // In one step on the main thread, so the window never appears without a title bar.
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         {
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || {
@@ -256,7 +273,7 @@ fn create_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 show(&app, &shell);
             });
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         show(&handle, &handle.state::<Shell>());
     });
     Ok(())
@@ -273,7 +290,7 @@ fn save_bounds<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// Gives a window whose page is late, hangs or crashed a title bar that works without the page.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn stand_in<R: Runtime>(app: &AppHandle<R>) {
     let shell = app.state::<Shell>();
     let painted = app.state::<system_mode::Known>().painted(&shell.store.preferences());
@@ -285,7 +302,7 @@ fn stand_in<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// Gives the title bar back to the page.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn stand_down<R: Runtime>(app: &AppHandle<R>) {
     let shell = app.state::<Shell>();
     let painted = app.state::<system_mode::Known>().painted(&shell.store.preferences());
@@ -294,24 +311,30 @@ fn stand_down<R: Runtime>(app: &AppHandle<R>) {
     {
         shell.note(
             Level::Warn,
-            &format!("the window keeps the desktop's title bar: {error}"),
+            &format!("the window keeps the system's title bar: {error}"),
         );
     }
 }
 
 /// What the window finds out about the page between two paints: it hangs or crashed, or it answers
 /// again.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn page_answers<R: Runtime>(app: &AppHandle<R>, answers: bool) {
     let shell = app.state::<Shell>();
     if answers {
         shell.note(Level::Info, "the page answers again");
         stand_down(app);
     } else {
-        shell.note(
-            Level::Warn,
-            "the page hangs or crashed, so the desktop's title bar stands in; Ctrl+R loads the page again",
-        );
+        #[cfg(windows)]
+        let lost = own_window::is_lost();
+        #[cfg(not(windows))]
+        let lost = false;
+        let line = if lost {
+            "WebView2 ended, so the system's title bar stands in; Ctrl+R starts preman again"
+        } else {
+            "the page hangs or crashed, so the system's title bar stands in; Ctrl+R loads the page again"
+        };
+        shell.note(Level::Warn, line);
         stand_in(app);
     }
 }
@@ -346,9 +369,9 @@ fn page_error(shell: State<'_, Shell>, message: String) {
 /// The page has rendered its first frame: Electron's `ready-to-show`.
 #[tauri::command]
 fn page_ready(app: AppHandle, shell: State<'_, Shell>, updater: State<'_, AppUpdater>) {
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     {
-        linux_window::page_painted();
+        own_window::page_painted();
         stand_down(&app);
     }
     show(&app, &shell);
@@ -1133,20 +1156,20 @@ fn control_window(app: AppHandle, action: String) -> Result<(), String> {
         "close" => window.close(),
         "minimise" => window.minimize(),
         "maximise" => window::toggle_maximised(&window),
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         protocol::window::FRAME => {
-            linux_window::tell_again(&app);
+            own_window::tell_again(&app);
             Ok(())
         }
-        #[cfg(target_os = "linux")]
-        protocol::window::WINDOW_MENU => linux_window::window_menu(&window),
+        #[cfg(not(target_os = "macos"))]
+        protocol::window::WINDOW_MENU => own_window::window_menu(&window),
         // An entry of the menu the page draws.
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         id => {
             on_menu(&app, id);
             Ok(())
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         _ => Ok(()),
     }
     .map_err(|error| error.to_string())
@@ -1617,15 +1640,14 @@ fn on_menu<R: Runtime>(app: &AppHandle<R>, id: &str) {
         | menu::ZOOM_OUT => {
             view_menu(app, id);
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         id if system_entry(app, id) => {}
         id => menu::forward(app, id),
     }
 }
 
-/// The entries macOS and Windows have from their menu library, which has none of them on Linux.
-/// Whether `id` was one of them.
-#[cfg(target_os = "linux")]
+/// The entries macOS has from its menu library. Whether `id` was one of them.
+#[cfg(not(target_os = "macos"))]
 fn system_entry<R: Runtime>(app: &AppHandle<R>, id: &str) -> bool {
     use protocol::window as entry;
     let Some(window) = app.get_webview_window(window::MAIN_LABEL) else {
@@ -1636,13 +1658,18 @@ fn system_entry<R: Runtime>(app: &AppHandle<R>, id: &str) -> bool {
         entry::QUIT => window.close(),
         entry::MINIMISE => window.minimize(),
         entry::MAXIMISE => window::toggle_maximised(&window),
+        #[cfg(windows)]
+        entry::FULL_SCREEN => window
+            .is_fullscreen()
+            .and_then(|on| own_window::fill_screen(&window, !on)),
+        #[cfg(not(windows))]
         entry::FULL_SCREEN => window.is_fullscreen().and_then(|on| window.set_fullscreen(!on)),
-        entry::UNDO => linux_window::edit(&window, "Undo"),
-        entry::REDO => linux_window::edit(&window, "Redo"),
-        entry::CUT => linux_window::edit(&window, "Cut"),
-        entry::COPY => linux_window::edit(&window, "Copy"),
-        entry::PASTE => linux_window::edit(&window, "Paste"),
-        entry::SELECT_ALL => linux_window::edit(&window, "SelectAll"),
+        entry::UNDO => own_window::edit(&window, "Undo"),
+        entry::REDO => own_window::edit(&window, "Redo"),
+        entry::CUT => own_window::edit(&window, "Cut"),
+        entry::COPY => own_window::edit(&window, "Copy"),
+        entry::PASTE => own_window::edit(&window, "Paste"),
+        entry::SELECT_ALL => own_window::edit(&window, "SelectAll"),
         _ => return false,
     };
     if let Err(error) = done {
@@ -1665,13 +1692,20 @@ fn view_menu<R: Runtime>(app: &AppHandle<R>, id: &str) {
     };
     if let Some(level) = zoomed {
         let _ = window.set_zoom(menu::zoom_factor(level));
+        #[cfg(windows)]
+        let _ = own_window::zoomed(&window);
         return;
     }
     match id {
+        #[cfg(windows)]
+        menu::RELOAD | menu::FORCE_RELOAD if own_window::is_lost() => {
+            shell.starts_again.store(true, Ordering::SeqCst);
+            app.exit(0);
+        }
         menu::RELOAD | menu::FORCE_RELOAD => {
-            #[cfg(target_os = "linux")]
-            let _ = linux_window::reload(&window);
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(target_os = "macos"))]
+            let _ = own_window::reload(&window);
+            #[cfg(target_os = "macos")]
             let _ = window.reload();
         }
         #[cfg(debug_assertions)]
@@ -1710,6 +1744,12 @@ fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
             }
             if let Some(history) = app.try_state::<Arc<History>>() {
                 history.stop();
+            }
+            #[cfg(windows)]
+            if shell.starts_again.load(Ordering::SeqCst)
+                && let Err(error) = lifecycle::start_again(&profile_dir().0)
+            {
+                shell.note(Level::Error, &format!("preman could not start again: {error}"));
             }
         }
         #[cfg(target_os = "macos")]
@@ -1939,7 +1979,7 @@ fn main() {
         cli::install_cli,
         cli::uninstall_cli
     ]);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     let builder = builder
         .menu(menu::build)
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()));
@@ -2000,6 +2040,8 @@ fn main() {
                 started,
                 shown: AtomicBool::new(false),
                 zoom: Mutex::new(0.0),
+                #[cfg(windows)]
+                starts_again: AtomicBool::new(false),
             });
             let shell = app.state::<Shell>();
             app.manage(updates::create(app.handle(), &shell.diagnostics));

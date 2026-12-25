@@ -1,5 +1,6 @@
 //! ADR-029: the macOS window buttons follow the title bar's height live, as Electron's
-//! `setWindowButtonPosition` does. The only module in the desktop crates that may write `unsafe`.
+//! `setWindowButtonPosition` does. It and `windows_window` are the only modules of
+//! the desktop crates that may write `unsafe`.
 //!
 //! Tauri sets the position once, at build time, and keeps no public way to change it: tao stores
 //! the inset on its view and re-applies that first value on every redraw, so moving the buttons

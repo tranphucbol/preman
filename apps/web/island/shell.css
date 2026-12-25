@@ -17,7 +17,8 @@
 }
 
 /*
- * The window on Linux (record 141). The desktop draws the shadow around it and the page rounds
+ * The window on Linux (record 141), and on Windows but for the corners, which are Windows' own
+ * (record 143). The desktop draws the shadow around it and the page rounds
  * its corners: `body` paints nothing, since what it paints covers the whole surface whatever its
  * shape, and `#main` is cut instead, with all that is fixed inside it. `apps/desktop/src/
  * gtk_chrome.rs` gives the shadow the same radius.
@@ -39,7 +40,7 @@
 }
 
 /* A window without the focus says so in its bar, which has no other way to. */
-:is(#title-bar, .window-strip)[data-unfocused] :is(button, span, svg) {
+:is(#title-bar, .window-strip)[data-unfocused] :is(button:not([data-over]), span, svg) {
   color: var(--color-ink-faint);
 }
 
@@ -61,6 +62,57 @@
 
 .window-buttons:last-child > button:last-child::before {
   right: -8px;
+}
+
+/* The buttons of Windows (record 143): its width, its icon font, and its red under Close, which is
+ * the same in every theme. The page hears nothing of the pointer there, so the shell says where it
+ * is. */
+.caption-buttons > button {
+  width: 46px;
+  color: var(--color-ink);
+  font:
+    10px "Segoe Fluent Icons",
+    "Segoe MDL2 Assets";
+  transition: background-color var(--duration-press) ease-out;
+}
+
+.caption-buttons > button[data-over] {
+  background-color: var(--color-hover);
+}
+
+.caption-buttons > button[data-over="pressed"] {
+  background-color: color-mix(in srgb, var(--color-hover) 60%, transparent);
+  color: var(--color-ink-dim);
+}
+
+.caption-buttons > button:last-child[data-over] {
+  background-color: #c42b1c;
+  color: #fff;
+}
+
+.caption-buttons > button:last-child[data-over="pressed"] {
+  background-color: color-mix(in srgb, #c42b1c 85%, var(--color-frame));
+  color: rgb(255 255 255 / 0.75);
+}
+
+/* High contrast takes the colours above away, and these are the ones it has for what is chosen. */
+@media (forced-colors: active) {
+  .caption-buttons > button[data-over],
+  .caption-buttons > button:last-child[data-over] {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    color: HighlightText;
+  }
+}
+
+.caption-buttons > button:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Windows takes every press on a drag region, whatever lies over it. What closes on a press beside
+ * it lies over the whole window, so the bar is none while that is open. */
+.fixed.inset-0.z-menu {
+  -webkit-app-region: no-drag;
 }
 
 /*

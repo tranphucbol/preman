@@ -154,6 +154,9 @@ code, each naming the ADRs it came from.
 | [138](138-a-redis-request-holds-one-command.md)                            | A Redis request holds one command, sent by preman's own client                             |
 | [139](139-the-wasm-budget-takes-kafka-connections.md)                      | The wasm budget takes Kafka connections                                                    |
 | [140](140-following-the-system-is-a-choice.md)                             | Following the system's mode is a choice, between a light and a dark theme                  |
+| [141](141-one-bar-on-linux-drawn-by-the-page.md)                           | One bar on Linux, drawn by the page                                                        |
+| [142](142-the-response-stands-below-or-beside-the-request.md)              | The response stands below or beside the request                                            |
+| [143](143-one-bar-on-windows.md)                                           | One bar on Windows, with Windows' own buttons                                              |
 
 001-015 were taken before implementation began. 016-019 were taken during it, and 017 in particular
 exists because measuring the budget in 016 disproved the first way it was phrased. 020-022 came with
@@ -576,7 +579,7 @@ renderer fence becomes a layering test and a wasm build that cannot link the eng
 host becomes a process of the app's own binary because a thread cannot survive an abort. 070 and 071
 are the engine's two hard parts, the sandbox and the wire, each hand-written where a library would
 have changed what users see. 072 is the window, and supersedes the React and Radix records while
-keeping 014's editor as the one JavaScript island; 073 is its single `unsafe` module. 074 and 075
+keeping 014's editor as the one JavaScript island; 073 is its `unsafe` module on macOS, and 143 the one on Windows. 074 and 075
 carry the Electron app's users over: their `state.json` read in place, and an updater that reads the
 Electron app's own manifest name on darwin-arm64. 076 is what ships, 077 what the app can say about
 itself without Node, 078 how the window is tested on WebKit, 079 how the budget is read now that
@@ -852,5 +855,8 @@ the system's title bar back, without a restart. A finger cannot move the window 
 status bar and kept for the whole app. Each view keeps its own share, and without 360 px for each
 pane the response shows below until there is room. A narrow response pane has a compact header in
 both views.
+
+143 does the same on Windows. The buttons look and answer as Windows' own do, because a small window of
+the shell lies over them, and they work while the page hangs.
 
 `TEMPLATE.md` is the shape of a new one.

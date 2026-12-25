@@ -285,6 +285,18 @@ pub fn claim(profile: &Path, argv: &[String], cwd: &Path) -> Instance {
     Instance::First(Some(Listener { listener, token }))
 }
 
+/// Starts the app anew on `profile`, which this one is about to leave. It opens what the profile
+/// says was open, whatever this launch was asked for.
+#[cfg(windows)]
+pub fn start_again(profile: &Path) -> std::io::Result<()> {
+    // The new app would hand itself over to this one.
+    let _ = std::fs::remove_file(profile.join(INSTANCE_FILE));
+    std::process::Command::new(std::env::current_exe()?)
+        .env_remove(WORKSPACE_ENV)
+        .spawn()
+        .map(drop)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

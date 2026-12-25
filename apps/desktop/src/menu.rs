@@ -5,42 +5,43 @@
 //! zoom items are the shell's too, standing in for Electron's `viewMenu` role. Check for Updates…
 //! is both: the shell starts the check (`updates.rs`) and the page opens Settings to show it.
 //!
-//! On Linux there is no menu bar: the page draws the same menus behind one button, from
-//! `protocol::window`'s list, and `linux_window.rs` binds their shortcuts (record 141).
+//! On Linux and Windows there is no menu bar: the page draws the same menus behind one button, from
+//! `protocol::window`'s list, and `linux_window.rs` and `windows_window.rs` bind their shortcuts
+//! (records 141 and 143).
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 use tauri::menu::{Menu, MenuItemBuilder, Submenu, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Runtime};
 
 pub const MENU_EVENT: &str = "menu";
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub const SETTINGS: &str = "settings";
 pub const CHECK_FOR_UPDATES: &str = "check-for-updates";
 pub const OPEN_WORKSPACE: &str = "open-workspace";
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 const CREATE_WORKSPACE: &str = "create-workspace";
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 const MIGRATE_POSTMAN: &str = "migrate-postman";
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 const IMPORT_COMMAND: &str = "import-command";
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 const COPY_COMMAND: &str = "copy-command";
 pub const RELOAD: &str = "reload";
 pub const FORCE_RELOAD: &str = "force-reload";
 pub const TOGGLE_DEVTOOLS: &str = "toggle-devtools";
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 const TOGGLE_BESIDE: &str = "toggle-beside";
 pub const RESET_ZOOM: &str = "reset-zoom";
 pub const ZOOM_IN: &str = "zoom-in";
 pub const ZOOM_OUT: &str = "zoom-out";
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn file_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Submenu<R>> {
     let item = |id: &str, text: &str| MenuItemBuilder::with_id(id, text).build(app);
     let open = MenuItemBuilder::with_id(OPEN_WORKSPACE, "Open Workspace…")
         .accelerator("CmdOrCtrl+Shift+O")
         .build(app)?;
-    let builder = SubmenuBuilder::new(app, "File")
+    SubmenuBuilder::new(app, "File")
         .item(
             &MenuItemBuilder::with_id("new-request", "New Request…")
                 .accelerator("CmdOrCtrl+T")
@@ -61,44 +62,37 @@ fn file_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Submenu<R>> {
             &MenuItemBuilder::with_id("force-close-tab", "Force Close Tab")
                 .accelerator("Alt+CmdOrCtrl+W")
                 .build(app)?,
-        );
-    let builder = if cfg!(target_os = "macos") {
-        builder
-    } else {
-        builder.separator().item(&settings_item(app)?).separator().quit()
-    };
-    builder.build()
+        )
+        .build()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn settings_item<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::menu::MenuItem<R>> {
     MenuItemBuilder::with_id(SETTINGS, "Settings…")
         .accelerator("CmdOrCtrl+,")
         .build(app)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let menu = Menu::new(app)?;
-    if cfg!(target_os = "macos") {
-        let updates = MenuItemBuilder::with_id(CHECK_FOR_UPDATES, "Check for Updates…").build(app)?;
-        let app_menu = SubmenuBuilder::new(app, "preman")
-            .about(None)
-            .separator()
-            .item(&updates)
-            .separator()
-            .item(&settings_item(app)?)
-            .separator()
-            .services()
-            .separator()
-            .hide()
-            .hide_others()
-            .show_all()
-            .separator()
-            .quit()
-            .build()?;
-        menu.append(&app_menu)?;
-    }
+    let updates = MenuItemBuilder::with_id(CHECK_FOR_UPDATES, "Check for Updates…").build(app)?;
+    let app_menu = SubmenuBuilder::new(app, "preman")
+        .about(None)
+        .separator()
+        .item(&updates)
+        .separator()
+        .item(&settings_item(app)?)
+        .separator()
+        .services()
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .quit()
+        .build()?;
+    menu.append(&app_menu)?;
     menu.append(&file_menu(app)?)?;
     let edit = SubmenuBuilder::new(app, "Edit")
         .undo()
@@ -116,7 +110,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 
 /// Electron's `viewMenu` role: reload, the developer tools where the build has them, zoom, and
 /// full screen. Tauri has no such role, so the items are the shell's own (`main.rs`'s `on_menu`).
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn view_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Submenu<R>> {
     let item = |id: &str, text: &str, keys: &str| MenuItemBuilder::with_id(id, text).accelerator(keys).build(app);
     let builder = SubmenuBuilder::new(app, "View")
@@ -161,7 +155,7 @@ pub fn zoom_factor(level: f64) -> f64 {
 }
 
 /// The menu bar as text, for the e2e suite to compare with Electron's template.
-#[cfg(all(feature = "e2e", not(target_os = "linux")))]
+#[cfg(all(feature = "e2e", target_os = "macos"))]
 pub fn describe<R: Runtime>(app: &AppHandle<R>) -> Vec<(String, Vec<String>)> {
     use tauri::menu::MenuItemKind;
     let text = |item: &MenuItemKind<R>| -> String {
@@ -196,7 +190,7 @@ pub fn describe<R: Runtime>(app: &AppHandle<R>) -> Vec<(String, Vec<String>)> {
 }
 
 /// The same of the menus the page draws.
-#[cfg(all(feature = "e2e", target_os = "linux"))]
+#[cfg(all(feature = "e2e", not(target_os = "macos")))]
 pub fn describe<R: Runtime>(_: &AppHandle<R>) -> Vec<(String, Vec<String>)> {
     use protocol::window::{MENUS, MenuLine};
     let text = |line: &MenuLine| if line.id.is_empty() { SEPARATOR_TEXT } else { line.label }.to_owned();

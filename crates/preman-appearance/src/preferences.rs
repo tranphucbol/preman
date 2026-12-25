@@ -38,7 +38,7 @@ pub struct Preferences {
     /// null and not left out, because the shell merges a save into the stored keys.
     pub light_theme_id: Option<String>,
     pub dark_theme_id: Option<String>,
-    /// Linux only: the title bar the desktop draws, above preman's own bar.
+    /// Linux and Windows: the title bar the system draws, above preman's own bar.
     pub system_title_bar: bool,
 }
 

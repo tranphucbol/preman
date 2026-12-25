@@ -82,4 +82,5 @@ it is hidden, so the shell needs its own accelerators either way, and one list t
 - GTK 3 knows whole scales only. At 125% the outermost half pixel of a window that is not maximised
   belongs to the resize border.
 - The page draws what the desktop drew, so a new desktop convention needs work here.
-- macOS and Windows keep the window and the menu they had.
+- macOS and Windows keep the window and the menu they had. [Record 143](143-one-bar-on-windows.md) later gave
+  Windows one bar too.
