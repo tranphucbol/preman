@@ -33,6 +33,7 @@ use crate::model::tabs::{SubTab, SubTabEntry};
 use crate::request_editor::{DocumentBanners, SAVE_LABEL, SAVED_LABEL, load_failure};
 use crate::session::{SessionStore, open_node};
 use crate::shell::AppearanceStore;
+use crate::shortcuts;
 use crate::token_box::{ClickedToken, TokenBox, token_pill};
 use crate::workspace::WorkspaceStore;
 
@@ -367,7 +368,7 @@ fn ConnectionBar(node_id: String, draft: Draft, dirty: bool, fresh: bool) -> Ele
             }
             IconButton {
                 id: "connection-save",
-                label: if dirty || fresh { SAVE_LABEL } else { SAVED_LABEL },
+                label: if dirty || fresh { shortcuts::shown(SAVE_LABEL) } else { SAVED_LABEL.into() },
                 disabled: !(dirty || fresh) || draft.name.trim().is_empty() || draft.reaches_nothing(),
                 onclick: {
                     let node_id = node_id.clone();

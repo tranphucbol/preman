@@ -33,6 +33,7 @@ use crate::popover::Anchor;
 use crate::search_pane::{SearchPane, SearchStore};
 use crate::session::{Ask, FlowDrop, ImportAsk, Overlay, SessionStore, open_node};
 use crate::shell::AppearanceStore;
+use crate::shortcuts;
 use crate::sidebar_flows::FlowsSection;
 use crate::sidebar_sections::{AgentsSection, EnvironmentsSection, MockSection, Section, SectionToggle};
 use crate::workspace::{Status, WorkspaceStore};
@@ -112,7 +113,7 @@ pub fn Sidebar() -> Element {
             }
             IconButton {
                 id: "search-workspace",
-                label: "Search (Cmd+Shift+F)",
+                label: shortcuts::shown("Search (Cmd+Shift+F)"),
                 disabled: closed,
                 active: searching,
                 onclick: move |_| {
@@ -125,7 +126,7 @@ pub fn Sidebar() -> Element {
             }
             IconButton {
                 id: "open-history",
-                label: "History (Cmd+Y)",
+                label: shortcuts::shown("History (Cmd+Y)"),
                 disabled: closed,
                 active: matches!(*session.overlay.read(), Some(Overlay::History { .. })),
                 onclick: move |_| {
@@ -180,7 +181,7 @@ pub fn Sidebar() -> Element {
 #[component]
 fn IconButton(
     id: &'static str,
-    label: &'static str,
+    #[props(into)] label: String,
     disabled: bool,
     #[props(default)] active: bool,
     /// As tall as the filter field beside it, rather than the header's controls.
@@ -205,7 +206,7 @@ fn IconButton(
             class,
             aria_pressed: active.then_some("true"),
             r#type: "button",
-            aria_label: label,
+            aria_label: "{label}",
             title: label,
             aria_disabled: disabled.then_some("true"),
             onclick: move |event| {
@@ -719,7 +720,7 @@ fn EmptyPane(message: &'static str, hint: &'static str) -> Element {
     rsx! {
         div { class: "flex min-h-0 flex-1 flex-col items-center justify-center gap-1 px-6 text-center",
             p { class: "text-xs text-ink-dim", "{message}" }
-            p { class: "text-2xs text-ink-faint", "{hint}" }
+            p { class: "text-2xs text-ink-faint", {shortcuts::shown(hint)} }
         }
     }
 }

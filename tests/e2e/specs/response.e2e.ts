@@ -77,7 +77,7 @@ describe("the response pane", () => {
     });
 
     // The viewer's own find button, as `BodyViewer.tsx` offers it beside ⌘F.
-    await $("#body-viewer button[aria-label='Find (⌘F)']").click();
+    await $("#body-viewer button[aria-label^='Find (']").click();
     const bar = $("#body-viewer [role=search][aria-label=Find]");
     await expect(bar).toBeDisplayed();
     // The bar is Electron's `FindBar.tsx`; every class it names must reach the Tauri stylesheet.

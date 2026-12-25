@@ -1,5 +1,5 @@
-//! A desktop portal that knows the colour scheme and nothing else, for `src/system_mode.rs`'s tests
-//! and, as a process of its own (`main.rs`), for the end-to-end spec. The names are spelled out
+//! A desktop portal that knows the settings it is given and nothing else, for `src/system_mode.rs`'s
+//! tests and, as a process of its own (`main.rs`), for the end-to-end spec. The names are spelled out
 //! here too, so a wrong one in the app is not wrong in its test as well.
 
 use gtk::gio::prelude::*;
@@ -13,6 +13,8 @@ const PATH: &str = "/org/freedesktop/portal/desktop";
 const SETTINGS: &str = "org.freedesktop.portal.Settings";
 const NAMESPACE: &str = "org.freedesktop.appearance";
 pub const COLOR_SCHEME: &str = "color-scheme";
+#[allow(dead_code, reason = "the unit tests ask for the colour scheme alone")]
+pub const BUTTON_PLACEMENT: &str = "button-placement";
 const TIMEOUT_MS: i32 = 5_000;
 
 pub fn connect(address: &str) -> Result<DBusConnection, Error> {
@@ -24,12 +26,13 @@ pub fn connect(address: &str) -> Result<DBusConnection, Error> {
     )
 }
 
-/// Takes the portal's name on the bus at `address` and answers `method` alone, with what `answer`
-/// gives, or never. Answers go out from the thread's main context.
+/// Takes the portal's name on the bus at `address` and answers `method` alone, for `keys` alone,
+/// with what `answer` gives for the key, or never. Answers go out from the thread's main context.
 pub fn serve(
     address: &str,
     method: &str,
-    answer: impl Fn() -> Option<Variant> + Send + Sync + 'static,
+    keys: &'static [&'static str],
+    answer: impl Fn(&str) -> Option<Variant> + Send + Sync + 'static,
 ) -> Result<DBusConnection, Error> {
     let node = DBusNodeInfo::for_xml(&format!(
         r#"<node><interface name="{SETTINGS}"><method name="{method}">
@@ -44,11 +47,11 @@ pub fn serve(
         PATH,
         &settings,
         move |_, _, _, _, _, asked, invocation| {
-            if asked != (NAMESPACE, COLOR_SCHEME).to_variant() {
+            let Some(key) = keys.iter().find(|key| asked == (NAMESPACE, **key).to_variant()) else {
                 invocation.return_dbus_error("org.freedesktop.portal.Error.NotFound", "no such setting");
                 return;
-            }
-            match answer() {
+            };
+            match answer(key) {
                 Some(answer) => invocation.return_value(Some(&Variant::tuple_from_iter([answer.to_variant()]))),
                 None => std::mem::forget(invocation),
             }
@@ -71,7 +74,7 @@ pub fn serve(
 }
 
 /// Says on the bus that `key` changed to `value`.
-pub fn announce(bus: &DBusConnection, key: &str, value: u32) -> Result<(), Error> {
+pub fn announce(bus: &DBusConnection, key: &str, value: impl ToVariant) -> Result<(), Error> {
     let change = Variant::tuple_from_iter([
         NAMESPACE.to_variant(),
         key.to_variant(),

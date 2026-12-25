@@ -11,6 +11,7 @@ use dioxus::prelude::*;
 use crate::dom;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::popover::{self, Align, Anchor, MENU_PADDING_PX, PROBE_CLASS, Rect, Side};
+use crate::shortcuts;
 
 const CONTENT_CLASS: &str = "surface-enter fixed z-menu w-max min-w-44 rounded-popover border border-line-strong bg-panel p-1 shadow-popover outline-none";
 const ITEM_CLASS: &str = "flex h-control cursor-default select-none items-center gap-2 rounded-sm px-2 text-xs text-ink outline-none data-highlighted:bg-hover data-disabled:text-ink-faint";
@@ -204,7 +205,7 @@ fn row_body(icon: Element, label: &str, shortcut: Option<&'static str>, checked:
         {icon}
         "{label}"
         if let Some(keys) = shortcut {
-            span { class: SHORTCUT_CLASS, "{keys}" }
+            span { class: SHORTCUT_CLASS, {shortcuts::shown(keys)} }
         }
         if caret {
             {glyph(icons::CARET_RIGHT, ICON_SIZE, SUBMENU_CARET_CLASS)}
@@ -225,6 +226,9 @@ fn row_rect(content: Option<&web_sys::Element>, index: usize) -> Option<Rect> {
 pub fn ContextMenu<A: Clone + PartialEq + 'static>(
     anchor: Anchor,
     entries: Vec<Entry<A>>,
+    /// The row a menu opened from the keyboard starts on.
+    #[props(default)]
+    first: Option<usize>,
     on_pick: EventHandler<A>,
     on_dismiss: EventHandler<()>,
 ) -> Element {
@@ -233,6 +237,7 @@ pub fn ContextMenu<A: Clone + PartialEq + 'static>(
         Menu {
             anchor,
             entries: rows,
+            first,
             on_pick: move |(parent, index)| {
                 if let Some(action) = action_at(&entries, parent, index) {
                     on_pick.call(action);
@@ -249,10 +254,11 @@ pub fn ContextMenu<A: Clone + PartialEq + 'static>(
 fn Menu(
     anchor: Anchor,
     entries: Vec<Entry<()>>,
+    first: Option<usize>,
     on_pick: EventHandler<(Option<usize>, usize)>,
     on_dismiss: EventHandler<()>,
 ) -> Element {
-    let mut highlighted = use_signal(|| None::<usize>);
+    let mut highlighted = use_signal(|| first);
     // The open submenu: its row and where that row was when it opened.
     let mut open = use_signal(|| None::<(usize, Rect)>);
     // `Some` once the keyboard or the pointer is inside the open submenu.
@@ -261,7 +267,7 @@ fn Menu(
     let sub_following = use_hook(popover::Following::default);
     let mut content = use_signal(|| None::<web_sys::Element>);
     // Where it first paints, before it is measured: `place_on` moves it once it has a size.
-    let first = use_hook(|| (anchor.rect.left, anchor.rect.top + anchor.rect.height));
+    let corner = use_hook(|| (anchor.rect.left, anchor.rect.top + anchor.rect.height));
     let count = entries.len();
     let pick_entries = entries.clone();
     let pick = move |parent: Option<usize>, index: usize| {
@@ -353,7 +359,7 @@ fn Menu(
             class: CONTENT_CLASS,
             role: "menu",
             tabindex: "-1",
-            style: "left: {first.0}px; top: {first.1}px",
+            style: "left: {corner.0}px; top: {corner.1}px",
             onmounted: move |event| {
                 if let Some(element) = dom::element_of(&event.data()) {
                     following.set(popover::follow(&element, anchor, MENU_PADDING_PX, |_, _| {}));

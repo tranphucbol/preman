@@ -22,6 +22,8 @@ export interface Portal {
   change: (scheme: number) => Promise<void>;
   /** Changes the answer and tells nobody. */
   changeQuietly: (scheme: number) => Promise<void>;
+  /** Places the window's buttons and announces it. */
+  placeButtons: (left: string[], right: string[]) => Promise<void>;
   stop: () => void;
 }
 
@@ -69,6 +71,7 @@ export async function startPortal(scheme: number): Promise<Portal> {
       address,
       change: (next) => tell(String(next)),
       changeQuietly: (next) => tell(`quiet ${next}`),
+      placeButtons: (left, right) => tell(`buttons ${left.join()}:${right.join()}`),
       stop,
     };
   } catch (error) {

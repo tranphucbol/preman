@@ -26,6 +26,7 @@ use crate::model::stream::row_window;
 use crate::popover::{Align, Anchor};
 use crate::session::SessionStore;
 use crate::shell::AppearanceStore;
+use crate::shortcuts;
 
 /// One node's lane: its id, title, bars as (left, width, class) and ticks.
 type Lane = (String, String, Vec<(f64, f64, &'static str)>, Vec<f64>);
@@ -335,7 +336,7 @@ pub fn RunDrawer() -> Element {
             div { class: "flex min-h-0 flex-1",
                 if !has_run {
                     div { class: "flex min-h-0 flex-1 flex-col",
-                        {hint("Run the flow with Run or Cmd+Enter; its events show here.")}
+                        {hint(&shortcuts::shown("Run the flow with Run or Cmd+Enter; its events show here."))}
                     }
                 } else if view() == "timeline" {
                     Timeline {}

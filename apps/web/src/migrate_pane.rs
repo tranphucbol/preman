@@ -11,6 +11,7 @@ use crate::hooks::use_future;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::model::migration::{count_lines, phase_message, progress_detail, rate_limit_notice};
 use crate::session::SessionStore;
+use crate::window_bar::Scrim;
 
 const OVERLAY: &str = "scrim-enter fixed inset-0 z-menu bg-black/50";
 const CONTENT: &str = "modal-enter fixed left-1/2 top-1/4 z-menu w-[32rem] max-w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 rounded-dialog border border-line-strong bg-panel p-4 shadow-dialog outline-none";
@@ -112,7 +113,7 @@ fn MigrateFlow(on_dismiss: EventHandler<()>) -> Element {
         Stage::Choosing(workspaces) => rsx! { Choice { workspaces, on_migrate: migrate, on_dismiss } },
     };
     rsx! {
-        div { class: OVERLAY, onclick: move |_| dismiss() }
+        Scrim { class: OVERLAY, onclick: move |()| dismiss() }
         div {
             id: "migrate-pane",
             role: "dialog",

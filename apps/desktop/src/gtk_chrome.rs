@@ -1,5 +1,6 @@
-//! The title bar and the menu bar on Linux, which GTK draws and the page's stylesheet does not
-//! reach: painted in the preman theme's colours, or they keep the desktop's.
+//! What GTK draws of the window on Linux, where the page's stylesheet does not reach: the shape of
+//! its shadow, the context menus of text fields, and the title bar when the desktop's is wanted
+//! (record 141). Painted in the preman theme's colours, or they keep the desktop's.
 //!
 //! The colours are a stylesheet of the app's own and not Tauri's `set_theme`, which only asks GTK
 //! for the dark half of the desktop's theme. A desktop already on a dark theme (`Yaru-dark`, what
@@ -8,7 +9,7 @@
 //! so it holds through both.
 //!
 //! Where the window manager draws the title bar (X11, KDE), it is not GTK's and stays as the
-//! desktop has it; the menu bar is ours everywhere.
+//! desktop has it.
 
 use appearance::islands::{WindowStyle, frame_colors};
 use appearance::preferences::Preferences;
@@ -17,7 +18,21 @@ use appearance::preferences::Preferences;
 /// desktop's own look; a menu's popup is styled as a child of the window it opened from.
 const WINDOW_NAME: &str = "preman";
 
-/// The GTK stylesheet for these preferences: the bars in the window's background, so they read as
+/// The radius of the window's corners, which `shell.css` clips the page to.
+const WINDOW_RADIUS: &str = "12px";
+/// GTK's classes for a window that reaches an edge of the screen, and for one with no compositor.
+const SQUARE: [&str; 8] = [
+    "maximized",
+    "fullscreen",
+    "tiled",
+    "tiled-top",
+    "tiled-right",
+    "tiled-bottom",
+    "tiled-left",
+    "solid-csd",
+];
+
+/// The GTK stylesheet for these preferences: the bar in the window's background, so it reads as
 /// one with the page's own title bar, and the menus as the page's menus (`apps/web/src/menu.rs`).
 fn stylesheet(preferences: &Preferences) -> String {
     let theme = preferences.theme();
@@ -30,8 +45,15 @@ fn stylesheet(preferences: &Preferences) -> String {
         WindowStyle::Classic => hover.to_owned(),
     };
     let window = format!("window#{WINDOW_NAME}");
+    let square = |part: &str| SQUARE.map(|class| format!("{window}.{class} {part}")).join(", ");
+    let (square_shadow, square_bar) = (square("decoration"), square("headerbar"));
     format!(
-        "{window} headerbar, {window} menubar {{ background: {frame}; color: {ink}; border-color: {frame}; box-shadow: none; text-shadow: none; }}\n\
+        "{window}.csd {{ background: transparent; }}\n\
+         {window} decoration {{ border-radius: {WINDOW_RADIUS}; }}\n\
+         {window} headerbar {{ border-radius: {WINDOW_RADIUS} {WINDOW_RADIUS} 0 0; }}\n\
+         {square_shadow}, {square_bar} {{ border-radius: 0; }}\n\
+         {window}.solid-csd decoration {{ background: {frame}; box-shadow: none; }}\n\
+         {window} headerbar {{ background: {frame}; color: {ink}; border-color: {frame}; box-shadow: none; text-shadow: none; }}\n\
          {window} headerbar .title {{ color: {ink}; }}\n\
          {window}:backdrop headerbar .title {{ color: {dim}; }}\n\
          {window} headerbar button {{ background: transparent; color: {ink}; border-color: transparent; box-shadow: none; text-shadow: none; -gtk-icon-shadow: none; }}\n\
@@ -39,7 +61,6 @@ fn stylesheet(preferences: &Preferences) -> String {
          {window} menu {{ background: {panel}; color: {ink}; border-color: {edge}; }}\n\
          {window} menuitem {{ color: {ink}; text-shadow: none; }}\n\
          {window} menuitem:hover {{ background: {hover}; color: {ink}; }}\n\
-         {window} menubar > menuitem:hover {{ background: {raised}; box-shadow: none; }}\n\
          {window} menuitem accelerator {{ color: {dim}; }}\n\
          {window} menuitem:disabled, {window} menuitem:disabled accelerator {{ color: {faint}; }}\n\
          {window} menu separator {{ background: {line}; }}\n"
@@ -90,7 +111,8 @@ mod tests {
         }
     }
 
-    /// The value `property` has in the first rule whose selectors end with `selector`.
+    /// The value `property` has in the first rule that sets it and whose selectors end with
+    /// `selector`.
     fn value(css: &str, selector: &str, property: &str) -> String {
         css.lines()
             .find_map(|rule| {
@@ -125,11 +147,8 @@ mod tests {
                 reads("headerbar button", "headerbar button:hover", target::INK);
                 reads("preman headerbar .title", "headerbar", target::INK);
                 reads("preman:backdrop headerbar .title", "headerbar", target::INK_DIM);
-                reads("menubar", "menubar", target::INK);
-                reads("menuitem", "menubar", target::INK);
                 reads("menuitem", "menu", target::INK);
                 reads("preman menuitem:hover", "preman menuitem:hover", target::INK);
-                reads("menuitem:hover", "menubar > menuitem:hover", target::INK);
                 reads("menuitem accelerator", "menu", target::INK_DIM);
                 reads("menuitem:disabled", "menu", target::INK_FAINT);
                 reads("menuitem:disabled accelerator", "menu", target::INK_FAINT);
@@ -159,8 +178,24 @@ mod tests {
             let preferences = preferences("preman-dark", style);
             let css = stylesheet(&preferences);
             assert_eq!(value(&css, "headerbar", "background"), preferences.window_background());
-            assert_eq!(value(&css, "menubar", "background"), preferences.window_background());
+            // The border GTK draws in place of a shadow where nothing composites.
+            assert_eq!(
+                value(&css, "solid-csd decoration", "background"),
+                preferences.window_background()
+            );
         }
+    }
+
+    #[test]
+    fn given_the_stylesheet_when_read_then_the_page_is_clipped_to_the_same_radius() {
+        let page = include_str!("../../web/island/shell.css");
+        assert!(
+            page.contains(&format!("round {WINDOW_RADIUS}")),
+            "shell.css clips to another radius"
+        );
+        let css = stylesheet(&Preferences::default());
+        assert_eq!(value(&css, "preman decoration", "border-radius"), WINDOW_RADIUS);
+        assert_eq!(value(&css, "maximized decoration", "border-radius"), "0");
     }
 
     #[test]

@@ -11,7 +11,8 @@
 //! plans and report text (`specs`); an import plan and the Postman migration's answers (`import`);
 //! the updater's phases (`update`); a flow's node kinds and run events (`flow`, re-exported from
 //! `preman-flow`, which owns them for the same reason). Settings → Command line's view (`cli`) and
-//! the mock server's settings, state, routes and calls (`mock`) are the Rust app's own. Not
+//! the mock server's settings, state, routes and calls (`mock`) and the bar of a Linux window
+//! (`window`) are the Rust app's own. Not
 //! mirrored: phases, which only the performance budgets read.
 
 use preman_runner::wire::{number, optional};
@@ -36,6 +37,7 @@ pub mod scratch;
 pub mod session;
 pub mod specs;
 pub mod update;
+pub mod window;
 
 pub use dialog::{DialogAnswer, DialogAsk};
 pub use engine::{

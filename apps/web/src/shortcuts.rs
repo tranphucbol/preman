@@ -6,6 +6,8 @@ use futures_util::StreamExt;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::Closure;
 
+use crate::dom;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shortcut {
     /// Cmd+K, wherever the focus is.
@@ -56,6 +58,44 @@ pub fn shortcut(key: &str, command: bool, ctrl: bool, shift: bool, in_editor: bo
         ("Enter", _) => Some(Shortcut::Send),
         _ => None,
     }
+}
+
+/// A label or a shortcut as this system writes its keys. The page's own text names the Mac's.
+pub fn shown(text: &str) -> String {
+    shown_on(&dom::platform(), text)
+}
+
+fn shown_on(platform: &str, text: &str) -> String {
+    if platform.starts_with(dom::MAC) {
+        text.to_owned()
+    } else {
+        pc_keys(text)
+    }
+}
+
+/// The modifiers in the order Linux and Windows write them, whichever order the Mac's glyphs come in.
+const MODIFIERS: [(char, &str); 3] = [('⌘', "Ctrl+"), ('⌥', "Alt+"), ('⇧', "Shift+")];
+
+fn pc_keys(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut held = [false; MODIFIERS.len()];
+    for letter in text.replace("Cmd", "Ctrl").chars() {
+        if let Some(at) = MODIFIERS.iter().position(|(glyph, _)| *glyph == letter) {
+            held[at] = true;
+            continue;
+        }
+        for ((_, name), held) in MODIFIERS.iter().zip(&mut held) {
+            if std::mem::take(held) {
+                shown.push_str(name);
+            }
+        }
+        if letter == '↵' {
+            shown.push_str("Enter");
+        } else {
+            shown.push(letter);
+        }
+    }
+    shown
 }
 
 fn of(event: &web_sys::KeyboardEvent) -> Option<Shortcut> {
@@ -122,6 +162,25 @@ mod tests {
         assert_eq!(shortcut("y", true, false, false, true), Some(Shortcut::History));
         assert_eq!(shortcut("y", true, true, false, false), Some(Shortcut::History));
         assert_eq!(shortcut("y", true, true, false, true), None);
+    }
+
+    #[test]
+    fn given_the_macs_keys_in_a_label_when_shown_then_only_the_mac_keeps_them() {
+        for (mac, pc) in [
+            ("⌘⇧O", "Ctrl+Shift+O"),
+            ("⌥⌘W", "Ctrl+Alt+W"),
+            ("⌘,", "Ctrl+,"),
+            ("⌥↵", "Alt+Enter"),
+            ("Format (⇧⌥F)", "Format (Alt+Shift+F)"),
+            ("Search (Cmd+Shift+F)", "Search (Ctrl+Shift+F)"),
+            ("Open one with Cmd+Shift+O.", "Open one with Ctrl+Shift+O."),
+            ("Ctrl+Alt+I", "Ctrl+Alt+I"),
+            ("Settings", "Settings"),
+        ] {
+            assert_eq!(shown_on("Win32", mac), pc);
+            assert_eq!(shown_on("Linux x86_64", mac), pc);
+            assert_eq!(shown_on("MacIntel", mac), mac);
+        }
     }
 
     #[test]

@@ -15,6 +15,7 @@ use crate::model::flow::edit::node_position;
 use crate::model::flow::view::arrange;
 use crate::session::SessionStore;
 use crate::shell::FIELD;
+use crate::shortcuts;
 use crate::workspace::WorkspaceStore;
 
 const BAR: &str = "absolute left-1/2 z-chrome flex -translate-x-1/2 items-center gap-1 rounded-popover border border-line bg-panel p-1 shadow-popover";
@@ -146,7 +147,7 @@ pub fn Toolbar(bottom: f64) -> Element {
                         id: "flow-run",
                         r#type: "button",
                         class: RUN,
-                        title: "Run (Cmd+Enter)",
+                        title: shortcuts::shown("Run (Cmd+Enter)"),
                         disabled: !compiles,
                         onclick: move |_| try_run(state, session, &scene.peek()),
                         {glyph(icons::PLAY, MARK_SIZE, "")}

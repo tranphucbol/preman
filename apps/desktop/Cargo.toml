@@ -90,10 +90,11 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString", "NSUserDefaults"] }
 
-# The title bar and the menu bar GTK draws are painted in the theme's colours (`src/gtk_chrome.rs`).
-# The version Tauri already links, so this adds no crate to the build.
+# The window's title bar, shortcuts and state (`src/linux_window.rs`), and the colours of what GTK
+# draws (`src/gtk_chrome.rs`). The versions Tauri already links, so neither adds a crate.
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
+gtk = { version = "0.18", features = ["v3_24"] }
+webkit2gtk = { version = "2.0", features = ["v2_34"] }
 
 # The workspace's lints, except that `unsafe_code` is `deny` rather than `forbid`: a `forbid` cannot
 # be lifted for one module, and ADR-029 needs exactly one. `main.rs` lifts it on `traffic_lights`

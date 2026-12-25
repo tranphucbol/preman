@@ -17,6 +17,53 @@
 }
 
 /*
+ * The window on Linux (record 141). The desktop draws the shadow around it and the page rounds
+ * its corners: `body` paints nothing, since what it paints covers the whole surface whatever its
+ * shape, and `#main` is cut instead, with all that is fixed inside it. `apps/desktop/src/
+ * gtk_chrome.rs` gives the shadow the same radius.
+ */
+:root[data-corners] body {
+  background: none;
+}
+
+:root[data-corners] #main {
+  background-color: var(--color-canvas);
+}
+
+:root[data-corners="all"] #main {
+  clip-path: inset(0 round 12px);
+}
+
+:root[data-corners="bottom"] #main {
+  clip-path: inset(0 round 0 0 12px 12px);
+}
+
+/* A window without the focus says so in its bar, which has no other way to. */
+:is(#title-bar, .window-strip)[data-unfocused] :is(button, span, svg) {
+  color: var(--color-ink-faint);
+}
+
+/* A window button takes presses over the whole height of the bar, half the gap to the next one
+ * and the padding at the window's edge, so a throw to the corner hits it. */
+.window-buttons > button {
+  position: relative;
+}
+
+.window-buttons > button::before {
+  content: "";
+  position: absolute;
+  inset: calc((var(--spacing-control) - var(--spacing-bar)) / 2) -2px;
+}
+
+.window-buttons:first-child > button:first-child::before {
+  left: -8px;
+}
+
+.window-buttons:last-child > button:last-child::before {
+  right: -8px;
+}
+
+/*
  * The checkbox Electron gets for free. Chromium draws `size-3 accent-accent` as a flat 12px box with
  * a 2px corner, filled with the accent and ticked in a contrasting ink when checked; WebKit keeps
  * its own glossy, rounded control and honours neither. So the page draws Chromium's box itself,

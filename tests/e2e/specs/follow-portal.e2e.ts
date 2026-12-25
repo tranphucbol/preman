@@ -11,8 +11,8 @@ import { prepare } from "../wdio.conf.js";
 
 // Following the system for real (record 140): the app reads a desktop portal, with nothing standing
 // in for the system inside it. `follow-system.e2e.ts` has what a person sees of it.
-const DARK = { id: "preman-dark", canvas: "#0e1016", frame: "#20232c", window: "rgb(32,35,44)", mode: "dark" };
-const LIGHT = { id: "preman-light", canvas: "#fbfcff", frame: "#e5e7ed", window: "rgb(229,231,237)", mode: "light" };
+const DARK = { id: "preman-dark", canvas: "#0e1016", frame: "#20232c", titleBar: "rgb(32,35,44)", mode: "dark" };
+const LIGHT = { id: "preman-light", canvas: "#fbfcff", frame: "#e5e7ed", titleBar: "rgb(229,231,237)", mode: "light" };
 type Painted = typeof DARK;
 // The kept single theme is the light one: whatever fails to read the portal paints light.
 const PREFERENCES = { themeId: LIGHT.id, followSystem: true, lightThemeId: LIGHT.id, darkThemeId: DARK.id };
@@ -20,8 +20,8 @@ const STATE_VERSION = 1;
 const STATE_FILE = "state.json";
 const PING = '[role=treeitem][data-node-id$="/Ping.request.yaml"]';
 const EDITOR = "[data-editor='json-template'] .cm-editor";
-/** In the menu bar, right of its last menu. */
-const MENU_BAR = { fromRight: 12, fromTop: 6 };
+/** In the bar, above its last button. */
+const BAR = { fromRight: 12, fromTop: 6 };
 const RGB_BYTES = 3;
 /** Longer than a change that was announced takes to arrive. */
 const QUIET_MS = 1_000;
@@ -59,13 +59,13 @@ function focus(pid: number | undefined): void {
   command("xdotool", "windowactivate", "--sync", windowOf(pid));
 }
 
-/** The colour on the display in the menu bar, which GTK draws and no page can read. */
-function menuBar(): string {
+/** The colour on the display in the bar the page draws. */
+function bar(): string {
   // Not xdotool's geometry, which counts the window manager's title bar twice.
   const info = command("xwininfo", "-id", windowOf(app.child.pid));
   const measured = (label: string): number => Number(info.match(new RegExp(`${label}: +(-?\\d+)`))?.[1]);
-  const x = measured("Absolute upper-left X") + measured("Width") - MENU_BAR.fromRight;
-  const y = measured("Absolute upper-left Y") + MENU_BAR.fromTop;
+  const x = measured("Absolute upper-left X") + measured("Width") - BAR.fromRight;
+  const y = measured("Absolute upper-left Y") + BAR.fromTop;
   const grab = ["-f", "x11grab", "-draw_mouse", "0", "-video_size", "2x2", "-i", `${process.env.DISPLAY}+${x},${y}`];
   const one = ["-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"];
   const result = spawnSync("ffmpeg", ["-loglevel", "error", ...grab, ...one]);
@@ -82,10 +82,10 @@ async function waitFor(what: string, read: () => string | Promise<string>, wante
     });
 }
 
-async function windowBackground(): Promise<string> {
+async function titleBar(): Promise<string> {
   const held: unknown = await browser.execute(() => {
     const page = window as unknown as { __TAURI__: { core: { invoke: (command: string) => Promise<string> } } };
-    return page.__TAURI__.core.invoke("e2e_window_background");
+    return page.__TAURI__.core.invoke("e2e_title_bar_background");
   });
   return String(held);
 }
@@ -102,16 +102,26 @@ function editor(): Promise<string> {
   }, EDITOR);
 }
 
+/** The names of the bar's controls from left to right. */
+function controls(): Promise<string> {
+  return browser.execute(() =>
+    [...document.querySelectorAll("#title-bar button")]
+      .sort((one, other) => one.getBoundingClientRect().x - other.getBoundingClientRect().x)
+      .map((button) => button.getAttribute("aria-label") ?? button.id)
+      .join(),
+  );
+}
+
 function canvas(): Promise<string> {
   return browser.execute(() => document.documentElement.style.getPropertyValue("--color-canvas").trim());
 }
 
-/** The page's tokens, its editor, the menu bar and the window's background, all in one theme. */
+/** The page's tokens, its editor, the bar and the title bar GTK holds, all in one theme. */
 async function expectPainted(theme: Painted): Promise<void> {
   await waitFor("the page's canvas", canvas, theme.canvas);
   await waitFor("the editor being dark", async () => String((await editor()) === darkEditor), String(theme === DARK));
-  await waitFor("the menu bar", menuBar, theme.frame);
-  await waitFor("the window's background", windowBackground, theme.window);
+  await waitFor("the bar", bar, theme.frame);
+  await waitFor("the title bar GTK holds", titleBar, theme.titleBar);
 }
 
 const onLinux = process.platform === "linux" ? describe : describe.skip;
@@ -168,6 +178,13 @@ onLinux("following the desktop portal", () => {
     await browser.$("#close-settings").click();
     await browser.$(EDITOR).waitForDisplayed();
     await expectPainted(DARK);
+  });
+
+  it("givenAPortalThatPlacesTheButtons_whenItStartsAndWhenItChanges_thenTheBarFollows", async () => {
+    const between = "Menu (F10),workspace-picker,Settings";
+    await waitFor("the bar", controls, `Close window,${between},Minimize,Maximize`);
+    await portal.placeButtons(["maximize", "minimize"], ["close"]);
+    await waitFor("the bar", controls, `Maximize,Minimize,${between},Close window`);
   });
 
   it("givenAChangeNobodyAnnounced_whenTheWindowGetsTheFocus_thenItIsRead", async () => {

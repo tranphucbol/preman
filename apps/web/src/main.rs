@@ -57,6 +57,7 @@ mod pair_preview;
 mod palette;
 mod past_responses;
 mod persist;
+mod pointer;
 mod popover;
 mod proto_chip;
 mod proto_failure;
@@ -86,6 +87,7 @@ mod token_box;
 mod update;
 mod variables_pane;
 mod virtual_rows;
+mod window_bar;
 mod workspace;
 
 fn main() {

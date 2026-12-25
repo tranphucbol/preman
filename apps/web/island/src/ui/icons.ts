@@ -105,6 +105,10 @@ export {
   // Reformat the body, by indenting it. Not the braces: those are the JSON they act on, and a
   // toolbar whose button is the content's own glyph reads as a label rather than as a verb.
   TextIndent as FormatIcon,
+  // The two the bar on Linux adds (record 141): the menu's button, and Maximize, which turns into
+  // the stacked pair of Duplicate while the window is maximized.
+  List as MenuIcon,
+  Square as MaximizeIcon,
   Trash as DeleteIcon,
   Warning as WarningIcon,
   X as CloseIcon,

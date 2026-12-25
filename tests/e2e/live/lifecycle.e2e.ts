@@ -8,6 +8,7 @@ import { expect } from "@wdio/globals";
 import { remote } from "webdriverio";
 
 import { BINARY, launch, PROFILE_ENV, throwawayProfile, type Launched } from "../launch.js";
+import { MONITORS, onTwoMonitors } from "../two-monitors.js";
 import { prepare } from "../wdio.conf.js";
 import { SHARED_ROOT_ENV, sharedProtoRoot, WORKSPACE_ENV, workspaceCopy } from "../wdio.live.conf.js";
 
@@ -30,6 +31,15 @@ const PING_METHOD = "test.echo.EchoService.Ping";
 const PERSIST_TIMEOUT_MS = 5_000;
 const EXIT_TIMEOUT_MS = 10_000;
 const MOVED = { x: 120, y: 90, width: 1100, height: 760 };
+// Longer than REST in linux_window.rs, which stores a size only once it has rested.
+const BOUNDS_REST_MS = 400;
+// On the second monitor, and wider than the first. It hangs over the edge of both, or its place alone
+// would keep its size (record 141).
+const ON_THE_SECOND = { x: MONITORS.first.width + 220, y: 50, width: MONITORS.first.width + 220, height: 1000 };
+/** GTK's own border where nothing composites the screen. */
+const BORDER_PX = 5;
+/** Of a monitor that is not there any more: no screen these suites run on has the room. */
+const TOO_LARGE = { x: 0, y: 0, width: 6000, height: 4000 };
 const RECORDED_BOUNDS = { x: 153, y: 110, width: 1080, height: 700 };
 const MENU_RETRY_MS = 500;
 // HOST_RESPAWN_LIMIT in hosts.ts and hosts.rs.
@@ -98,6 +108,17 @@ async function invoke<T>(browser: Browser, command: string, args: Record<string,
     args,
   );
   return value as T | null;
+}
+
+/** Moves and sizes the window, and waits until it is there. */
+async function moveTo(browser: Browser, asked: typeof MOVED): Promise<void> {
+  await invoke(browser, "e2e_set_bounds", asked);
+  let now: unknown = null;
+  await browser
+    .waitUntil(async () => (now = await invoke(browser, "e2e_bounds")) && JSON.stringify(now) === JSON.stringify(asked))
+    .catch(() => {
+      throw new Error(`the window is at ${JSON.stringify(now)}, not ${JSON.stringify(asked)}`);
+    });
 }
 
 async function waitForTree(browser: Browser, count = FIXTURE_ROW_COUNT): Promise<void> {
@@ -180,7 +201,7 @@ describe("the app's lifecycle and the data it keeps", () => {
     await browser.$(`${ROW_SELECTOR}[data-node-id="${NESTED_ID}"]`).click();
     await browser.keys("ArrowLeft");
     await expect(browser.$(`${ROW_SELECTOR}[data-node-id="${NESTED_ID}"]`)).toHaveAttribute("aria-expanded", "false");
-    await invoke(browser, "e2e_set_bounds", MOVED);
+    await moveTo(browser, MOVED);
     // Two steps of the sidebar's divider, from the keyboard as `react-resizable-panels` takes it.
     await browser.execute((selector: string) => {
       document.querySelector<HTMLElement>(selector)?.focus();
@@ -231,6 +252,69 @@ describe("the app's lifecycle and the data it keeps", () => {
     expect(await invoke(again, "e2e_bounds")).toEqual(MOVED);
     const share = Number(await again.$("#sidebar").getAttribute("data-share"));
     expect(Math.abs(share - WIDENED_SIDEBAR)).toBeLessThan(SHARE_SLACK);
+  });
+
+  it("givenAMaximisedWindow_whenQuitAndRelaunched_thenItOpensAsItWasBefore", async function () {
+    // Elsewhere the maximised size is what is stored, as it always was.
+    if (process.platform !== "linux") this.skip();
+    const profile = throwawayProfile();
+    const first = await start({ [PROFILE_ENV]: profile, [WORKSPACE_ENV]: workspaceCopy() });
+    await waitForTree(first.browser);
+    await moveTo(first.browser, MOVED);
+    await expect(first.browser.$("aria/Maximize")).toBeDisplayed();
+    // The size has to rest before the desktop takes the window (record 141).
+    await first.browser.pause(BOUNDS_REST_MS);
+    await invoke(first.browser, "control_window", { action: "maximise" });
+    await expect(first.browser.$("aria/Restore")).toBeDisplayed();
+    await quit(first);
+    expect(readState(profile).window).toEqual(MOVED);
+
+    const second = await start({ [PROFILE_ENV]: profile });
+    await waitForTree(second.browser);
+    expect(await invoke(second.browser, "e2e_bounds")).toEqual(MOVED);
+  });
+
+  it("givenAWindowStoredOnTheLargerOfTwoMonitors_whenLaunched_thenTheSmallerOneDoesNotLimitIt", async function () {
+    if (process.platform !== "linux") this.skip();
+    const profile = throwawayProfile();
+    writeFileSync(join(profile, STATE_FILE), JSON.stringify({ version: 1, window: ON_THE_SECOND }));
+    await onTwoMonitors(async () => {
+      const app = await start({ [PROFILE_ENV]: profile, [WORKSPACE_ENV]: workspaceCopy() });
+      await waitForTree(app.browser);
+      const width = await app.browser.execute(() => window.innerWidth);
+      expect(width).toBeGreaterThanOrEqual(ON_THE_SECOND.width - 2 * BORDER_PX);
+      await quit(app);
+    });
+  });
+
+  it("givenAWindowStoredLargerThanTheScreen_whenLaunchedAndQuit_thenItFitsAndTheStoredSizeStays", async function () {
+    // The size is there again the day its monitor is (record 141).
+    if (process.platform !== "linux") this.skip();
+    const profile = throwawayProfile();
+    writeFileSync(join(profile, STATE_FILE), JSON.stringify({ version: 1, window: TOO_LARGE }));
+    const app = await start({ [PROFILE_ENV]: profile, [WORKSPACE_ENV]: workspaceCopy() });
+    await waitForTree(app.browser);
+    const [width, screen] = await app.browser.execute(() => [window.innerWidth, window.screen.width] as const);
+    expect(width).toBeLessThanOrEqual(screen);
+    await quit(app);
+    const { width: storedWidth, height: storedHeight } = readState(profile).window as typeof TOO_LARGE;
+    expect([storedWidth, storedHeight]).toEqual([TOO_LARGE.width, TOO_LARGE.height]);
+  });
+
+  it("givenTheVariableForTheSystemTitleBar_whenLaunched_thenTheDesktopDrawsItAndTheSettingStays", async function () {
+    // The way back for someone whose desktop shows no usable bar (record 141).
+    if (process.platform !== "linux") this.skip();
+    const { browser } = await start({
+      [PROFILE_ENV]: throwawayProfile(),
+      [WORKSPACE_ENV]: workspaceCopy(),
+      PREMAN_SYSTEM_TITLE_BAR: "1",
+    });
+    await waitForTree(browser);
+    await expect(browser.$("#app-menu")).toBeDisplayed();
+    await expect(browser.$(".window-buttons")).not.toBeExisting();
+    await browser.$("#open-settings").click();
+    await browser.$("#settings-tab-appearance").click();
+    await expect(browser.$("#system-title-bar")).not.toBeChecked();
   });
 
   it("givenAnElectronProfile_whenLaunched_thenItsWorkspacesSessionAndWindowAreRead", async () => {
