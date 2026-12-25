@@ -18,6 +18,7 @@ use crate::model::import::{
 };
 use crate::session::{Failure, SessionStore};
 use crate::shell::{AppearanceStore, FIELD};
+use crate::window_bar::Scrim;
 use crate::workspace::WorkspaceStore;
 
 const OVERLAY: &str = "scrim-enter fixed inset-0 z-menu bg-black/50";
@@ -157,7 +158,7 @@ fn ImportFlow(parent_id: Option<String>) -> Element {
     let current = preview();
     let allowed = can_import(&current, &target(), busy);
     rsx! {
-        div { class: OVERLAY, onclick: move |_| dismiss() }
+        Scrim { class: OVERLAY, onclick: move |()| dismiss() }
         div {
             id: "import-pane",
             role: "dialog",

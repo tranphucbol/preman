@@ -49,6 +49,16 @@ pub fn record(name: &str, value: f64) {
     }
 }
 
+/// Writes `data-<name>` on the root element, for the stylesheet.
+pub fn mark(name: &str, value: &str) {
+    if let Some(root) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.document_element())
+    {
+        let _ = root.set_attribute(&format!("data-{name}"), value);
+    }
+}
+
 /// Focuses the first element `selector` matches, if any.
 pub fn focus(selector: &str) {
     if let Some(element) = web_sys::window()
@@ -60,6 +70,76 @@ pub fn focus(selector: &str) {
     }
 }
 
+/// What the keyboard writes into, and where in it.
+pub struct Focused {
+    element: web_sys::HtmlElement,
+    /// Of an editor only: a field keeps its own selection, and an editor given the focus back
+    /// without one starts over at its first character.
+    selected: Option<[(web_sys::Node, u32); 2]>,
+}
+
+/// What the keyboard writes into now, to give the focus back to it.
+pub fn focused() -> Option<Focused> {
+    let window = web_sys::window()?;
+    let element: web_sys::HtmlElement = window.document()?.active_element()?.dyn_into().ok()?;
+    let selected = window
+        .get_selection()
+        .ok()
+        .flatten()
+        .filter(|_| element.is_content_editable())
+        .and_then(|selection| {
+            Some([
+                (selection.anchor_node()?, selection.anchor_offset()),
+                (selection.focus_node()?, selection.focus_offset()),
+            ])
+        });
+    Some(Focused { element, selected })
+}
+
+impl Focused {
+    pub fn restore(self) {
+        let _ = self.element.focus();
+        if let Some([(anchor, from), (focus, to)]) = self.selected
+            && let Some(selection) = web_sys::window().and_then(|window| window.get_selection().ok().flatten())
+        {
+            let _ = selection.set_base_and_extent(&anchor, from, &focus, to);
+            // The browser tells of the change a moment later. CodeMirror believes it has no
+            // selection until then, and an Edit command that comes first cuts nothing.
+            if let Some(document) = self.element.owner_document()
+                && let Ok(changed) = web_sys::Event::new("selectionchange")
+            {
+                let _ = document.dispatch_event(&changed);
+            }
+        }
+    }
+}
+
+/// Asks an editor that has the focus to undo or redo (`historyUndo`, `historyRedo`), and says whether
+/// it did. CodeMirror keeps its own history: the browser's knows nothing of a cut the editor made.
+pub fn ask_editor(input_type: &str) -> bool {
+    let init = web_sys::InputEventInit::new();
+    init.set_input_type(input_type);
+    init.set_bubbles(true);
+    init.set_cancelable(true);
+    web_sys::window()
+        .and_then(|window| window.document()?.active_element())
+        .zip(web_sys::InputEvent::new_with_event_init_dict("beforeinput", &init).ok())
+        .is_some_and(|(element, event)| {
+            let _ = element.dispatch_event(&event);
+            event.default_prevented()
+        })
+}
+
+/// How [`platform`] starts on a Mac.
+pub const MAC: &str = "Mac";
+
+/// The system the page runs on, as the webview names it: `MacIntel`, `Linux x86_64` or `Win32`.
+pub fn platform() -> String {
+    web_sys::window()
+        .and_then(|window| window.navigator().platform().ok())
+        .unwrap_or_default()
+}
+
 /// Clicks the element when it is a closed combobox, so its list opens as a press would open it.
 pub fn open_combobox(selector: &str) {
     if let Some(element) = query(selector)
@@ -68,6 +148,27 @@ pub fn open_combobox(selector: &str) {
         .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
     {
         element.click();
+    }
+}
+
+/// Whether a dialog holds the page, so nothing behind it may open.
+pub fn modal_is_open() -> bool {
+    query("[aria-modal=true]").is_some()
+}
+
+/// An open menu, or an open pick list: the one that follows the layer that catches presses outside.
+const POPOVER: &str = "[role=menu], .fixed.inset-0.z-menu ~ [role=listbox]";
+
+/// Closes the menu or the list that is open, by the key each of them answers itself.
+pub fn close_popover() {
+    let options = web_sys::KeyboardEventInit::new();
+    options.set_key("Escape");
+    options.set_bubbles(true);
+    options.set_cancelable(true);
+    if let Some(open) = query(POPOVER)
+        && let Ok(event) = web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &options)
+    {
+        let _ = open.dispatch_event(&event);
     }
 }
 

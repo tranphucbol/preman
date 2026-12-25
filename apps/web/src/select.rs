@@ -15,6 +15,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use crate::controls::Tier;
 use crate::dom;
 use crate::icons::{self, ICON_SIZE, glyph};
+use crate::pointer::{self, Pointer};
 use crate::popover::{self, Align, Anchor, PROBE_CLASS, Rect, SELECT_PADDING_PX};
 
 /// The trigger's resting classes, Radix's states included.
@@ -161,31 +162,6 @@ impl Typeahead {
 
     fn active(&self, now: f64) -> bool {
         !self.typed.is_empty() && now - self.at <= TYPEAHEAD_RESET_MS
-    }
-}
-
-/// Whose the highlight is. A list that a key scrolls slides its rows under a pointer at rest, and
-/// the browser then reports a leave and a move the hand never made: they must not take the
-/// highlight from the row Enter is about to pick.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Pointer {
-    at: Option<(f64, f64)>,
-    /// A key placed the highlight since the pointer last moved.
-    keyed: bool,
-}
-
-impl Pointer {
-    /// Whether an event at `point` came from the hand. Without a key every event counts, so the
-    /// wheel still highlights the row it brings under the pointer.
-    fn leads(self, point: (f64, f64)) -> bool {
-        !self.keyed || self.at.is_some_and(|at| at != point)
-    }
-
-    fn moved(self, point: (f64, f64)) -> Self {
-        Self {
-            at: Some(point),
-            keyed: !self.leads(point),
-        }
     }
 }
 
@@ -574,10 +550,7 @@ fn SelectList(
                         "data-disabled": choice.disabled.then_some(""),
                         "data-highlighted": (*highlighted.read() == Some(at)).then_some(""),
                         onpointermove: move |event| {
-                            let point = event.client_coordinates().to_tuple();
-                            let before = *pointer.peek();
-                            pointer.set(before.moved(point));
-                            if !before.leads(point) {
+                            if !pointer::hand_moved(pointer, &event) {
                                 return;
                             }
                             let current = *highlighted.peek();
@@ -586,7 +559,7 @@ fn SelectList(
                             }
                         },
                         onpointerleave: move |event| {
-                            if pointer.peek().leads(event.client_coordinates().to_tuple()) {
+                            if pointer::hand_left(pointer, &event) {
                                 highlighted.set(None);
                             }
                         },
@@ -711,35 +684,6 @@ mod tests {
         assert_eq!(step_shown(&choices, &shown, Some(2), true), Some(3));
         assert_eq!(step_shown(&choices, &shown, Some(3), true), Some(3));
         assert_eq!(step_shown(&choices, &[], None, true), None);
-    }
-
-    #[test]
-    fn given_rows_a_key_scrolled_under_a_resting_pointer_when_it_reports_then_the_highlight_stays() {
-        let rest = (600.0, 369.0);
-        let opened = Pointer::default();
-        assert!(opened.leads(rest));
-
-        let keyed = Pointer {
-            keyed: true,
-            ..opened.moved(rest)
-        };
-        assert!(!keyed.leads(rest));
-        assert!(!keyed.moved(rest).leads(rest));
-
-        let first_seen_after_a_key = Pointer { at: None, keyed: true };
-        assert!(!first_seen_after_a_key.leads(rest));
-        assert!(!first_seen_after_a_key.moved(rest).leads(rest));
-    }
-
-    #[test]
-    fn given_a_key_placed_the_highlight_when_the_pointer_moves_then_it_leads_again() {
-        let keyed = Pointer {
-            at: Some((600.0, 369.0)),
-            keyed: true,
-        };
-        let point = (600.0, 370.0);
-        assert!(keyed.leads(point));
-        assert!(keyed.moved(point).leads(point));
     }
 
     #[test]

@@ -53,5 +53,10 @@ RUN curl -sSfL "https://github.com/DioxusLabs/dioxus/releases/download/v${DX_VER
 ARG BUN_VERSION=1.4.4
 RUN npm install -g "bun@${BUN_VERSION}"
 
+# A display of two monitors, which Xvfb cannot be (two-monitors.ts).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils \
+  && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /work
 ENTRYPOINT ["/work/tests/e2e/docker/entrypoint.sh"]

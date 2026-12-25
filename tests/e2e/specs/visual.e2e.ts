@@ -18,7 +18,7 @@ const HTTP_NODES = 10;
 const FIXTURE_ROW_COUNT = 7;
 const BAR = "[role=search][aria-label=Find]";
 const PARAM_BOX = "input[type=checkbox][aria-label='Include page']";
-const SHOW_REPLACE = "button[aria-label='Replace (⌘⌥F)']";
+const SHOW_REPLACE = "button[aria-label^='Replace (']";
 
 // Off unless asked for: before/after pictures for the handoff, cropped by the rect saved beside.
 const OUTPUT_DIR = process.env.PREMAN_SCREENSHOT_DIR;

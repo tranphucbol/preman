@@ -7,6 +7,7 @@ use dioxus::prelude::*;
 use crate::controls::{Tier, Variant, button_class};
 use crate::model::palette::{ProtoFailure, RowAction};
 use crate::open_file::use_line_editor;
+use crate::shortcuts;
 
 const BLOCK_CLASS: &str = "rounded-sm border border-danger/30 bg-danger/10 px-2 py-1.5 select-text";
 const MESSAGE_CLASS: &str = "font-mono text-xs break-words whitespace-pre-wrap text-danger";
@@ -105,7 +106,7 @@ fn ActionButton(
             onmousedown: move |event| event.prevent_default(),
             onclick: move |_| on_action.call(action),
             {children}
-            span { class: KEYS_CLASS, "{action.keys()}" }
+            span { class: KEYS_CLASS, {shortcuts::shown(action.keys())} }
         }
     }
 }

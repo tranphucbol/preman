@@ -31,6 +31,7 @@ use crate::model::flow::write::{WriteTable, write_table};
 use crate::model::tree::Tree;
 use crate::session::SessionStore;
 use crate::shell::{AppearanceStore, FIELD};
+use crate::shortcuts;
 use crate::workspace::WorkspaceStore;
 use crate::{bridge, dom};
 
@@ -1322,7 +1323,7 @@ fn LastRun(node: String, type_id: String) -> Element {
     let replayed = state.replayed.read();
     let file = state.node_id.read();
     let Some(run) = shown_run(&runs, &replayed, &state.pick.read(), &file) else {
-        return hint("No run yet. Run the flow with Cmd+Enter.");
+        return hint(&shortcuts::shown("No run yet. Run the flow with Cmd+Enter."));
     };
     let fold = match *state.scrub.read() {
         Some(seq) => run.at(seq),

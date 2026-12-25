@@ -4,26 +4,37 @@
 //! page acts on is sent to it as a `menu` event carrying the item's id. The View menu's reload and
 //! zoom items are the shell's too, standing in for Electron's `viewMenu` role. Check for Updates…
 //! is both: the shell starts the check (`updates.rs`) and the page opens Settings to show it.
+//!
+//! On Linux there is no menu bar: the page draws the same menus behind one button, from
+//! `protocol::window`'s list, and `linux_window.rs` binds their shortcuts (record 141).
 
+#[cfg(not(target_os = "linux"))]
 use tauri::menu::{Menu, MenuItemBuilder, Submenu, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Runtime};
 
 pub const MENU_EVENT: &str = "menu";
+#[cfg(not(target_os = "linux"))]
 pub const SETTINGS: &str = "settings";
 pub const CHECK_FOR_UPDATES: &str = "check-for-updates";
 pub const OPEN_WORKSPACE: &str = "open-workspace";
+#[cfg(not(target_os = "linux"))]
 const CREATE_WORKSPACE: &str = "create-workspace";
+#[cfg(not(target_os = "linux"))]
 const MIGRATE_POSTMAN: &str = "migrate-postman";
+#[cfg(not(target_os = "linux"))]
 const IMPORT_COMMAND: &str = "import-command";
+#[cfg(not(target_os = "linux"))]
 const COPY_COMMAND: &str = "copy-command";
 pub const RELOAD: &str = "reload";
 pub const FORCE_RELOAD: &str = "force-reload";
 pub const TOGGLE_DEVTOOLS: &str = "toggle-devtools";
+#[cfg(not(target_os = "linux"))]
 const TOGGLE_BESIDE: &str = "toggle-beside";
 pub const RESET_ZOOM: &str = "reset-zoom";
 pub const ZOOM_IN: &str = "zoom-in";
 pub const ZOOM_OUT: &str = "zoom-out";
 
+#[cfg(not(target_os = "linux"))]
 fn file_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Submenu<R>> {
     let item = |id: &str, text: &str| MenuItemBuilder::with_id(id, text).build(app);
     let open = MenuItemBuilder::with_id(OPEN_WORKSPACE, "Open Workspace…")
@@ -59,12 +70,14 @@ fn file_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Submenu<R>> {
     builder.build()
 }
 
+#[cfg(not(target_os = "linux"))]
 fn settings_item<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::menu::MenuItem<R>> {
     MenuItemBuilder::with_id(SETTINGS, "Settings…")
         .accelerator("CmdOrCtrl+,")
         .build(app)
 }
 
+#[cfg(not(target_os = "linux"))]
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let menu = Menu::new(app)?;
     if cfg!(target_os = "macos") {
@@ -103,6 +116,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 
 /// Electron's `viewMenu` role: reload, the developer tools where the build has them, zoom, and
 /// full screen. Tauri has no such role, so the items are the shell's own (`main.rs`'s `on_menu`).
+#[cfg(not(target_os = "linux"))]
 fn view_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Submenu<R>> {
     let item = |id: &str, text: &str, keys: &str| MenuItemBuilder::with_id(id, text).accelerator(keys).build(app);
     let builder = SubmenuBuilder::new(app, "View")
@@ -147,8 +161,8 @@ pub fn zoom_factor(level: f64) -> f64 {
 }
 
 /// The menu bar as text, for the e2e suite to compare with Electron's template.
-#[cfg(feature = "e2e")]
-pub fn describe<R: Runtime>(bar: &Menu<R>) -> Vec<(String, Vec<String>)> {
+#[cfg(all(feature = "e2e", not(target_os = "linux")))]
+pub fn describe<R: Runtime>(app: &AppHandle<R>) -> Vec<(String, Vec<String>)> {
     use tauri::menu::MenuItemKind;
     let text = |item: &MenuItemKind<R>| -> String {
         let (text, enabled) = match item {
@@ -165,6 +179,9 @@ pub fn describe<R: Runtime>(bar: &Menu<R>) -> Vec<(String, Vec<String>)> {
             _ => text,
         }
     };
+    let Some(bar) = app.menu() else {
+        return Vec::new();
+    };
     bar.items()
         .unwrap_or_default()
         .iter()
@@ -175,6 +192,18 @@ pub fn describe<R: Runtime>(bar: &Menu<R>) -> Vec<(String, Vec<String>)> {
             )),
             _ => None,
         })
+        .collect()
+}
+
+/// The same of the menus the page draws.
+#[cfg(all(feature = "e2e", target_os = "linux"))]
+pub fn describe<R: Runtime>(_: &AppHandle<R>) -> Vec<(String, Vec<String>)> {
+    use protocol::window::{MENUS, MenuLine};
+    let text = |line: &MenuLine| if line.id.is_empty() { SEPARATOR_TEXT } else { line.label }.to_owned();
+    let has = |line: &&MenuLine| cfg!(debug_assertions) || line.id != TOGGLE_DEVTOOLS;
+    MENUS
+        .iter()
+        .map(|(menu, lines)| ((*menu).to_owned(), lines.iter().filter(has).map(text).collect()))
         .collect()
 }
 

@@ -32,6 +32,7 @@ use crate::model::tabs::{SubTab, SubTabEntry};
 use crate::request_editor::{NO_SETTINGS, SAVE_LABEL, SAVED_LABEL, apply};
 use crate::session::SessionStore;
 use crate::shell::AppearanceStore;
+use crate::shortcuts;
 use crate::workspace::WorkspaceStore;
 
 pub const KAFKA_PRODUCER_SUB_TABS: [SubTabEntry; 6] = [
@@ -178,7 +179,7 @@ pub fn KafkaRequestBar(node_id: String, data: Value, dirty: bool) -> Element {
             }
             IconButton {
                 id: "request-save",
-                label: if dirty { SAVE_LABEL } else { SAVED_LABEL },
+                label: if dirty { shortcuts::shown(SAVE_LABEL) } else { SAVED_LABEL.into() },
                 disabled: !dirty,
                 onclick: {
                     let node_id = node_id.clone();

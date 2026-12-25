@@ -18,6 +18,7 @@ use crate::method::{GRPC_LABEL, KAFKA_CLASS, REDIS_CLASS, REDIS_LABEL, UNSUPPORT
 use crate::model::tabs::Tab;
 use crate::popover::{Align, Anchor};
 use crate::session::{Ask, SessionStore};
+use crate::window_bar::Scrim;
 use crate::workspace::WorkspaceStore;
 
 // The underline is drawn, not slid: the strip animates never (design-system.md, "Motion"), and a
@@ -508,7 +509,7 @@ pub fn CloseConfirm(confirm: Signal<Option<String>>) -> Element {
         focus_active();
     };
     rsx! {
-        div { class: OVERLAY, onclick: move |_| dismiss() }
+        Scrim { class: OVERLAY, onclick: move |()| dismiss() }
         div {
             id: "close-confirm",
             class: DIALOG,

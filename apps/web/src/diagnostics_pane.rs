@@ -546,19 +546,13 @@ pub fn ResourcesSection() -> Element {
             div { id: "resources-notes", class: "flex max-w-prose flex-col gap-1 text-2xs text-ink-faint",
                 p { {LOAD_LEGEND} }
                 p { {MEMORY_CAVEAT} }
-                if is_mac() {
+                if dom::platform().starts_with(dom::MAC) {
                     p { {WEBKIT_CAVEAT} }
                 }
             }
             }
         }
     }
-}
-
-fn is_mac() -> bool {
-    web_sys::window()
-        .and_then(|window| window.navigator().platform().ok())
-        .is_some_and(|platform| platform.starts_with("Mac"))
 }
 
 /// `ui/Sparkline.tsx`: one `currentColor` stroke over its own wash, so one class colours both.

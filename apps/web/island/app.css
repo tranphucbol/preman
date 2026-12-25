@@ -448,9 +448,9 @@
   }
 
   /* The modal is the one surface that is not anchored to anything, so it is the one that may scale
-   * from its own centre — and it already carries a centring transform, which is why the scale is
-   * composed into that string instead of declared beside it. Getting this wrong launches the dialog
-   * from the middle of the screen and slides it into place. */
+   * from its own centre. Tailwind centres it with the `translate` property, which stays in force
+   * beside `transform`, so the starting style holds the scale alone: a translate in it as well
+   * launches the dialog from half its size up and to the left and slides it into place. */
   .modal-enter {
     transition:
       opacity var(--duration-modal) var(--ease-out),
@@ -458,7 +458,7 @@
 
     @starting-style {
       opacity: 0;
-      transform: translate(-50%, -50%) scale(0.98);
+      transform: scale(0.98);
     }
   }
 

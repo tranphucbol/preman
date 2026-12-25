@@ -7,6 +7,22 @@ in the other on its next read. [Install](install.md#the-desktop-app) covers gett
 Windows or Linux. Shortcuts below are written for macOS; on Windows and Linux `Cmd` (`⌘`) is `Ctrl`
 and `Option` (`⌥`) is `Alt`.
 
+## The window on Linux
+
+On Linux preman draws one bar. Its menu button holds **File**, **Edit**, **View** and **Window**; `F10`
+or `Alt` opens it too. Drag the bar to move the window, double-click it to do what your desktop does on
+a title bar, and right-click it for the desktop's window menu. The window's buttons are in the order and
+on the side your desktop uses, and follow it when that changes.
+
+To get the desktop's own title bar back, open **Settings → Appearance** and turn on **Use the system
+title bar**. It applies at once, and preman's bar with the menu button stays below it. If the bar cannot
+be used, start preman with `PREMAN_SYSTEM_TITLE_BAR=1`. If the page stops answering or crashes, the
+desktop's title bar comes by itself; `Ctrl+R` loads the page again.
+
+Two limits: a finger cannot move the window by the bar, and GNOME does not tile preman to half of a
+screen narrower than 1800 px
+([record 141](../decisions/141-one-bar-on-linux-drawn-by-the-page.md)).
+
 ## Workspaces
 
 The app can create an empty workspace, named from the workspace dropdown, the File menu or the
@@ -269,8 +285,8 @@ the environment, with the value before and after, and whether it was saved. See 
 **Settings…** (`⌘,`) is in the app menu on macOS and the File menu elsewhere. It opens on
 **Appearance** each time, and the arrow keys move between views in its side list:
 
-- **Preferences**: **Appearance** (themes, density, fonts, where alerts appear, and whether SQL
-  requests show **SQL** or the database's logo), **Protos**
+- **Preferences**: **Appearance** (themes, density, fonts, where alerts appear, whether SQL
+  requests show **SQL** or the database's logo, and on Linux the title bar), **Protos**
   (where a declared proto path is found on this machine), **MCP** (the server agents call; see
   [Agents over MCP](mcp.md)) and **History** (see [History](history.md)).
   Turn on **Follow the system's light or dark mode** there to choose a light and a dark theme;
@@ -315,6 +331,9 @@ Appearance** and change **Alerts** ([record 097](../decisions/097-window-notices
 | `F2`                    | Rename the selected flow or flow folder                 |
 | `⌘R`, `⌘⇧R`             | Reload the window, force reload                         |
 | `⌘0`, `⌘=`, `⌘-`        | Actual size, zoom in, zoom out                          |
+| `F10` or `Alt`          | On Linux: open the menu                                 |
+| `F11`                   | On Linux: full screen                                   |
+| `Ctrl+Q`                | On Linux: quit                                          |
 | `⌘F`                    | In an editor: find                                      |
 | `⌥⌘F`                   | In an editable editor: find and replace                 |
 | `⇧⌥F`                   | In a SQL query: format it, or the selection             |

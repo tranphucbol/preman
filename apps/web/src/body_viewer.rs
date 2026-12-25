@@ -21,6 +21,7 @@ use crate::model::body::{
     view_start, view_text, viewer_language,
 };
 use crate::shell::AppearanceStore;
+use crate::shortcuts;
 
 const NO_BODY_HINT: &str = "This request returned no body.";
 const SEARCH_HINT: &str = "Find (⌘F)";
@@ -267,7 +268,7 @@ pub fn BodyViewer(body: ResponseBody, #[props(default)] history: Option<i64>) ->
                     },
                     {glyph(icons::FORMAT, ICON_SIZE, "")}
                 }
-                IconButton { label: SEARCH_HINT, onclick: move |_| find_requests += 1,
+                IconButton { label: shortcuts::shown(SEARCH_HINT), onclick: move |_| find_requests += 1,
                     {glyph(icons::SEARCH, ICON_SIZE, "")}
                 }
                 CopyButton { label: COPY_HINT, read, refusal }

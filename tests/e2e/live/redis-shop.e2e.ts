@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { $, $$, browser, expect } from "@wdio/globals";
 import { REFUSED_PASSWORD, REQUEST_COUNT } from "../redis.js";
-import { MOD, closeAll, closeSettings, open, pick, row, waitForTree } from "../support.js";
+import { MOD, atRest, closeAll, closeSettings, open, pick, row, waitForTree } from "../support.js";
 
 // The Redis workspace of tests/e2e/redis.ts: one collection, a request for each kind of answer.
 const FIXTURE_ROW_COUNT = REQUEST_COUNT + 1;
@@ -250,6 +250,7 @@ describe("a Redis request against a server that holds the shop's keys", () => {
     await $("#create-node").click();
     const dialog = $("#ask-dialog");
     await expect(dialog).toBeDisplayed();
+    await atRest();
     await save("new-request-900-dark");
     const top = await dialog.getLocation("y");
     const height = await dialog.getSize("height");

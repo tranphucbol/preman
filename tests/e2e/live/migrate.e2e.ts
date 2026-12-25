@@ -28,6 +28,8 @@ const SKIPPED = "Adapter/Legacy/Legacy Socket";
 // postman.fetch.test.ts asserts the same counts from the TypeScript migration.
 const COUNT_LINES = ["2 collections", "1 folder", "1 environment", "1 gRPC request", "2 HTTP requests"];
 const RATE_LIMITED_READS = 2;
+/** The window's buttons over what dims the page (window_bar.rs). */
+const STRIP = ".window-strip";
 const RATE_LIMIT_POLL_MS = 50;
 const RATE_LIMITED_NOTICE = "Postman is limiting how fast this workspace can be read";
 // The fixture workspace: two collections and the five items under them.
@@ -165,6 +167,13 @@ describe("migrating a Postman workspace from the window", () => {
     await expect(browser.$("#migrate-rate-limited")).toHaveText(expect.stringContaining(RATE_LIMITED_NOTICE));
     if (SCREENSHOT_DIR !== undefined) {
       await browser.saveScreenshot(join(SCREENSHOT_DIR, "migrate-rate-limited.png"));
+    }
+    // The pane refuses to close while it works, and on Linux the window's buttons are the page's.
+    if (process.platform === "linux") {
+      await browser.$(`${STRIP} [aria-label=Maximize]`).click();
+      await expect(browser.$(`${STRIP} [aria-label=Restore]`)).toBeDisplayed();
+      await expect(browser.$("#migrate-pane")).toHaveAttribute("aria-busy", "true");
+      await browser.$(`${STRIP} [aria-label=Restore]`).click();
     }
 
     await expect(browser.$("#migrate-report")).toHaveText(expect.stringContaining(target));

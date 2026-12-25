@@ -78,6 +78,8 @@ pub struct Boot {
     pub title_bar_gutter: f64,
     /// Where the dividers were left at the last launch.
     pub layout: protocol::session::Layout,
+    /// On Linux only, where the page draws the window's buttons and its menu.
+    pub frame: Option<protocol::window::Frame>,
 }
 
 #[wasm_bindgen]

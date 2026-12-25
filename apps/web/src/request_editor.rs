@@ -63,6 +63,7 @@ use crate::proto_failure::ProtoFailureView;
 use crate::redis_editor::{REDIS_SUB_TABS, RedisCommandPane, RedisRequestBar, RedisSettings};
 use crate::session::{Ask, Failure, FailureSource, Overlay, SessionStore, open_node, take_theirs};
 use crate::shell::AppearanceStore;
+use crate::shortcuts;
 use crate::sql_editor::{SQL_SUB_TABS, SqlQueryPane, SqlRequestBar, SqlSettings};
 use crate::token_box::{Anchor, ClickedToken, TokenBox};
 use crate::workspace::WorkspaceStore;
@@ -502,7 +503,7 @@ pub fn GroupEditor(node_id: String, collection: bool) -> Element {
                 div { class: "ml-auto",
                     IconButton {
                         id: "group-save",
-                        label: if dirty { SAVE_LABEL } else { SAVED_LABEL },
+                        label: if dirty { shortcuts::shown(SAVE_LABEL) } else { SAVED_LABEL.into() },
                         disabled: !dirty,
                         onclick: {
                             let node_id = node_id.clone();
@@ -808,7 +809,7 @@ fn RequestBar(node_id: String, data: Value, dirty: bool) -> Element {
             }
             IconButton {
                 id: "request-save",
-                label: if dirty { SAVE_LABEL } else { SAVED_LABEL },
+                label: if dirty { shortcuts::shown(SAVE_LABEL) } else { SAVED_LABEL.into() },
                 disabled: !dirty,
                 onclick: {
                     let node_id = node_id.clone();

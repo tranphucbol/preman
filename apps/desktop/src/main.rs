@@ -20,6 +20,8 @@ mod flows;
 mod gtk_chrome;
 mod hosts;
 mod lifecycle;
+#[cfg(any(target_os = "linux", test))]
+mod linux_window;
 mod live;
 mod mcp;
 mod menu;
@@ -230,7 +232,7 @@ fn create_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 *lock(&handle.state::<Shell>().bounds) = Some(bounds);
             }
         }
-        WindowEvent::CloseRequested { .. } => handle.state::<Shell>().save_bounds(),
+        WindowEvent::CloseRequested { .. } => save_bounds(&handle),
         // `updater.stop()` on `closed`: no check runs for a window that is not there to show it.
         WindowEvent::Destroyed => {
             if let Some(updater) = handle.try_state::<AppUpdater>() {
@@ -242,9 +244,76 @@ fn create_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let handle = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(SHOW_FALLBACK);
+        // In one step on the main thread, so the window never appears without a title bar.
+        #[cfg(target_os = "linux")]
+        {
+            let app = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                let shell = app.state::<Shell>();
+                if !shell.shown.load(Ordering::SeqCst) {
+                    stand_in(&app);
+                }
+                show(&app, &shell);
+            });
+        }
+        #[cfg(not(target_os = "linux"))]
         show(&handle, &handle.state::<Shell>());
     });
     Ok(())
+}
+
+fn save_bounds<R: Runtime>(app: &AppHandle<R>) {
+    let shell = app.state::<Shell>();
+    // The last event may have told the size of a window that turned out to be maximised.
+    #[cfg(target_os = "linux")]
+    if let Some(window) = app.get_webview_window(window::MAIN_LABEL) {
+        *lock(&shell.bounds) = window::bounds(&window);
+    }
+    shell.save_bounds();
+}
+
+/// Gives a window whose page is late, hangs or crashed a title bar that works without the page.
+#[cfg(target_os = "linux")]
+fn stand_in<R: Runtime>(app: &AppHandle<R>) {
+    let shell = app.state::<Shell>();
+    let painted = app.state::<system_mode::Known>().painted(&shell.store.preferences());
+    if let Some(window) = app.get_webview_window(window::MAIN_LABEL)
+        && let Err(error) = window::stand_in(&window, &painted)
+    {
+        shell.note(Level::Warn, &format!("the window has no title bar: {error}"));
+    }
+}
+
+/// Gives the title bar back to the page.
+#[cfg(target_os = "linux")]
+fn stand_down<R: Runtime>(app: &AppHandle<R>) {
+    let shell = app.state::<Shell>();
+    let painted = app.state::<system_mode::Known>().painted(&shell.store.preferences());
+    if let Some(window) = app.get_webview_window(window::MAIN_LABEL)
+        && let Err(error) = window::stand_down(&window, &painted)
+    {
+        shell.note(
+            Level::Warn,
+            &format!("the window keeps the desktop's title bar: {error}"),
+        );
+    }
+}
+
+/// What the window finds out about the page between two paints: it hangs or crashed, or it answers
+/// again.
+#[cfg(target_os = "linux")]
+fn page_answers<R: Runtime>(app: &AppHandle<R>, answers: bool) {
+    let shell = app.state::<Shell>();
+    if answers {
+        shell.note(Level::Info, "the page answers again");
+        stand_down(app);
+    } else {
+        shell.note(
+            Level::Warn,
+            "the page hangs or crashed, so the desktop's title bar stands in; Ctrl+R loads the page again",
+        );
+        stand_in(app);
+    }
 }
 
 #[tauri::command]
@@ -277,6 +346,11 @@ fn page_error(shell: State<'_, Shell>, message: String) {
 /// The page has rendered its first frame: Electron's `ready-to-show`.
 #[tauri::command]
 fn page_ready(app: AppHandle, shell: State<'_, Shell>, updater: State<'_, AppUpdater>) {
+    #[cfg(target_os = "linux")]
+    {
+        linux_window::page_painted();
+        stand_down(&app);
+    }
     show(&app, &shell);
     updates::start(&updater, &shell);
 }
@@ -1058,10 +1132,21 @@ fn control_window(app: AppHandle, action: String) -> Result<(), String> {
         "title-bar-double-click" => window::title_bar_double_click(&window),
         "close" => window.close(),
         "minimise" => window.minimize(),
-        "maximise" => match window.is_maximized() {
-            Ok(true) => window.unmaximize(),
-            _ => window.maximize(),
-        },
+        "maximise" => window::toggle_maximised(&window),
+        #[cfg(target_os = "linux")]
+        protocol::window::FRAME => {
+            linux_window::tell_again(&app);
+            Ok(())
+        }
+        #[cfg(target_os = "linux")]
+        protocol::window::WINDOW_MENU => linux_window::window_menu(&window),
+        // An entry of the menu the page draws.
+        #[cfg(target_os = "linux")]
+        id => {
+            on_menu(&app, id);
+            Ok(())
+        }
+        #[cfg(not(target_os = "linux"))]
         _ => Ok(()),
     }
     .map_err(|error| error.to_string())
@@ -1075,7 +1160,7 @@ struct E2eGestures(Mutex<Option<Vec<String>>>);
 
 #[cfg(feature = "e2e")]
 impl E2eGestures {
-    const RECORDED: [&str; 2] = ["drag", "title-bar-double-click"];
+    const RECORDED: [&str; 3] = ["drag", "title-bar-double-click", protocol::window::WINDOW_MENU];
 
     /// Whether `action` was taken down rather than performed.
     fn record(&self, action: &str) -> bool {
@@ -1196,7 +1281,26 @@ fn e2e_menu(app: AppHandle, id: String) {
 #[cfg(feature = "e2e")]
 #[tauri::command]
 fn e2e_menu_items(app: AppHandle) -> Vec<(String, Vec<String>)> {
-    app.menu().map(|bar| menu::describe(&bar)).unwrap_or_default()
+    menu::describe(&app)
+}
+
+/// Tells the page how its window is, for the states the test's own window manager never gives.
+#[cfg(feature = "e2e")]
+#[tauri::command]
+fn e2e_window_frame(app: AppHandle, frame: protocol::window::Frame) {
+    let _ = app.emit(protocol::window::WINDOW_FRAME_EVENT, frame);
+}
+
+/// Gives GTK another button layout, as a desktop's settings do: the test's box has no such desktop.
+#[cfg(feature = "e2e")]
+#[tauri::command]
+fn e2e_button_layout(layout: String) {
+    #[cfg(target_os = "linux")]
+    if let Some(settings) = gtk::Settings::default() {
+        gtk::prelude::GtkSettingsExt::set_gtk_decoration_layout(&settings, Some(&layout));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = layout;
 }
 
 /// Quits as ⌘Q does, a moment after answering: a killed app would save no window bounds.
@@ -1244,19 +1348,23 @@ fn e2e_traffic_light_frame(app: AppHandle) -> Option<(f64, f64, f64)> {
     }
 }
 
-/// The colour GTK holds for the window behind the page, as `rgb(r,g,b)`: WebKit covers it with a
-/// colour of its own, so a picture of the window does not show it.
+/// The colour GTK holds for the title bar, as `rgb(r,g,b)`: it is hidden while the page draws the
+/// one bar (record 141), so a picture of the window does not show it.
 #[cfg(feature = "e2e")]
 #[tauri::command]
-fn e2e_window_background(app: AppHandle) -> Option<String> {
+fn e2e_title_bar_background(app: AppHandle) -> Option<String> {
     #[cfg(target_os = "linux")]
     {
-        use gtk::prelude::{StyleContextExt, WidgetExt};
+        use gtk::prelude::{GtkWindowExt, StyleContextExt, WidgetExt};
 
-        let window = app.get_webview_window(window::MAIN_LABEL)?.gtk_window().ok()?;
-        let held = window
+        let title_bar = app
+            .get_webview_window(window::MAIN_LABEL)?
+            .gtk_window()
+            .ok()?
+            .titlebar()?;
+        let held = title_bar
             .style_context()
-            .style_property_for_state("background-color", window.state_flags());
+            .style_property_for_state("background-color", title_bar.state_flags());
         held.get::<gtk::gdk::RGBA>().ok().map(|colour| colour.to_string())
     }
     #[cfg(not(target_os = "linux"))]
@@ -1509,8 +1617,39 @@ fn on_menu<R: Runtime>(app: &AppHandle<R>, id: &str) {
         | menu::ZOOM_OUT => {
             view_menu(app, id);
         }
+        #[cfg(target_os = "linux")]
+        id if system_entry(app, id) => {}
         id => menu::forward(app, id),
     }
+}
+
+/// The entries macOS and Windows have from their menu library, which has none of them on Linux.
+/// Whether `id` was one of them.
+#[cfg(target_os = "linux")]
+fn system_entry<R: Runtime>(app: &AppHandle<R>, id: &str) -> bool {
+    use protocol::window as entry;
+    let Some(window) = app.get_webview_window(window::MAIN_LABEL) else {
+        return false;
+    };
+    let done = match id {
+        // The only window's close ends the app, and saves what a close saves.
+        entry::QUIT => window.close(),
+        entry::MINIMISE => window.minimize(),
+        entry::MAXIMISE => window::toggle_maximised(&window),
+        entry::FULL_SCREEN => window.is_fullscreen().and_then(|on| window.set_fullscreen(!on)),
+        entry::UNDO => linux_window::edit(&window, "Undo"),
+        entry::REDO => linux_window::edit(&window, "Redo"),
+        entry::CUT => linux_window::edit(&window, "Cut"),
+        entry::COPY => linux_window::edit(&window, "Copy"),
+        entry::PASTE => linux_window::edit(&window, "Paste"),
+        entry::SELECT_ALL => linux_window::edit(&window, "SelectAll"),
+        _ => return false,
+    };
+    if let Err(error) = done {
+        app.state::<Shell>()
+            .note(Level::Warn, &format!("{id} could not be done: {error}"));
+    }
+    true
 }
 
 /// The View menu: the webview reloads (the page resumes the attached workspace), its inspector
@@ -1530,6 +1669,9 @@ fn view_menu<R: Runtime>(app: &AppHandle<R>, id: &str) {
     }
     match id {
         menu::RELOAD | menu::FORCE_RELOAD => {
+            #[cfg(target_os = "linux")]
+            let _ = linux_window::reload(&window);
+            #[cfg(not(target_os = "linux"))]
             let _ = window.reload();
         }
         #[cfg(debug_assertions)]
@@ -1557,8 +1699,8 @@ fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
         }
         RunEvent::Exit => {
             app.state::<resources::Sampler>().watch(false);
+            save_bounds(app);
             let shell = app.state::<Shell>();
-            shell.save_bounds();
             shell.hosts.close_all();
             if let Some(updater) = app.try_state::<AppUpdater>() {
                 updater.stop();
@@ -1716,12 +1858,14 @@ fn main() {
             e2e_set_bounds,
             e2e_bounds,
             e2e_quit,
+            e2e_window_frame,
+            e2e_button_layout,
             e2e_menu,
             e2e_menu_items,
             e2e_intents,
             e2e_load_sample,
             e2e_traffic_light_frame,
-            e2e_window_background,
+            e2e_title_bar_background,
             e2e_record_gestures,
             e2e_gestures,
             e2e_launches,
@@ -1795,11 +1939,13 @@ fn main() {
         cli::install_cli,
         cli::uninstall_cli
     ]);
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder
+        .menu(menu::build)
+        .on_menu_event(|app, event| on_menu(app, event.id().as_ref()));
     let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .menu(menu::build)
-        .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .setup(move |app| {
             #[cfg(feature = "e2e")]
             app.add_capability(include_str!("../e2e/capability.json"))?;

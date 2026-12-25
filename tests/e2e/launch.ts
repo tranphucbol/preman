@@ -17,7 +17,7 @@ const BINARY_NAME = process.platform === "win32" ? "preman-desktop.exe" : "prema
 export const BINARY = process.env.PREMAN_TAURI_BINARY ?? resolve(HERE, "..", "..", "target", "debug", BINARY_NAME);
 export const PROFILE_ENV = "PREMAN_PROFILE_DIR";
 const PROFILE_PREFIX = "preman-tauri-";
-const PORT_ENV = "TAURI_WEBDRIVER_PORT";
+export const PORT_ENV = "TAURI_WEBDRIVER_PORT";
 const EMBEDDED_ENV = "WDIO_EMBEDDED_SERVER";
 const LOCALHOST = "127.0.0.1";
 const POLL_MS = 100;
