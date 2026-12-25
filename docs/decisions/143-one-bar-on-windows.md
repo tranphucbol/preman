@@ -20,6 +20,8 @@ dialog leaves in reach are the same. This record holds what is different.
   the double click and the window menu are Windows' own.
 - The shell takes the shortcuts of `MENUS` before the webview does. It also takes `Alt+F4` and
   `Alt+Space`, which would otherwise wait for a page that hangs.
+- `Alt+Space` opens Windows' own window menu as a popup below the bar's left end. Opened the usual way,
+  Windows treats it as part of a menu bar, and after `Escape` it swallows the next key.
 - **Use the system title bar** puts Windows' title bar above preman's bar, at once and without a blink.
   On Windows 11 it has the theme's colours. Windows 10 has no way to say so, and keeps its own.
 - WebView2 says when the page crashed or hangs. Windows' title bar then stands in until a page
