@@ -21,6 +21,9 @@ url.workspace = true
 # and the derive macros, which nothing here uses. The client_* two are MariaDB's own logins: without
 # them mysql_async panics when a server asks for one.
 mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12", "client_ed25519", "client_parsec"] }
+# Only for its `:name` scanner, to know beforehand what mysql_async reads in a query. Keep it at the
+# version mysql_async uses.
+mysql_common = { version = "0.37", default-features = false }
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
 # Takes the ClientConfig preman-tls builds, so Postgres trusts what HTTP and gRPC trust.

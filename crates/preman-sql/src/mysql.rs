@@ -1,13 +1,16 @@
 //! MySQL, MariaDB and TiDB through mysql_async, on rustls.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::time::Duration;
 
 use mysql_async::consts::{ColumnFlags, ColumnType};
 use mysql_async::prelude::{Protocol, Queryable};
 use mysql_async::{
-    ClientIdentity, Conn, Opts, OptsBuilder, Params, QueryResult, SslOpts, Value as MyValue,
+    ClientIdentity, Conn, DriverError, Opts, OptsBuilder, Params, QueryResult, SslOpts,
+    Value as MyValue,
 };
+use mysql_common::named_params::ParsedNamedParams;
 use preman_errors::{Exit, PremanError, SourceLocation};
 use serde_json::Value;
 
@@ -19,7 +22,7 @@ use crate::tidb::{Kill, is_mariadb, kill_for, server_label, tidb_version};
 use crate::value::{self, Collector};
 use crate::{
     Column, Decision, Dialect, Ending, Finish, Query, SqlResult, Stop, WriteMode, ending_for,
-    refused_comment, refused_too_long, refused_write, rejected, timed_out,
+    refused_comment, refused_too_long, refused_write, rejected, timed_out, too_long,
 };
 
 const MYSQL_SCHEME: &str = "mysql";
@@ -39,6 +42,9 @@ const KILL_TIMEOUT: Duration = Duration::from_secs(2);
 const NOT_PREPARABLE_CODE: u16 = 1295;
 /// The session variable and the prepared statement that check a read-only text.
 const CHECK_NAME: &str = "preman_check";
+/// The prepared statement of a query mysql_async would misread, and the session variable that holds
+/// its text; a value's variable adds its place.
+const BOUND_NAME: &str = "preman_bound";
 /// Ends the transaction the check ran in. A server whose `completion_type` is not the default would
 /// close the connection or open another transaction after a bare `ROLLBACK`.
 const END_CHECK: &str = "ROLLBACK AND NO CHAIN NO RELEASE";
@@ -62,6 +68,9 @@ const MARIADB_TLS_PROBE: &str = "SHOW SESSION STATUS LIKE 'Ssl_version'";
 
 /// MySQL makes up a login method for a user it does not know, so that nobody can tell which exist.
 const UNSUPPORTED_LOGIN: &str = "MySQL asked for a login method preman does not support. It also does this for a user that does not exist, so check the user name.";
+
+/// The one way a query preman bound can name another number of parameters than it has.
+const OWN_MARK: &str = "each {{variable}} is sent as a ?, so the query cannot hold a ? of its own: write a {{variable}} there";
 
 /// How a url's `ssl-mode` asks for TLS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -360,14 +369,35 @@ async fn send(
         conn.query_drop(begin).await
     }
     .map_err(|error| fail(error, &server))?;
-    let collected = if query.bound.params.is_empty() {
+    let params = &query.bound.params;
+    let fits = |message: &str| {
+        // The driver would drop the connection over a longer message.
+        if message.len() as u64 + COMMAND_BYTES >= max_packet {
+            return Err(too_long(message.len(), max_packet));
+        }
+        Ok(())
+    };
+    fits(sql)?;
+    let text = if params.is_empty() {
+        Some(Cow::Borrowed(sql.as_str()))
+    } else if driver_misreads(sql) {
+        let prepare = prepare_bound(sql, params, tidb);
+        fits(&prepare)?;
+        conn.query_drop(prepare)
+            .await
+            .map_err(|error| fail(error, &server))?;
+        Some(Cow::Owned(execute_bound(params.len())))
+    } else {
+        None
+    };
+    let collected = if let Some(text) = text {
         let result = conn
-            .query_iter(sql.as_str())
+            .query_iter(text)
             .await
             .map_err(|error| fail(error, &server))?;
         collect(result, query.settings.row_limit).await
     } else {
-        let params = Params::Positional(query.bound.params.iter().map(param).collect());
+        let params = Params::Positional(params.iter().map(param).collect());
         let result = conn
             .exec_iter(sql.as_str(), params)
             .await
@@ -464,13 +494,62 @@ async fn holds_one_statement(conn: &mut Conn, check: String) -> Result<(), mysql
 /// it reads it and does not convert the text that runs, so the session is set to UTF-8 here again:
 /// in any other charset the two could be read differently.
 fn prepare_only(sql: &str) -> String {
-    let mut hex = String::with_capacity(sql.len() * 2);
-    for byte in sql.bytes() {
-        let _ = write!(hex, "{byte:02x}");
-    }
     format!(
-        "{SPEAK_UTF8}; SET @{CHECK_NAME} = _utf8mb4 x'{hex}'; PREPARE {CHECK_NAME} FROM @{CHECK_NAME}; DEALLOCATE PREPARE {CHECK_NAME}"
+        "{SPEAK_UTF8}; SET @{CHECK_NAME} = {}; PREPARE {CHECK_NAME} FROM @{CHECK_NAME}; DEALLOCATE PREPARE {CHECK_NAME}",
+        hex_literal(sql)
     )
+}
+
+/// `text` as a literal nothing in the text can end, whatever `sql_mode` says about quotes.
+fn hex_literal(text: &str) -> String {
+    const OPEN: &str = "_utf8mb4 x'";
+    let mut literal = String::with_capacity(OPEN.len() + text.len() * 2 + 1);
+    literal.push_str(OPEN);
+    for byte in text.bytes() {
+        let _ = write!(literal, "{byte:02x}");
+    }
+    literal.push('\'');
+    literal
+}
+
+/// Whether mysql_async finds a `:name` parameter in `sql`. It looks for them before it prepares any
+/// query, and then refuses the query or changes its text. preman binds by `?` alone, so each one it
+/// finds is a misreading: its scanner skips the character after a `/` or a `-`, so a quote there
+/// goes unseen and the strings behind it are read as code. mysql_common reads them right since the
+/// first release after 0.38.2; with that one, only a `:name` that is no string is left, which the
+/// server should be the one to refuse.
+fn driver_misreads(sql: &str) -> bool {
+    ParsedNamedParams::parse(sql.as_bytes()).map_or(true, |parsed| !parsed.params().is_empty())
+}
+
+/// Prepares `sql` by its name on the server and stores its values, for [`execute_bound`]: what
+/// mysql_async's own prepare does, past its scanner. The text goes to the server as written, and a
+/// value is only ever the value of a session variable. The cast gives a text the collation a value
+/// mysql_async binds has: the connection's, and on TiDB always `utf8mb4_bin`.
+fn prepare_bound(sql: &str, params: &[Param], tidb: bool) -> String {
+    let collate = if tidb { " COLLATE utf8mb4_bin" } else { "" };
+    let mut message = format!("{SPEAK_UTF8}; SET @{BOUND_NAME} = {}", hex_literal(sql));
+    for (place, param) in params.iter().enumerate() {
+        let _ = match param {
+            Param::Text(text) => write!(
+                message,
+                ", @{BOUND_NAME}{place} = CAST({} AS CHAR){collate}",
+                hex_literal(text)
+            ),
+            Param::Integer(number) => write!(message, ", @{BOUND_NAME}{place} = {number}"),
+        };
+    }
+    let _ = write!(message, "; PREPARE {BOUND_NAME} FROM @{BOUND_NAME}");
+    message
+}
+
+/// Runs what [`prepare_bound`] prepared with its `count` values.
+fn execute_bound(count: usize) -> String {
+    let values = (0..count)
+        .map(|place| format!("@{BOUND_NAME}{place}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("EXECUTE {BOUND_NAME} USING {values}")
 }
 
 fn param(param: &Param) -> MyValue {
@@ -639,10 +718,32 @@ fn failure(
             }
             error
         }
+        mysql_async::Error::Driver(refusal) if refused_unsent(refusal) => {
+            let mut error = PremanError::new(format!(
+                "{} did not run the query: the driver refused it",
+                server_or(server)
+            ))
+            .with_details([query.url.cause(refusal)]);
+            if matches!(refusal, DriverError::StmtParamsMismatch { .. }) {
+                error.details.push(OWN_MARK.to_owned());
+            }
+            error
+        }
         other => PremanError::new(format!("{} stopped answering", server_or(server)))
             .with_exit_code(Exit::Transport)
             .with_details([query.url.cause(other), query.url.shown().to_owned()]),
     }
+}
+
+/// Whether the driver gave up on the query itself, with the server still there to answer.
+fn refused_unsent(refusal: &DriverError) -> bool {
+    matches!(
+        refusal,
+        DriverError::MixedParams
+            | DriverError::Params(_)
+            | DriverError::StmtParamsMismatch { .. }
+            | DriverError::StmtParamsNumberExceedsLimit { .. }
+    )
 }
 
 fn server_or(server: &str) -> &str {
@@ -923,6 +1024,136 @@ mod tests {
                  DEALLOCATE PREPARE preman_check"
             )
         );
+    }
+
+    #[test]
+    fn given_a_query_when_the_driver_would_scan_it_then_a_misreading_is_known_beforehand() {
+        for sql in [
+            "SELECT 6/'2', 'x=:a', ?",
+            "SELECT 6/\"2\", \"x=:a\", ?",
+            "SELECT 5-'3', 'x=:a', ?",
+            "SELECT 5--'3', 'x=:a', ?",
+            // One string under NO_BACKSLASH_ESCAPES, and the driver knows no other way to read it.
+            "SELECT 'a\\', 'x=:a', ?",
+            "SELECT 6/'2', 'x=:a', '?'",
+            // No string at all: the server says what is wrong with it.
+            "SELECT :a, ?",
+        ] {
+            assert!(driver_misreads(sql), "{sql}");
+        }
+        for sql in [
+            "SELECT 6 / '2', 'x=:a', ?",
+            "SELECT 6/'2', ?",
+            "SELECT 'a:b', \"c:d\", `e:f`, ? /* :g */ -- :h",
+            "SELECT '12:30', ?",
+            // To the driver the comment never ends, and it finds nothing in one.
+            "SELECT 1 AS/**/'one', 'it''s :a', ?",
+        ] {
+            assert!(!driver_misreads(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn given_values_when_the_server_binds_them_then_only_their_hex_is_in_the_message() {
+        let params = [
+            Param::Text("a'; DROP TABLE t -- \\".to_owned()),
+            Param::Integer(-7),
+            Param::Text(String::new()),
+        ];
+        for (tidb, collate) in [(false, ""), (true, " COLLATE utf8mb4_bin")] {
+            assert_eq!(
+                prepare_bound("5--'3', ?", &params, tidb),
+                format!(
+                    "{SPEAK_UTF8}; SET @preman_bound = _utf8mb4 x'352d2d2733272c203f', \
+                     @preman_bound0 = CAST(_utf8mb4 x'61273b2044524f50205441424c452074202d2d205c' AS CHAR){collate}, \
+                     @preman_bound1 = -7, \
+                     @preman_bound2 = CAST(_utf8mb4 x'' AS CHAR){collate}; \
+                     PREPARE preman_bound FROM @preman_bound"
+                )
+            );
+        }
+        assert_eq!(
+            execute_bound(params.len()),
+            "EXECUTE preman_bound USING @preman_bound0, @preman_bound1, @preman_bound2"
+        );
+    }
+
+    #[tokio::test]
+    async fn given_a_query_the_driver_misreads_when_sent_then_the_server_gets_it_as_written() {
+        const SQL: &str = "SELECT 6/'2' AS a, 'x=:a' AS b, ? AS c";
+        let mut query = read_only("mysql://root:pw@db/shop", SQL.to_owned());
+        query.bound.params = vec![Param::Text("5".to_owned())];
+        let (mut conn, server) = server_with(&[""]).await;
+        let answer = send(&mut conn, &query, "8.4.3", u64::MAX, 0).await;
+        assert!(answer.is_ok(), "{:?}", answer.err());
+        conn.disconnect().await.unwrap();
+        let statements = server.await.unwrap();
+        assert_eq!(
+            statements[statements.len() - 3..],
+            [
+                "START TRANSACTION READ ONLY".to_owned(),
+                prepare_bound(SQL, &query.bound.params, false),
+                "EXECUTE preman_bound USING @preman_bound0".to_owned(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn given_a_query_longer_than_the_server_takes_when_sent_then_it_stays_here() {
+        const MAX_PACKET: u64 = 400;
+        for sql in [
+            format!("SELECT '{}', ?", "x".repeat(400)),
+            // It fits by itself, and its hex does not.
+            format!("SELECT 6/'2', 'x=:a', '{}', ?", "x".repeat(200)),
+        ] {
+            let mut query = read_only("mysql://root:pw@db/shop", sql);
+            query.bound.params = vec![Param::Integer(5)];
+            let (mut conn, server) = server_with(&[""]).await;
+            let refused = send(&mut conn, &query, "8.4.3", MAX_PACKET, 0)
+                .await
+                .unwrap_err();
+            assert_eq!(refused.message, "the query is too long for the server");
+            assert_eq!(refused.exit_code, Exit::Business);
+            conn.disconnect().await.unwrap();
+            let statements = server.await.unwrap();
+            assert_eq!(statements.last().unwrap(), "START TRANSACTION READ ONLY");
+        }
+    }
+
+    #[test]
+    fn given_a_query_the_driver_refuses_when_reported_then_the_server_did_not_stop_answering() {
+        let query = read_only("mysql://root:pw@db/shop", String::new());
+        for (refusal, hint) in [
+            (DriverError::MixedParams, false),
+            (
+                DriverError::StmtParamsMismatch {
+                    required: 2,
+                    supplied: 1,
+                },
+                true,
+            ),
+            (
+                DriverError::StmtParamsNumberExceedsLimit { supplied: 70_000 },
+                false,
+            ),
+        ] {
+            let failed = failure(
+                &mysql_async::Error::Driver(refusal),
+                &query,
+                "MySQL 8.4.3",
+                0,
+            );
+            assert_eq!(
+                failed.message,
+                "MySQL 8.4.3 did not run the query: the driver refused it"
+            );
+            assert_eq!(failed.exit_code, Exit::Cli);
+            assert_eq!(failed.details.contains(&OWN_MARK.to_owned()), hint);
+        }
+        let gone = mysql_async::Error::Driver(DriverError::ConnectionClosed);
+        let failed = failure(&gone, &query, "MySQL 8.4.3", 0);
+        assert_eq!(failed.message, "MySQL 8.4.3 stopped answering");
+        assert_eq!(failed.exit_code, Exit::Transport);
     }
 
     /// The statements `send` puts on the wire for `write` over a server that takes them all.

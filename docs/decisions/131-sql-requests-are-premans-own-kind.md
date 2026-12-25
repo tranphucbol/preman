@@ -70,4 +70,11 @@ it after, so preman classifies statements there, as TableCraft does.
 - Every build compiles SQLite from C (`rusqlite`'s `bundled`).
 - MySQL, MariaDB, TiDB and Postgres are tested by hand: `#[ignore]` live tests read
   `PREMAN_SQL_*_URL` from the environment or `.env.local`. Committed tests use SQLite.
+- `mysql_async` looks for `:name` parameters in every query it binds values to, and misreads a quote
+  right after a `/` or a `-`. preman asks the driver's own scanner first and binds the queries it
+  misreads with SQL's `PREPARE` and `EXECUTE ... USING` session variables. Changing the text was
+  dropped: a space can turn `5--'3'` into a comment and renames a column that has no alias. It costs
+  a direct dependency on `mysql_common`, a second round trip like the driver's own, and rows sent as
+  text, as they are without `{{vars}}`. Upstream has the fix unreleased; with it, `driver_misreads`
+  and what it leads to can go.
 - Agents run SQL read-only. Writes behind an approval prompt are follow-up work.

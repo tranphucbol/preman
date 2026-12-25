@@ -408,6 +408,17 @@ pub(crate) fn refused_too_long(length: usize, max_packet: u64) -> PremanError {
     )
 }
 
+/// A message of `length` bytes that is longer than the server takes, refused before it is sent.
+pub(crate) fn too_long(length: usize, max_packet: u64) -> PremanError {
+    rejected(
+        "the query is too long for the server",
+        vec![format!(
+            "it takes {length} bytes to send, and max_allowed_packet is {max_packet}: shorten the \
+             query or raise max_allowed_packet"
+        )],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

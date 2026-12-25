@@ -102,6 +102,10 @@ A name token that is empty is an error, and a dotted value such as `shop.orders`
 part. `preman lint` warns when a token in the select list will be sent as a value, which shows the
 same value on every row instead of naming a column.
 
+A colon needs no care: in `'12:30'` or `'x=:a'` it is a part of the string, whatever stands before the
+quote. On MySQL, MariaDB and TiDB a query with a `{{token}}` cannot hold a `?` of its own outside a
+string: write a `{{token}}` there too.
+
 ## Writes
 
 With `mutationsEnabled` off, preman asks the server for a read-only transaction (and on MySQL,
@@ -134,6 +138,12 @@ as well, so a slow one takes twice as long. When the server has no prepared stat
 (`max_prepared_stmt_count`, error 1461), the query is refused with that error and not sent; it runs
 again once other sessions let theirs go. The check sends the query at twice its length, so one
 longer than about half of `max_allowed_packet` is refused too.
+
+A few queries with `{{vars}}` are sent another way on these servers: those the driver would misread,
+such as `SELECT 6/'2', 'x=:a', {{id}}`, where a quote right after a `/` or a `-` comes before a string
+with a `:name` in it. For them preman prepares the query and stores the values in session variables
+(`PREPARE` and `EXECUTE`), so the values are bound all the same, and the same limit on the length
+applies.
 
 With it on, the statement runs in a transaction, and what happens next depends on who ran it:
 
