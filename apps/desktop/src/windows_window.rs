@@ -185,7 +185,7 @@ mod on_screen {
         GetClientRect, GetGUIThreadInfo, GetParent, GetSystemMenu, GetWindowLongW, GetWindowPlacement, GetWindowRect,
         GetWindowThreadProcessId, HHOOK, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP,
         IDC_ARROW, IsZoomed, KillTimer, LoadCursorW, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, PostMessageW,
-        RegisterClassExW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SM_CXSIZEFRAME,
+        RegisterClassExW, SC_CLOSE, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SM_CXSIZEFRAME,
         SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SetMenuDefaultItem,
         SetTimer, SetWindowPlacement, SetWindowPos, SetWindowsHookExW, TPM_RETURNCMD, TrackPopupMenu,
         UnhookWindowsHookEx, WH_MOUSE_LL, WINDOW_EX_STYLE, WINDOWPLACEMENT, WM_APP, WM_DPICHANGED, WM_ERASEBKGND,
@@ -762,6 +762,11 @@ mod on_screen {
         }
         // Windows would drag a window that fills the screen off it.
         if message == WM_SYSCOMMAND && wparam.0 as u32 & SYSTEM_COMMAND == SC_MOVE && fills_the_screen() {
+            return LRESULT(0);
+        }
+        // An Alt that opened no menu of preman's would still open Windows' menu bar. There is none, and
+        // the page would answer nothing until the next key or click.
+        if message == WM_SYSCOMMAND && wparam.0 as u32 & SYSTEM_COMMAND == SC_KEYMENU && lparam.0 == 0 {
             return LRESULT(0);
         }
         // SAFETY: the arguments of this very call.
