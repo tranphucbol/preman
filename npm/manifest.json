@@ -1,6 +1,6 @@
 {
   "name": "preman",
-  "description": "Run Postman-format (filesystem) gRPC and HTTP requests from the CLI",
+  "description": "Run Postman-format (filesystem) gRPC, HTTP, Kafka and SQL requests from the CLI",
   "license": "GPL-3.0-or-later",
   "repository": {
     "type": "git",

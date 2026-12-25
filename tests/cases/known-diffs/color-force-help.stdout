@@ -1,4 +1,4 @@
-[1mpreman[22m — run Postman-format gRPC and HTTP requests from the CLI
+[1mpreman[22m — run Postman-format gRPC, HTTP, Kafka and SQL requests from the CLI
 
 [1musage[22m
   preman list
@@ -25,9 +25,11 @@
   -d, --dir <path>      workspace to use (default: search upwards from cwd)
   -e, --env <name>      environment to load (auto-selected if only one exists)
       --url <target>    override the target: host:port for gRPC, an origin for
-                        HTTP (the request's own path and query are kept)
-      --tls             force TLS (https for HTTP requests)
-      --plaintext       force cleartext (http for HTTP requests)
+                        HTTP (the request's own path and query are kept);
+                        Kafka and SQL requests ignore it
+      --tls             force TLS (https for HTTP requests); gRPC and HTTP only
+      --plaintext       force cleartext (http for HTTP requests); gRPC and HTTP
+                        only
       --ssl-extra-ca-certs <path>
                         PEM file of CA certificates to trust in addition to the
                         public roots
@@ -100,9 +102,12 @@
 [1mexit codes[22m
   0  success
   1  usage or configuration error
-  2  transport failure: a gRPC status other than OK, or no HTTP response
-  3  a response arrived but return_code is not OK (gRPC), or the HTTP status
-     is not 2xx
+  2  transport failure: a gRPC status other than OK, no HTTP response, a
+     Kafka broker that refused or could not be reached, a Kafka read that
+     kept no record before its time was up, or a SQL server that could not be
+     reached or a statement that ran past its timeout
+  3  a response arrived but return_code is not OK (gRPC), the HTTP status
+     is not 2xx, or the SQL server refused the statement
   4  the call succeeded but a pm.test assertion failed
 
 A collection run reports the worst outcome it saw, in that same order.
@@ -168,6 +173,72 @@ A collection run reports the worst outcome it saw, in that same order.
 
     preman open
     preman open ~/src/payments
+
+[1mgrpc[22m
+  A grpc-request calls one method with the request's message and metadata.
+  Unary, server-, client- and bidirectional-streaming methods all run; the
+  method's schema decides which. That schema is the .proto in
+  schema.location, or the request's embedded descriptor when the .proto does
+  not load; --descriptor, --proto and --reflect pick another for one run. The
+  target is --url, then the request's url, then localhost:<grpc.port> from
+  config/application-local.yml, then localhost:9090. TLS follows a grpcs or
+  https scheme, port 443 or a .zalopay.vn host, unless --tls or --plaintext
+  says otherwise.
+
+    preman run payment/Echo
+    preman run payment/Echo --url localhost:9090 --plaintext
+    preman run payment/Echo --proto echo/echo.proto --import-path src/main/proto
+
+  A stream prints each message as it arrives, and --timeout-request covers the
+  whole call. A status other than OK exits 2; an OK reply whose return_code is
+  not OK exits 3. bearer, basic and apikey auth become call metadata.
+
+[1mhttp[22m
+  An http-request sends its method, url, headers and body: text or JSON,
+  urlencoded, multipart form-data, a file, or GraphQL. The url must hold an
+  origin; --url replaces only its scheme, host and port. Redirects are
+  followed for up to five hops, gzip, deflate and Brotli are decoded, and a
+  run keeps one cookie jar that pm.sendRequest shares. The CLI reads a
+  text/event-stream response whole, so --timeout-request stays a ceiling.
+
+    preman run admin/Profile --env QC
+    preman run admin/Profile --url https://staging.example.com
+
+  No response, or one cut short, exits 2; a status other than 2xx exits 3.
+
+[1mkafka[22m
+  A kafka-request runs in one of two modes. [1mproducer[22m writes its messages to
+  the brokers in the request's url; [1mconsumer[22m reads its topics from
+  startPosition until stopAfter is met. A read joins no consumer group and
+  commits no offset, so it never moves anyone else's position. TLS and SASL
+  (plain, scram-sha-256, scram-sha-512) come from the request's settings; the
+  --ssl-* options and --timeout-request apply, --url, --tls and --plaintext do
+  not. Keys and values may be text, JSON, hex, base64, protobuf or Avro.
+
+    preman run events/OrderCreated
+    preman run events/ReadOrders --timeout-request 60000
+
+  Producer scripts are beforeProduce and afterProduce; consumer scripts are
+  beforeConsume, onIncomingMessage and afterConsume. A read keeps the newest
+  records that fit 10,000 records and 10 MiB.
+
+[1msql[22m
+  A sql-request runs one statement on MySQL, MariaDB, TiDB, Postgres or SQLite
+  through a connection in .postman/connections.yaml, whose url picks the
+  database and its TLS. A {{variable}} in the query is sent as a bound
+  parameter or a quoted name, never pasted in as text. The rows print as a
+  table, cut at the request's rowLimit. A statement that changes data is
+  refused unless the request sets mutationsEnabled; then it runs in a
+  transaction that rolls back unless --commit is passed. The --ssl-* options
+  apply; --url, --tls and --plaintext do not.
+
+    preman run shop/OrdersByMerchant --env local
+    preman run shop/CloseOrder --env local --commit
+
+  Scripts read the rows with pm.response.json(). A server that cannot be
+  reached, a TLS failure or a statement past queryTimeoutMs exits 2; a
+  statement the server refuses (bad syntax, a missing table, a refused write)
+  exits 3.
 
 [1mscripts[22m
   beforeInvoke and prerequest run before the call; onMessage (gRPC) and
