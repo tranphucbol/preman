@@ -124,6 +124,9 @@ struct Shell {
     shown: AtomicBool,
     /// The View menu's zoom level, as Chromium counts it: 0 is actual size.
     zoom: Mutex<f64>,
+    /// `Ctrl+R` after all of WebView2 ended: only a new preman has a page again.
+    #[cfg(windows)]
+    starts_again: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -322,10 +325,16 @@ fn page_answers<R: Runtime>(app: &AppHandle<R>, answers: bool) {
         shell.note(Level::Info, "the page answers again");
         stand_down(app);
     } else {
-        shell.note(
-            Level::Warn,
-            "the page hangs or crashed, so the system's title bar stands in; Ctrl+R loads the page again",
-        );
+        #[cfg(windows)]
+        let lost = own_window::is_lost();
+        #[cfg(not(windows))]
+        let lost = false;
+        let line = if lost {
+            "WebView2 ended, so the system's title bar stands in; Ctrl+R starts preman again"
+        } else {
+            "the page hangs or crashed, so the system's title bar stands in; Ctrl+R loads the page again"
+        };
+        shell.note(Level::Warn, line);
         stand_in(app);
     }
 }
@@ -1678,9 +1687,16 @@ fn view_menu<R: Runtime>(app: &AppHandle<R>, id: &str) {
     };
     if let Some(level) = zoomed {
         let _ = window.set_zoom(menu::zoom_factor(level));
+        #[cfg(windows)]
+        let _ = own_window::zoomed(&window);
         return;
     }
     match id {
+        #[cfg(windows)]
+        menu::RELOAD | menu::FORCE_RELOAD if own_window::is_lost() => {
+            shell.starts_again.store(true, Ordering::SeqCst);
+            app.exit(0);
+        }
         menu::RELOAD | menu::FORCE_RELOAD => {
             #[cfg(not(target_os = "macos"))]
             let _ = own_window::reload(&window);
@@ -1723,6 +1739,12 @@ fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
             }
             if let Some(history) = app.try_state::<Arc<History>>() {
                 history.stop();
+            }
+            #[cfg(windows)]
+            if shell.starts_again.load(Ordering::SeqCst)
+                && let Err(error) = lifecycle::start_again(&profile_dir().0)
+            {
+                shell.note(Level::Error, &format!("preman could not start again: {error}"));
             }
         }
         #[cfg(target_os = "macos")]
@@ -2013,6 +2035,8 @@ fn main() {
                 started,
                 shown: AtomicBool::new(false),
                 zoom: Mutex::new(0.0),
+                #[cfg(windows)]
+                starts_again: AtomicBool::new(false),
             });
             let shell = app.state::<Shell>();
             app.manage(updates::create(app.handle(), &shell.diagnostics));

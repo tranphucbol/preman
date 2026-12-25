@@ -115,6 +115,14 @@ fn repeats(id: &str) -> bool {
     !matches!(id, APP_MENU | protocol::window::FULL_SCREEN)
 }
 
+/// Whether a key writes something, from what Windows made of it: how many units it wrote, or a
+/// negative number for an accent that waits for its letter.
+fn writes(count: i32, text: &[u16]) -> bool {
+    let written = usize::try_from(count).map(|count| &text[..count.min(text.len())]);
+    written.is_ok_and(|text| char::decode_utf16(text.iter().copied()).any(|unit| unit.is_ok_and(|c| !c.is_control())))
+        || count < 0
+}
+
 #[cfg(windows)]
 pub use on_screen::*;
 
@@ -136,11 +144,11 @@ mod on_screen {
         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE, COREWEBVIEW2_PROCESS_KIND,
         COREWEBVIEW2_PROCESS_KIND_RENDERER, ICoreWebView2, ICoreWebView2_2, ICoreWebView2Controller,
-        ICoreWebView2Environment8,
+        ICoreWebView2Controller3, ICoreWebView2Environment8,
     };
     use webview2_com::{
         AcceleratorKeyPressedEventHandler, ExecuteScriptCompletedHandler, ProcessFailedEventHandler,
-        ZoomFactorChangedEventHandler,
+        RasterizationScaleChangedEventHandler, ZoomFactorChangedEventHandler,
     };
     use windows::Win32::Foundation::{COLORREF, CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
@@ -152,27 +160,31 @@ mod on_screen {
     use windows::Win32::UI::Controls::WM_MOUSELEAVE;
     use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-        ReleaseCapture, SendInput, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_CONTROL,
-        VK_F4, VK_LBUTTON, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RMENU, VK_SHIFT, VK_SPACE,
+        GetAsyncKeyState, GetKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
+        KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyExW, ReleaseCapture, SendInput, TME_LEAVE,
+        TME_NONCLIENT, TRACKMOUSEEVENT, ToUnicodeEx, TrackMouseEvent, VIRTUAL_KEY, VK_CONTROL, VK_F4, VK_LBUTTON,
+        VK_LCONTROL, VK_LMENU, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RMENU, VK_SHIFT, VK_SPACE,
     };
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, EnableMenuItem, FindWindowExW, GWL_STYLE, GetClientRect, GetParent,
-        GetSystemMenu, GetWindowLongW, GetWindowRect, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-        HWND_TOP, IDC_ARROW, IsZoomed, KillTimer, LoadCursorW, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, PostMessageW,
+        CallNextHookEx, CreateWindowExW, DefWindowProcW, EnableMenuItem, FindWindowExW, GUITHREADINFO, GWL_STYLE,
+        GetClientRect, GetGUIThreadInfo, GetParent, GetSystemMenu, GetWindowLongW, GetWindowRect,
+        GetWindowThreadProcessId, HHOOK, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP,
+        IDC_ARROW, IsZoomed, KillTimer, LoadCursorW, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, PostMessageW,
         RegisterClassExW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SM_CXSIZEFRAME,
         SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SetMenuDefaultItem,
-        SetTimer, SetWindowPos, TPM_RETURNCMD, TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_DPICHANGED, WM_ERASEBKGND,
-        WM_KEYDOWN, WM_KEYUP, WM_NCACTIVATE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
-        WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_SIZE, WM_STYLECHANGED, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP,
-        WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_SIZEBOX, WS_VISIBLE,
+        SetTimer, SetWindowPos, SetWindowsHookExW, TPM_RETURNCMD, TrackPopupMenu, UnhookWindowsHookEx, WH_MOUSE_LL,
+        WINDOW_EX_STYLE, WM_APP, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
+        WM_NCACTIVATE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
+        WM_NCMOUSEMOVE, WM_PAINT, WM_SIZE, WM_STYLECHANGED, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+        WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_SIZEBOX, WS_VISIBLE,
     };
     use windows::core::{BOOL, Interface, PCWSTR, w};
 
     use super::{Held, Shown};
     use crate::Shell;
     use crate::diagnostics::Level;
+    use crate::menu::RELOAD;
     use crate::store::WindowBounds;
     use crate::window::AltTap;
 
@@ -195,6 +207,12 @@ mod on_screen {
     const PRESSED_SINCE: i16 = 1;
     /// The bit of a key message that says the key was down already.
     const REPEATED: u32 = 1 << 30;
+    /// Asks Windows what a key writes without the key counting as pressed.
+    const KEEP_KEYBOARD_STATE: u32 = 1 << 2;
+    /// The bit of a key in a table of them that says it is down.
+    const KEY_DOWN: u8 = 1 << 7;
+    /// Windows answers with this many units at most.
+    const WRITTEN: usize = 8;
 
     /// What a message asks for that may not be done inside it: Windows, tao and WebView2 all wait
     /// for the answer to a message, and some with a lock held.
@@ -231,8 +249,12 @@ mod on_screen {
         /// Windows will say when the pointer leaves the buttons.
         static TRACKED: Cell<bool> = const { Cell::new(false) };
         static ALT: RefCell<AltTap> = RefCell::new(AltTap::default());
+        /// There while Alt is down.
+        static WHEEL: RefCell<Option<Wheel>> = const { RefCell::new(None) };
         /// The page's process has ended and no new page is on its way.
         static CRASHED: Cell<bool> = const { Cell::new(false) };
+        /// All of WebView2 has ended, and this window's webview with it.
+        static LOST: Cell<bool> = const { Cell::new(false) };
         /// The page hangs, so its process is being ended to load it again.
         static ENDING: Cell<bool> = const { Cell::new(false) };
         /// The last frame told, so a message that changes nothing tells nothing.
@@ -261,6 +283,7 @@ mod on_screen {
         SYSTEM.set(system_title_bar);
         STAND_IN.set(false);
         CRASHED.set(false);
+        LOST.set(false);
         ENDING.set(false);
         TOLD.take();
         CHILD.set(create_child(hwnd)?);
@@ -287,6 +310,7 @@ mod on_screen {
                 eprintln!("preman: the webview takes no listener: {error}");
             }
             WEBVIEW.set(Some(controller));
+            lay_out();
         })
     }
 
@@ -310,7 +334,8 @@ mod on_screen {
             CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 BUTTONS_CLASS,
-                PCWSTR::null(),
+                // A screen reader finds this window under the pointer, and not the page's buttons.
+                w!("Minimize, Maximize, Close"),
                 WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
                 0,
                 0,
@@ -461,7 +486,8 @@ mod on_screen {
             let _ = SetMenuDefaultItem(menu, SC_CLOSE, 0);
             let mut at = POINT::default();
             if super::frame(shown).title_bar {
-                at.y = (BAR_HEIGHT.get() * f64::from(GetDpiForWindow(window)) / DPI).round() as i32;
+                let buttons = rect_of(CHILD.get());
+                at.y = buttons.bottom - buttons.top;
             }
             let _ = ClientToScreen(window, &mut at);
             TrackPopupMenu(menu, TPM_RETURNCMD, at.x, at.y, None, window, None).0
@@ -478,22 +504,41 @@ mod on_screen {
 
     /* The child window over the buttons */
 
+    /// How many pixels of the screen a pixel of the page is: the display's scale, Windows' text size and
+    /// preman's zoom.
+    fn page_scale() -> f64 {
+        let scale = |controller: ICoreWebView2Controller| {
+            let (mut zoom, mut scale) = (0.0, 0.0);
+            // SAFETY: the controller is alive, and writes one number each time.
+            unsafe {
+                controller.ZoomFactor(&mut zoom)?;
+                controller
+                    .cast::<ICoreWebView2Controller3>()?
+                    .RasterizationScale(&mut scale)?;
+            }
+            windows::core::Result::Ok(zoom * scale)
+        };
+        let webview = WEBVIEW.with_borrow(Clone::clone);
+        webview
+            .and_then(|controller| scale(controller).ok())
+            .unwrap_or_else(|| {
+                // SAFETY: a question about this thread's own window.
+                f64::from(unsafe { GetDpiForWindow(WINDOW.get()) }) / DPI
+            })
+    }
+
+    /// The page has just been zoomed, which WebView2 tells only when it did so itself.
+    pub fn zoomed<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
+        window.with_webview(|_| lay_out())
+    }
+
     /// Puts the child window over the buttons of the page, and Tauri's top edge above that: the
     /// edge resizes the window there too.
     fn lay_out() {
         let (window, child) = (WINDOW.get(), CHILD.get());
-        let zoom = WEBVIEW
-            .with_borrow(Clone::clone)
-            .and_then(|controller| {
-                let mut zoom = 0.0;
-                // SAFETY: the controller is alive, and writes one number.
-                unsafe { controller.ZoomFactor(&mut zoom) }.is_ok().then_some(zoom)
-            })
-            .unwrap_or(1.0);
+        let (width, height) = super::buttons_size(BAR_HEIGHT.get(), page_scale());
         // SAFETY: plain calls on this thread's own windows, with pointers to locals.
         unsafe {
-            let scale = zoom * f64::from(GetDpiForWindow(window)) / DPI;
-            let (width, height) = super::buttons_size(BAR_HEIGHT.get(), scale);
             let mut client = RECT::default();
             let _ = GetClientRect(window, &mut client);
             let shown = if super::frame(now()).title_bar {
@@ -676,7 +721,7 @@ mod on_screen {
         match message {
             WM_NCACTIVATE => {
                 FOCUSED.set(wparam.0 != 0);
-                ALT.take();
+                forget_alt();
                 later(Work::Tell);
             }
             WM_SIZE | WM_STYLECHANGED | WM_DPICHANGED => {
@@ -706,6 +751,75 @@ mod on_screen {
             })
     }
 
+    /// Hears the wheel, which no message of preman's tells of either: it goes to the webview. It lives
+    /// only while Alt is down, because the whole system's mouse goes through it.
+    struct Wheel(HHOOK);
+
+    impl Wheel {
+        fn listen() -> Option<Self> {
+            // SAFETY: the procedure lives as long as the program, and runs on this thread.
+            unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(wheel_proc), None, 0) }
+                .ok()
+                .map(Self)
+        }
+    }
+
+    impl Drop for Wheel {
+        fn drop(&mut self) {
+            // SAFETY: the hook is this one's own, and is given back once.
+            let _ = unsafe { UnhookWindowsHookEx(self.0) };
+        }
+    }
+
+    unsafe extern "system" fn wheel_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if [WM_MOUSEWHEEL, WM_MOUSEHWHEEL].contains(&(wparam.0 as u32)) {
+            ALT.take();
+        }
+        // SAFETY: the arguments of this very call.
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+
+    /// Alt is part of something else, or up.
+    fn forget_alt() {
+        ALT.take();
+        WHEEL.take();
+    }
+
+    /// Whether the keyboard writes something with these keys. Ctrl and the left Alt together are
+    /// AltGr to Windows, and what they write differs from one language to the next.
+    fn is_written(key: u16, held: Held) -> bool {
+        // SAFETY: plain calls that write to locals, about the window that has the keys now.
+        unsafe {
+            let mut focus = GUITHREADINFO {
+                cbSize: size_of::<GUITHREADINFO>() as u32,
+                ..GUITHREADINFO::default()
+            };
+            let _ = GetGUIThreadInfo(0, &mut focus);
+            let layout = GetKeyboardLayout(GetWindowThreadProcessId(focus.hwndFocus, None));
+            let scan_code = MapVirtualKeyExW(key.into(), MAPVK_VK_TO_VSC, Some(layout));
+            let mut state = [0; 256];
+            for (down, keys) in [
+                (held.ctrl, &[VK_CONTROL, VK_LCONTROL][..]),
+                (held.alt, &[VK_MENU, VK_LMENU]),
+                (held.shift, &[VK_SHIFT]),
+            ] {
+                for key in keys.iter().filter(|_| down) {
+                    state[usize::from(key.0)] = KEY_DOWN;
+                }
+            }
+            let mut text = [0; WRITTEN];
+            let count = ToUnicodeEx(
+                key.into(),
+                scan_code,
+                &state,
+                &mut text,
+                KEEP_KEYBOARD_STATE,
+                Some(layout),
+            );
+            super::writes(count, &text)
+        }
+    }
+
     /// Whether preman does something with the key, and then nobody else may.
     fn take_key(key: u16, down: bool, repeated: bool) -> bool {
         let is_alt = key == VK_MENU.0;
@@ -716,6 +830,7 @@ mod on_screen {
         };
         if !down {
             let tapped = ALT.with_borrow_mut(|alt| alt.released(is_alt)) && !something_else_pressed();
+            WHEEL.take();
             if tapped {
                 later(Work::Run(APP_MENU));
             }
@@ -725,10 +840,11 @@ mod on_screen {
             if !repeated {
                 something_else_pressed();
                 ALT.with_borrow_mut(|alt| alt.pressed(!held.ctrl && !held.shift));
+                WHEEL.set(Wheel::listen());
             }
             return false;
         }
-        ALT.take();
+        forget_alt();
         // Windows' own two keys: the webview gives them to the page first, and one that hangs keeps
         // them.
         if held.alt && !held.ctrl && !held.shift && (key == VK_F4.0 || key == VK_SPACE.0) {
@@ -746,6 +862,9 @@ mod on_screen {
         let Some(id) = super::shortcut(key, held) else {
             return false;
         };
+        if held.ctrl && held.alt && is_written(key, held) {
+            return false;
+        }
         if !repeated || super::repeats(id) {
             later(Work::Run(id));
         }
@@ -817,6 +936,15 @@ mod on_screen {
                 })),
                 &mut token,
             )?;
+            controller
+                .cast::<ICoreWebView2Controller3>()?
+                .add_RasterizationScaleChanged(
+                    &RasterizationScaleChangedEventHandler::create(Box::new(|_, _| {
+                        later(Work::LayOut);
+                        Ok(())
+                    })),
+                    &mut token,
+                )?;
             controller.CoreWebView2()?.add_ProcessFailed(
                 &ProcessFailedEventHandler::create(Box::new(|webview, args| {
                     let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
@@ -833,8 +961,15 @@ mod on_screen {
 
     fn page_failed(webview: Option<ICoreWebView2>, kind: COREWEBVIEW2_PROCESS_FAILED_KIND) {
         match kind {
-            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
-            | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
+                LOST.set(true);
+                later(if ENDING.replace(false) {
+                    Work::Run(RELOAD)
+                } else {
+                    Work::Page(false)
+                });
+            }
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
                 if ENDING.replace(false) {
                     load();
                 } else {
@@ -880,6 +1015,11 @@ mod on_screen {
             // SAFETY: a call without arguments.
             let _ = unsafe { webview.Reload() };
         }
+    }
+
+    /// Whether all of WebView2 has ended. This window's webview will not load anything again.
+    pub fn is_lost() -> bool {
+        LOST.get()
     }
 
     fn stop_waiting() {
@@ -1033,6 +1173,21 @@ mod tests {
         assert_eq!(shortcut(0xBC, CTRL), Some("settings"));
         assert_eq!(shortcut(0x79, Held::default()), Some(APP_MENU));
         assert_eq!(shortcut(0x7A, Held::default()), Some(FULL_SCREEN));
+    }
+
+    #[test]
+    fn given_what_a_key_writes_when_read_then_letters_and_waiting_accents_count() {
+        let wrote = |text: &str| {
+            let text: Vec<u16> = text.encode_utf16().collect();
+            writes(text.len() as i32, &text)
+        };
+        for text in ["å", "|", "𝄞"] {
+            assert!(wrote(text), "{text}");
+        }
+        assert!(writes(-1, &[0xB4, 0]), "an accent");
+        assert!(!wrote(""));
+        assert!(!wrote("\u{17}"), "Ctrl+W");
+        assert!(!writes(0, &[u16::from(b'w')]), "nothing but what was there before");
     }
 
     #[test]
