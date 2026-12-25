@@ -1,7 +1,6 @@
-import { execFileSync } from "node:child_process";
-
 import { $, browser, expect } from "@wdio/globals";
 import { Key } from "webdriverio";
+import { command, focus } from "../display.js";
 import { APP_PID_ENV } from "../launch.js";
 import { closeAll, closeSettings, invoke, loadSample, MOD, open, waitForTree } from "../support.js";
 
@@ -15,6 +14,8 @@ const ROOMY = { width: 1440, height: 900 };
 const CRAMPED = { width: 900, height: 700 };
 /** Beside, the response has under 740 px here wherever the divider was left. */
 const HALVED = { width: 1200, height: 800 };
+/** MIN_WIDTH and MIN_HEIGHT in window.rs. */
+const LEAST = { width: 900, height: 560 };
 const PANE_MIN_PX = 360;
 const EDGE_SLACK_PX = 2;
 const SHARE_SLACK = 0.01;
@@ -25,6 +26,9 @@ const SCROLLED_PX = 60;
 const GRAB_PX = 3;
 const MARK = "caretwashere";
 const SWITCH = "#toggle-beside";
+const MENU = "[role=menu]";
+const WINDOW_BUTTONS = ".window-buttons";
+const SYSTEM_TITLE_BAR = "#system-title-bar";
 const DIVIDER = "[role=separator][aria-label='Resize the response']";
 /** Enough lines for the request's editor to scroll in a whole window's height. */
 const LONG_BODY_LINES = 80;
@@ -137,20 +141,8 @@ async function scrollTo(selector: string, top: number): Promise<void> {
 
 /** The keys as a keyboard sends them, through the display: the driver's own never reach the menu. */
 function pressOnTheDisplay(keys: string): void {
-  const run = (...args: string[]): string => execFileSync("xdotool", args, { encoding: "utf8", stdio: "pipe" });
-  const pid = process.env[APP_PID_ENV] ?? "";
-  const windows = run("search", "--all", "--onlyvisible", "--pid", pid, "--name", ".*").trim().split("\n");
-  // GTK gives an app other windows, which no window manager puts on a desktop.
-  const own = windows.find((id) => {
-    try {
-      return Number(run("get_desktop_for_window", id)) >= 0;
-    } catch {
-      return false;
-    }
-  });
-  if (own === undefined) throw new Error(`the app has no window among ${windows.join(", ")}`);
-  run("windowactivate", "--sync", own);
-  run("key", "--clearmodifiers", keys);
+  focus(Number(process.env[APP_PID_ENV]));
+  command("xdotool", "key", "--clearmodifiers", keys);
 }
 
 async function eventsSeen(): Promise<number> {
@@ -433,18 +425,92 @@ describe("the response below or beside the request", () => {
   });
 });
 
-// Only the headless box has a display of its own to type on (record 098).
-(process.platform === "linux" ? describe : describe.skip)("the view's shortcut on a real keyboard", () => {
-  it("givenARequest_whenTheShortcutIsPressed_thenTheViewChangesOnceEachTime", async () => {
+/** Every edge of both panes and of the open menus is inside the window, and no pane is a sliver. */
+async function nothingIsCut(): Promise<void> {
+  const cut = await browser.execute((menus: string) => {
+    const parts = ["#title-bar", "footer", "#request-sections", "#response-pane", menus];
+    return parts.flatMap((selector) =>
+      [...document.querySelectorAll(selector)]
+        .map((element) => element.getBoundingClientRect())
+        .filter((box) => box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight)
+        .map((box) => `${selector} ${JSON.stringify(box)} in ${innerWidth}x${innerHeight}`),
+    );
+  }, MENU);
+  expect(cut).toEqual([]);
+}
+
+/** A line of the menu that opened first or second. */
+function menuLine(menu: number, label: string): ReturnType<typeof $> {
+  return $(`(//*[@role='menu'])[${menu + 1}]//*[@role='menuitem'][starts-with(normalize-space(.), '${label}')]`);
+}
+
+// Only the headless box has a display of its own to type on (record 098), and only Linux has the
+// page's own menu and the choice of title bar (record 141).
+(process.platform === "linux" ? describe : describe.skip)("the view in a Linux window", () => {
+  before(async () => {
     await closeSettings();
     await waitForTree(FIXTURE_ROW_COUNT);
     await browser.setWindowSize(ROOMY.width, ROOMY.height);
     await open("Echo");
+  });
+
+  after(async () => {
+    await browser.setWindowSize(ROOMY.width, ROOMY.height);
+    await choose("below");
+    await closeAll();
+  });
+
+  it("givenARequest_whenTheShortcutIsPressed_thenTheViewChangesOnceEachTime", async () => {
+    await expect($(SWITCH)).toHaveAttribute("aria-label", "Show the response beside the request (Ctrl+J)");
     for (const view of ["beside", "below"] as const) {
       pressOnTheDisplay("ctrl+j");
       await shows(view);
     }
-    await closeAll();
+  });
+
+  it("givenTheSmallestWindow_whenTheMenusLineIsPicked_thenTheViewChangesAndTheCaretStays", async () => {
+    await browser.setWindowSize(LEAST.width, LEAST.height);
+    await $("#toggle-sidebar").click();
+    try {
+      await $(BODY).click();
+      for (const view of ["beside", "below"] as const) {
+        await $("#app-menu").click();
+        await menuLine(0, "View").click();
+        const line = menuLine(1, "Toggle Response Beside Request");
+        await expect(line).toHaveText(expect.stringContaining("Ctrl+J"));
+        await nothingIsCut();
+        await line.click();
+        await shows(view);
+        await expect($(MENU)).not.toBeExisting();
+        await nothingIsCut();
+        await expect($(BODY)).toBeFocused();
+      }
+    } finally {
+      await $("#toggle-sidebar").click();
+    }
+  });
+
+  it("givenTheSystemTitleBar_whenItIsTurnedOnAndOff_thenTheViewStaysAndTheShortcutWorks", async () => {
+    await browser.setWindowSize(HALVED.width, HALVED.height);
+    await choose("beside");
+    for (const on of [true, false]) {
+      await $("#open-settings").click();
+      await $("#settings-tab-appearance").click();
+      await $(SYSTEM_TITLE_BAR).scrollIntoView({ block: "center" });
+      await $(SYSTEM_TITLE_BAR).click();
+      // The window's buttons are the system's while its title bar is on.
+      await $(WINDOW_BUTTONS).waitForExist({ reverse: on });
+      await closeSettings();
+      await shows("beside");
+      await nothingIsCut();
+      const { sections, response } = await panes();
+      expect(Math.min(sections.width, response.width)).toBeGreaterThanOrEqual(PANE_MIN_PX - EDGE_SLACK_PX);
+      for (const view of ["below", "beside"] as const) {
+        pressOnTheDisplay("ctrl+j");
+        await shows(view);
+        await nothingIsCut();
+      }
+    }
   });
 });
 
