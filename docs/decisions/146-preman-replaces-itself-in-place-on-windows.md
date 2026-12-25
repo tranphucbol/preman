@@ -11,7 +11,8 @@ theirs ([record 075](075-the-updater-signs-one-manifest-per-target.md)).
 The order is save, swap, start, quit:
 
 1. The page writes the open tabs and drafts. When that fails, nothing is touched.
-2. The new file moves out of the staging folder to `preman.exe.new`.
+2. The new file is compared with the signed hash once more, because it may have lain there for days, and
+   stays open against writing until step 5 is done. It moves out of the staging folder to `preman.exe.new`.
 3. The running `preman.exe` moves into the staging folder as `preman.exe.old`. Windows allows that
    for a running program.
 4. `preman.exe.new` becomes `preman.exe`.

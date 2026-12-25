@@ -189,6 +189,19 @@ fn swap_sentence(step: Step, gone: bool, version: &str) -> String {
     format!("preman {version} was not installed: {reason}.")
 }
 
+fn file_digest(file: &mut File) -> io::Result<String> {
+    let mut hash = Context::new(&SHA256);
+    let mut chunk = vec![0; CHUNK_BYTES];
+    loop {
+        match file.read(&mut chunk) {
+            Ok(0) => return Ok(sha256_hex(hash)),
+            Ok(read) => hash.update(&chunk[..read]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn sha256_hex(context: Context) -> String {
     context
         .finish()
@@ -634,6 +647,24 @@ impl<H: Host> Updater<H> {
         self.set(UpdateStatus::Installing {
             version: version.clone(),
         });
+        // The download may have lain there for days: what is started is what was signed.
+        let checked = in_place::open_staged(&staged).and_then(|mut file| Ok((file_digest(&mut file)?, file)));
+        if let Ok((digest, _)) = &checked
+            && *digest != offered.asset.sha256
+        {
+            self.host.note(
+                Level::Error,
+                "the update was not installed: the staged file is not the one that was verified",
+            );
+            drop(checked);
+            drop(staging.held);
+            let _ = fs::remove_dir_all(staging.dir);
+            self.set(not_installed(
+                UNVERIFIED_UPDATE.to_owned(),
+                vec![still_here, INSTALLER_ADVICE.to_owned(), HASH_MISMATCH.to_owned()],
+            ));
+            return false;
+        }
         self.host.set_unfinished(Some(Unfinished {
             version: version.clone(),
             notes_url: notes_url.clone(),
@@ -646,7 +677,16 @@ impl<H: Host> Updater<H> {
             staged: &staged,
             staging: &staging.dir,
         };
-        let failure = match in_place::swap(&plan, |program| self.host.succeed(program)) {
+        // The file stays open until the new version runs, so nothing can write to it on the way.
+        let swapped = match checked {
+            Ok((_, _unchanged)) => in_place::swap(&plan, |program| self.host.succeed(program)),
+            Err(error) => Err(in_place::Failure {
+                step: Step::Place,
+                error,
+                restored: true,
+            }),
+        };
+        let failure = match swapped {
             Ok(()) => {
                 self.host.note(Level::Info, &format!("preman {version} runs, quitting"));
                 return true;
@@ -1347,6 +1387,24 @@ mod tests {
         rig.updater.check(Trigger::Automatic);
         assert_eq!(rig.fake.reports.lock().expect("reports").len(), reports);
         assert!(rig.updater.install(true), "the download is still there");
+        assert_eq!(fs::read(rig.apps.join("preman.exe")).expect("exe"), b"new");
+    }
+
+    #[test]
+    fn given_a_download_that_was_changed_when_installed_then_it_is_refused_and_a_retry_looks_again() {
+        let rig = ready_on_windows();
+        let staging = Rig::entries(&rig.apps).remove(0);
+        fs::write(rig.apps.join(staging).join("preman.exe"), b"other").expect("changed");
+        assert!(!rig.updater.install(true));
+        let (message, details) = not_installed(&rig);
+        assert_eq!(message, UNVERIFIED_UPDATE);
+        assert!(details.contains(HASH_MISMATCH), "{details}");
+        assert_eq!(Rig::entries(&rig.apps), ["preman.exe"]);
+        assert_eq!(fs::read(rig.apps.join("preman.exe")).expect("exe"), b"old");
+        assert_eq!(rig.fake.unfinished(), None);
+        assert!(!rig.updater.install(true), "a retry checks first");
+        rig.updater.download();
+        assert!(rig.updater.install(true));
         assert_eq!(fs::read(rig.apps.join("preman.exe")).expect("exe"), b"new");
     }
 

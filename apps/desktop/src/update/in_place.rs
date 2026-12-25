@@ -30,6 +30,9 @@ const HELD_FILE_POLL: Duration = Duration::from_millis(200);
 /// `ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION`, `ERROR_LOCK_VIOLATION`: what Windows answers
 /// while another program has the file open.
 const HELD_FILE_ERRORS: [i32; 3] = [5, 32, 33];
+/// `FILE_SHARE_READ | FILE_SHARE_DELETE`: others may read and rename the file, not write it.
+#[cfg(windows)]
+const SHARE_READ_AND_DELETE: u32 = 0x1 | 0x4;
 /// The first start of a new file is scanned first, which takes a slow machine many seconds.
 const START_LIMIT: Duration = Duration::from_secs(30);
 const PREDECESSOR_LIMIT: Duration = Duration::from_secs(60);
@@ -86,6 +89,18 @@ fn patiently<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
             result => return result,
         }
     }
+}
+
+/// Opens the staged file to read it. Until it is closed it can be moved and started, not written.
+pub fn open_staged(staged: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(SHARE_READ_AND_DELETE);
+    }
+    patiently(|| options.open(staged))
 }
 
 /// Puts the staged version in the installed one's place and starts it. After a failure the
@@ -461,6 +476,9 @@ mod tests {
                         staged: &staging.join("preman.exe"),
                         staging: &staging,
                     };
+                    let _unchanged = open_staged(plan.staged).expect("open");
+                    let written = OpenOptions::new().write(true).open(plan.staged);
+                    assert!(written.is_err_and(|error| is_held(&error)), "nobody writes to it now");
                     swap(&plan, |program| {
                         start_command(&mut as_role(program, "new", &folder), LIMIT)
                     })
