@@ -1742,13 +1742,13 @@ fn StatusBar(sidebar_open: Signal<bool>) -> Element {
             }
             IconButton {
                 id: "toggle-beside",
-                label: if no_room {
+                label: shortcuts::shown(if no_room {
                     "Beside the request when there is room (Cmd+J)"
                 } else if beside() {
                     "Show the response below the request (Cmd+J)"
                 } else {
                     "Show the response beside the request (Cmd+J)"
-                },
+                }),
                 active: Some(beside()),
                 onclick: move |_| beside.toggle(),
                 {glyph(icons::SPLIT_COLUMNS, ICON_SIZE, "")}
