@@ -16,6 +16,7 @@ const BEHIND = [MENU_BUTTON, "#workspace-picker", "#open-settings"];
 const MENU = "[role=menu]";
 const MENU_ITEM = "[role=menuitem]";
 const BUTTONS = ".window-buttons";
+const CAPTION_BUTTONS = ".caption-buttons";
 /** Where the bar shows through what dims the page behind a dialog. */
 const STRIP = ".window-strip";
 const BARE_Y = 20;
@@ -47,6 +48,9 @@ interface Frame {
   corners: "none" | "all" | "bottom";
   developerTools: boolean;
   titleBar: boolean;
+  captionButtons: boolean;
+  over: string | null;
+  pressed: boolean;
 }
 const FRAME: Frame = {
   left: [],
@@ -56,7 +60,13 @@ const FRAME: Frame = {
   corners: "all",
   developerTools: false,
   titleBar: true,
+  captionButtons: false,
+  over: null,
+  pressed: false,
 };
+/** As Windows' own buttons are (record 143). */
+const CAPTION_WIDTH_PX = 46;
+const CLOSE_RED = "rgb(196, 43, 28)";
 
 async function shoot(name: string): Promise<void> {
   if (!SCREENSHOT_DIR) return;
@@ -315,6 +325,38 @@ linux("the one bar of a Linux window", () => {
       ].map((element) => element?.closest("button") === last);
     }, BUTTONS);
     expect(hit).toEqual([true, true, true]);
+    await windowIs({});
+  });
+
+  // The look of the bar on Windows. What the buttons do there is the shell's, and no part of this box.
+  it("givenWindowsButtons_whenTheShellSaysWhereThePointerIs_thenTheyFillTheCornerAndLightUp", async () => {
+    const look = (): Promise<{ sizes: number[][]; gap: number[]; colours: string[]; same: boolean }> =>
+      browser.execute((group: string) => {
+        const bar = document.querySelector("#title-bar")!.getBoundingClientRect();
+        const buttons = [...document.querySelectorAll<HTMLElement>(`${group} > button`)];
+        const boxes = buttons.map((button) => button.getBoundingClientRect());
+        return {
+          sizes: boxes.map((box) => [box.width, box.height]),
+          gap: [bar.right - boxes[boxes.length - 1].right, boxes[0].top - bar.top],
+          colours: buttons.map((button) => getComputedStyle(button).backgroundColor),
+          same: boxes.every((box) => box.height === bar.height),
+        };
+      }, CAPTION_BUTTONS);
+    await windowIs({ captionButtons: true, corners: "none" });
+    await waitForBar(["Menu (F10)", "workspace-picker", "Settings", "Minimize", "Maximize", "Close window"]);
+    await atRest();
+    const still = await look();
+    expect(still.sizes.map(([width]) => width)).toEqual([CAPTION_WIDTH_PX, CAPTION_WIDTH_PX, CAPTION_WIDTH_PX]);
+    expect(still.same).toBe(true);
+    expect(still.gap).toEqual([0, 0]);
+
+    await windowIs({ captionButtons: true, corners: "none", over: "close" });
+    await browser.waitUntil(async () => (await look()).colours[2] === CLOSE_RED);
+    expect((await look()).colours.slice(0, 2)).toEqual(still.colours.slice(0, 2));
+    await windowIs({ captionButtons: true, corners: "none", over: "minimize", focused: false });
+    await browser.waitUntil(async () => (await look()).colours[2] === still.colours[2]);
+    expect((await look()).colours[0]).not.toBe(still.colours[0]);
+    await shoot("windows");
     await windowIs({});
   });
 

@@ -1,6 +1,6 @@
-//! What preman draws of the window itself on Linux (record 141): its buttons, on the side and in
-//! the order the desktop has them, and the menu behind one button. The shell says how the window
-//! is and carries every pick out; there is nothing here on macOS and Windows.
+//! What preman draws of the window itself on Linux (record 141) and Windows (record 143): its
+//! buttons, on the side and in the order the desktop has them, and the menu behind one button. The
+//! shell says how the window is and carries every pick out; there is nothing here on macOS.
 
 use dioxus::prelude::*;
 use protocol::window::{
@@ -20,10 +20,12 @@ const MENU_LABEL: &str = "Menu (F10)";
 /// The window's buttons keep 12 px from preman's own: this and the bar's gap.
 const AFTER_BUTTONS: &str = "window-buttons no-drag mr-1 flex items-center gap-1";
 const BEFORE_BUTTONS: &str = "window-buttons no-drag ml-1 flex items-center gap-1";
+/// The buttons of Windows, up to the window's edge. `shell.css` draws them.
+const CAPTION_BUTTONS: &str = "caption-buttons no-drag -mr-2 flex h-bar";
 
 #[derive(Clone, Copy)]
 pub struct WindowStore {
-    /// `None` off Linux.
+    /// `None` on macOS.
     pub frame: Signal<Option<Frame>>,
     /// Where the open menu hangs, and the row it starts on when a key opened it.
     menu: Signal<Option<(Anchor, Option<usize>)>>,
@@ -185,7 +187,7 @@ pub fn WindowButtons(left: bool, #[props(default)] copy: bool) -> Element {
     }
     rsx! {
         div {
-            class: if left { AFTER_BUTTONS } else { BEFORE_BUTTONS },
+            class: if frame.caption_buttons { CAPTION_BUTTONS } else if left { AFTER_BUTTONS } else { BEFORE_BUTTONS },
             role: "group",
             aria_label: "Window",
             onmousedown: move |event| event.prevent_default(),
@@ -197,16 +199,22 @@ pub fn WindowButtons(left: bool, #[props(default)] copy: bool) -> Element {
                         Button::Maximize => ("Maximize", icons::MAXIMIZE, MAXIMISE),
                         Button::Close => ("Close window", icons::CLOSE, CLOSE),
                     };
+                    let over = (frame.over == Some(button)).then_some(if frame.pressed { "pressed" } else { "" });
                     rsx! {
                         button {
                             key: "{action}",
                             r#type: "button",
-                            class: icon_button_class(false),
+                            class: if !frame.caption_buttons { icon_button_class(false) },
                             title: label,
                             aria_label: label,
+                            "data-over": over,
                             tabindex: copy.then_some("-1"),
                             onclick: move |_| bridge::control_window(action),
-                            {glyph(path, ICON_SIZE, "")}
+                            if frame.caption_buttons {
+                                {caption_glyph(button, frame.maximized)}
+                            } else {
+                                {glyph(path, ICON_SIZE, "")}
+                            }
                         }
                     }
                 }
@@ -215,7 +223,17 @@ pub fn WindowButtons(left: bool, #[props(default)] copy: bool) -> Element {
     }
 }
 
-/// What dims the page behind a dialog. The bar under it is the window's title bar on Linux, so its
+/// The character of the icon font of Windows, which draws its own buttons with it.
+fn caption_glyph(button: Button, maximized: bool) -> &'static str {
+    match button {
+        Button::Minimize => "\u{e921}",
+        Button::Maximize if maximized => "\u{e923}",
+        Button::Maximize => "\u{e922}",
+        Button::Close => "\u{e8bb}",
+    }
+}
+
+/// What dims the page behind a dialog. The bar under it can be the window's title bar, so its
 /// place still moves the window and shows the window's buttons, and a press there leaves the
 /// dialog open and the focus in it.
 #[component]
@@ -299,8 +317,9 @@ struct DragPress {
     y: f64,
 }
 
-/// The event when it is on the bare title bar: where `-webkit-app-region: drag` reaches in Electron,
-/// which is everything in the header but what sits inside a `no-drag` group.
+/// The event when it is on the bare title bar: where `-webkit-app-region: drag` reaches, which is
+/// everything in the header but what sits inside a `no-drag` group. WebView2 knows that property and
+/// gives the presses there to Windows, so the page hears of none.
 fn press_on_bar(event: &MouseEvent) -> Option<web_sys::MouseEvent> {
     use wasm_bindgen::JsCast;
     let native = event.data().downcast::<web_sys::MouseEvent>()?.clone();

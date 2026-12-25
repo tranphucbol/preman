@@ -101,14 +101,15 @@ apps/desktop/                    `preman-desktop`, the Tauri shell; holds no wor
   src/mcp/                       the MCP server agents call, and its `--mcp` stdio bridge (record 092)
   src/update/                    the app replacing itself: a signed manifest per target, the
                                  eligibility guards and the swap (record 075)
-  src/traffic_lights.rs          the one module allowed `unsafe` (record 073)
+  src/traffic_lights.rs          may write `unsafe`, as windows_window.rs may and no other (record 073)
   src/linux_window.rs            the Linux window: one bar, its state, buttons and shortcuts (record 141)
+  src/windows_window.rs          the same for Windows, with a child window over the buttons (record 143)
   src/gtk_chrome.rs              what GTK draws on Linux (shadow, title bar, menus), in the theme's colours
   src/system_mode.rs             the system's light or dark mode, read and told to the page (record 140)
   media/                         the README GIFs, recorded by `cargo xtask media`
 apps/web/                        the page: Dioxus 0.7 on wasm, served by the shell (record 072)
   src/model/                     pure, no DOM: request fields, tabs, responses, search, perf
-  src/window_bar.rs              the menu button and the window's buttons on Linux (record 141)
+  src/window_bar.rs              the menu button and the window's buttons on Linux and Windows (records 141, 143)
   src/style.rs                   the one module that writes tokens onto documentElement
   src/bridge.rs                  the page's side of the shell: window.__TAURI__ and the engine calls
   island/                        @preman/island: the CodeMirror island, app.css (the tokens and

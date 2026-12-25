@@ -170,6 +170,9 @@ The response beside the request
 wasm, 5,442,868B, and 26,737B in all, 6,418,852B, on top of the bar. Both lines hold: 324,300B are
 left under the wasm line and 134,748B under the whole page.
 
+The same bar on Windows ([decision 143](decisions/143-one-bar-on-windows.md)) adds 1,925B of wasm and
+3,244B in all, measured between two builds on Windows. Both lines hold.
+
 The mock's route table has no row for a workspace with no examples, which is the common case: a
 request without a `.resources` folder of examples costs one `stat`. The 1000-example row reads a
 folder and a file per request, on up to eight threads as the catalog does.

@@ -11,8 +11,10 @@ use tauri::window::Color;
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 #[cfg(target_os = "linux")]
-use crate::linux_window;
+use crate::linux_window as own_window;
 use crate::store::WindowBounds;
+#[cfg(windows)]
+use crate::windows_window as own_window;
 
 pub const MAIN_LABEL: &str = "main";
 pub const TITLE: &str = "preman";
@@ -40,6 +42,10 @@ pub const TRAFFIC_LIGHT_HEIGHT_PX: f64 = 12.0;
 /// The room the traffic lights take at the start of the title bar; constant across densities.
 pub const TITLE_BAR_GUTTER_PX: f64 = 76.0;
 const OPAQUE: u8 = 255;
+/// Forces the system's title bar whatever the preference says, for a desktop where preman's bar
+/// cannot be used to change it.
+#[cfg(not(target_os = "macos"))]
+const SYSTEM_TITLE_BAR_ENV: &str = "PREMAN_SYSTEM_TITLE_BAR";
 
 /// The `window.__PREMAN_BOOT__` the page reads (`apps/web/src/bridge.rs`'s `Boot`).
 #[derive(Serialize)]
@@ -49,8 +55,31 @@ struct Boot<'a> {
     system_mode: SystemMode,
     title_bar_gutter: f64,
     layout: &'a Layout,
-    /// The bar the page draws around its own controls, on Linux alone.
+    /// The bar the page draws around its own controls, not on macOS.
     frame: Option<Frame>,
+}
+
+/// Alt pressed and released alone opens the menu. Any key, click, scroll or loss of focus in
+/// between makes it part of something else.
+#[cfg(any(not(target_os = "macos"), test))]
+#[derive(Default)]
+pub struct AltTap(bool);
+
+#[cfg(any(not(target_os = "macos"), test))]
+impl AltTap {
+    pub fn pressed(&mut self, alt_alone: bool) {
+        self.0 = alt_alone;
+    }
+
+    pub fn released(&mut self, alt: bool) -> bool {
+        std::mem::take(&mut self.0) && alt
+    }
+}
+
+/// Whether the window should have the system's title bar.
+#[cfg(not(target_os = "macos"))]
+fn wants_system_title_bar(preferences: &Preferences) -> bool {
+    preferences.system_title_bar || std::env::var_os(SYSTEM_TITLE_BAR_ENV).is_some_and(|value| value == "1")
 }
 
 /// Where the traffic lights go for a bar of this height: `main.ts`'s `trafficLightPosition`.
@@ -131,13 +160,12 @@ pub fn create<R: Runtime>(
 ) -> tauri::Result<WebviewWindow<R>> {
     let painted = preferences.painted(system_mode);
     let (width, height, frame) = (bounds.width, bounds.height, None);
+    #[cfg(not(target_os = "macos"))]
+    let system_title_bar = wants_system_title_bar(preferences);
+    #[cfg(not(target_os = "macos"))]
+    let frame = frame.or_else(|| Some(own_window::first_frame(system_title_bar)));
     #[cfg(target_os = "linux")]
-    let system_title_bar = linux_window::wants_system_title_bar(preferences.system_title_bar);
-    #[cfg(target_os = "linux")]
-    let ((width, height), frame) = (
-        linux_window::opening_size(bounds.x.zip(bounds.y), (width, height), (MIN_WIDTH, MIN_HEIGHT)),
-        frame.or_else(|| Some(linux_window::first_frame(system_title_bar))),
-    );
+    let (width, height) = own_window::opening_size(bounds.x.zip(bounds.y), (width, height), (MIN_WIDTH, MIN_HEIGHT));
     let builder = WebviewWindowBuilder::new(app, MAIN_LABEL, WebviewUrl::default())
         .title(TITLE)
         .inner_size(width, height)
@@ -151,6 +179,10 @@ pub fn create<R: Runtime>(
     // The page rounds the corners, and what is outside them has to show through.
     #[cfg(target_os = "linux")]
     let builder = builder.transparent(true);
+    // Without its title bar the window keeps the frame of Windows: the shadow, the corners, the
+    // edges to resize it by.
+    #[cfg(windows)]
+    let builder = builder.decorations(system_title_bar).shadow(true);
     let builder = match (bounds.x, bounds.y) {
         (Some(x), Some(y)) => builder.position(x, y),
         _ => builder,
@@ -173,7 +205,7 @@ pub fn create<R: Runtime>(
     crate::traffic_lights::attach(&window, traffic_light_position(painted.bar_height_px()))?;
     #[cfg(target_os = "linux")]
     {
-        linux_window::attach(
+        own_window::attach(
             &window,
             system_title_bar,
             (MIN_WIDTH, MIN_HEIGHT),
@@ -181,9 +213,14 @@ pub fn create<R: Runtime>(
             crate::page_answers,
         )?;
         if let Some(place) = bounds.x.zip(bounds.y) {
-            linux_window::put(&window, place)?;
+            own_window::put(&window, place)?;
         }
         crate::gtk_chrome::paint(&window, &painted)?;
+    }
+    #[cfg(windows)]
+    {
+        own_window::attach(&window, system_title_bar, crate::on_menu, crate::page_answers)?;
+        own_window::paint(&window, &painted)?;
     }
     Ok(window)
 }
@@ -193,26 +230,29 @@ pub fn create<R: Runtime>(
 /// Linux both have the shadow in them, and storing either grew the window on every launch, so
 /// they are GTK's own there, and the last the user chose while the desktop decides them.
 pub fn bounds<R: Runtime>(window: &WebviewWindow<R>) -> Option<WindowBounds> {
-    #[cfg(target_os = "linux")]
-    return linux_window::bounds(window);
-    #[cfg(not(target_os = "linux"))]
-    {
-        let scale = window.scale_factor().ok()?;
-        let position = window.outer_position().ok()?.to_logical::<f64>(scale);
-        let size = window.inner_size().ok()?.to_logical::<f64>(scale);
-        Some(WindowBounds {
-            x: Some(position.x.round()),
-            y: Some(position.y.round()),
-            width: size.width.round(),
-            height: size.height.round(),
-        })
-    }
+    #[cfg(not(target_os = "macos"))]
+    return own_window::bounds(window);
+    #[cfg(target_os = "macos")]
+    place_and_size(window)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn place_and_size<R: Runtime>(window: &WebviewWindow<R>) -> Option<WindowBounds> {
+    let scale = window.scale_factor().ok()?;
+    let position = window.outer_position().ok()?.to_logical::<f64>(scale);
+    let size = window.inner_size().ok()?.to_logical::<f64>(scale);
+    Some(WindowBounds {
+        x: Some(position.x.round()),
+        y: Some(position.y.round()),
+        width: size.width.round(),
+        height: size.height.round(),
+    })
 }
 
 /// Repaints what the page's stylesheet does not reach after a preference or the system's mode
 /// changed, from the painted preferences and not the stored ones: the background,
-/// on macOS the window buttons, which centre in a bar whose height is the density's, and on Linux
-/// the title bar and the menus GTK draws, and whose title bar it is.
+/// on macOS the window buttons, which centre in a bar whose height is the density's, on Linux the
+/// title bar and the menus GTK draws, on Windows its title bar, and on both whose title bar it is.
 pub fn apply_chrome<R: Runtime>(app: &AppHandle<R>, preferences: &Preferences) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(MAIN_LABEL) {
         #[cfg(not(target_os = "linux"))]
@@ -220,31 +260,35 @@ pub fn apply_chrome<R: Runtime>(app: &AppHandle<R>, preferences: &Preferences) -
         #[cfg(target_os = "macos")]
         crate::traffic_lights::place(&window, traffic_light_position(preferences.bar_height_px()))?;
         #[cfg(target_os = "linux")]
-        {
-            crate::gtk_chrome::paint(&window, preferences)?;
-            linux_window::set_system_title_bar(
-                &window,
-                linux_window::wants_system_title_bar(preferences.system_title_bar),
-            )?;
-        }
+        crate::gtk_chrome::paint(&window, preferences)?;
+        #[cfg(windows)]
+        own_window::paint(&window, preferences)?;
+        #[cfg(not(target_os = "macos"))]
+        own_window::set_system_title_bar(&window, wants_system_title_bar(preferences))?;
     }
     Ok(())
 }
 
-/// The window of a page that has not painted in time, hangs or crashed: the desktop's title bar, for
+/// The window of a page that has not painted in time, hangs or crashed: the system's title bar, for
 /// the page's own bar is not there to close or move it with, over the colour nothing covers.
-#[cfg(target_os = "linux")]
-pub fn stand_in<R: Runtime>(window: &WebviewWindow<R>, preferences: &Preferences) -> tauri::Result<()> {
-    linux_window::fill(window, Some(background(preferences)))?;
-    linux_window::stand_in(true);
-    linux_window::set_system_title_bar(window, true)
+#[cfg(not(target_os = "macos"))]
+pub fn stand_in<R: Runtime>(
+    window: &WebviewWindow<R>,
+    #[cfg_attr(windows, expect(unused_variables, reason = "the window has its colour already"))]
+    preferences: &Preferences,
+) -> tauri::Result<()> {
+    #[cfg(target_os = "linux")]
+    own_window::fill(window, Some(background(preferences)))?;
+    own_window::stand_in(true);
+    own_window::set_system_title_bar(window, true)
 }
 
 /// The page is there after all.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub fn stand_down<R: Runtime>(window: &WebviewWindow<R>, preferences: &Preferences) -> tauri::Result<()> {
-    linux_window::fill(window, None)?;
-    linux_window::stand_in(false);
+    #[cfg(target_os = "linux")]
+    own_window::fill(window, None)?;
+    own_window::stand_in(false);
     apply_chrome(window.app_handle(), preferences)
 }
 
@@ -300,9 +344,9 @@ pub fn title_bar_double_click<R: Runtime>(window: &WebviewWindow<R>) -> tauri::R
     }
     #[cfg(target_os = "linux")]
     {
-        linux_window::double_click(window)
+        own_window::double_click(window)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
     {
         toggle_maximised(window)
     }
@@ -320,6 +364,19 @@ mod tests {
         assert_eq!(double_click_action(Some("Maximize")), DoubleClick::Zoom);
         assert_eq!(double_click_action(Some("Fill")), DoubleClick::Zoom);
         assert_eq!(double_click_action(None), DoubleClick::Zoom);
+    }
+
+    #[test]
+    fn given_alt_when_released_then_only_a_press_of_its_own_counts() {
+        let mut alt = AltTap::default();
+        alt.pressed(true);
+        assert!(alt.released(true));
+        assert!(!alt.released(true), "one press opens once");
+        alt.pressed(true);
+        alt.pressed(false);
+        assert!(!alt.released(true), "Alt+F4 is not Alt");
+        alt.pressed(true);
+        assert!(!alt.released(false));
     }
 
     #[test]

@@ -497,6 +497,8 @@ const DENSITY_GROUP: &str = "preman-density";
 const WINDOW_STYLE_GROUP: &str = "preman-window-style";
 const ALERT_POSITION_GROUP: &str = "preman-alert-position";
 const SQL_MARK_GROUP: &str = "preman-sql-mark";
+const DESKTOP_TITLE_BAR: &str = "The desktop draws a title bar with its own buttons above this one.";
+const WINDOWS_TITLE_BAR: &str = "Windows draws a title bar with its own buttons above this one.";
 /// The logo the sketch of the logo choice draws; any brand would do.
 const SKETCH_BRAND: &str = "postgres";
 /// The window style sketch, with the alert drawn over it where the card puts it: a filled mark,
@@ -581,13 +583,13 @@ fn AppearanceSection() -> Element {
                 }
             }
         }
-        if window.frame.read().is_some() {
+        if let Some(frame) = window.frame.read().as_ref() {
             SettingRow { title: "Title bar", hint: "Where the window's buttons are.", on_top: true,
                 div { class: PANEL,
                     Switch {
                         id: "system-title-bar",
                         title: "Use the system title bar",
-                        detail: "The desktop draws a title bar with its own buttons above this one.",
+                        detail: if frame.caption_buttons { WINDOWS_TITLE_BAR } else { DESKTOP_TITLE_BAR },
                         checked: preferences.system_title_bar,
                         on_change: move |on| change(&|next| next.system_title_bar = on),
                     }

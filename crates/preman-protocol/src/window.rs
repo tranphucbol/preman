@@ -1,6 +1,6 @@
-//! The bar preman draws itself on Linux (record 141): the menu behind its one button, which the
-//! page draws and the shell binds the shortcuts of, and what the shell knows of the window. macOS
-//! and Windows keep the system's menu and buttons and send no [`Frame`].
+//! The bar preman draws itself on Linux (record 141) and Windows (record 143): the menu behind its
+//! one button, which the page draws and the shell binds the shortcuts of, and what the shell knows
+//! of the window. macOS keeps the system's menu and buttons and sends no [`Frame`].
 
 use serde::{Deserialize, Serialize};
 
@@ -30,7 +30,7 @@ pub const CLOSE: &str = "close";
 pub struct MenuLine {
     pub id: &'static str,
     pub label: &'static str,
-    /// The shortcut as Linux writes it, empty for none.
+    /// The shortcut as Linux and Windows write it, empty for none.
     pub keys: &'static str,
 }
 
@@ -40,7 +40,7 @@ const fn entry(id: &'static str, label: &'static str, keys: &'static str) -> Men
     MenuLine { id, label, keys }
 }
 
-/// The menus of `apps/desktop/src/menu.rs` as Linux shows them. The Edit shortcuts belong to the
+/// The menus of `apps/desktop/src/menu.rs` as Linux and Windows show them. The Edit shortcuts belong to the
 /// webview, which has them already; the shell binds every other one.
 pub const MENUS: [(&str, &[MenuLine]); 4] = [
     (
@@ -129,6 +129,12 @@ pub struct Frame {
     /// The page's bar is the window's only title bar, so it has to work whatever lies over the
     /// page. Not in full screen, nor under a title bar the desktop draws.
     pub title_bar: bool,
+    /// The window's buttons look and lie as Windows draws them. The shell has a window of its own
+    /// over them, so the page hears of the pointer from it alone.
+    pub caption_buttons: bool,
+    /// The one of them under the pointer, and whether it is held down.
+    pub over: Option<Button>,
+    pub pressed: bool,
 }
 
 #[cfg(test)]
@@ -155,11 +161,14 @@ mod tests {
             corners: Corners::Bottom,
             developer_tools: false,
             title_bar: true,
+            caption_buttons: true,
+            over: Some(Button::Close),
+            pressed: false,
         };
         let json = serde_json::to_string(&frame).unwrap_or_default();
         assert_eq!(
             json,
-            r#"{"left":["close"],"right":["minimize","maximize"],"maximized":true,"focused":true,"corners":"bottom","developerTools":false,"titleBar":true}"#
+            r#"{"left":["close"],"right":["minimize","maximize"],"maximized":true,"focused":true,"corners":"bottom","developerTools":false,"titleBar":true,"captionButtons":true,"over":"close","pressed":false}"#
         );
         assert_eq!(serde_json::from_str::<Frame>(&json).ok(), Some(frame));
     }
