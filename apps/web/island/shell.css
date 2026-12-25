@@ -95,6 +95,16 @@
   color: rgb(255 255 255 / 0.75);
 }
 
+/* High contrast takes the colours above away, and these are the ones it has for what is chosen. */
+@media (forced-colors: active) {
+  .caption-buttons > button[data-over],
+  .caption-buttons > button:last-child[data-over] {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    color: HighlightText;
+  }
+}
+
 .caption-buttons > button:focus-visible {
   outline-offset: -2px;
 }
