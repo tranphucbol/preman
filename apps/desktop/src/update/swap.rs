@@ -1,8 +1,8 @@
-//! The script that replaces the installed app once it has quit: port of `swap.ts`, plus the two
-//! platforms Electron never updated on.
+//! The script that replaces the installed app on macOS and Linux once it has quit: port of
+//! `swap.ts`, plus the AppImage Electron never updated. Windows swaps without one (`in_place`).
 //!
-//! An app cannot rename itself out from under its own running process on every platform, and it
-//! cannot start its successor after it has exited, so the last step belongs to a detached script.
+//! An app cannot start its successor after it has exited, so the last step belongs to a detached
+//! script.
 //! Every failure leaves the installed app exactly as it was: the backup is only removed after the
 //! new copy is in place and looks runnable.
 
@@ -15,80 +15,38 @@ pub const SWAP_WAIT_SECONDS: u32 = 30;
 const SWAP_POLL_SECONDS: u32 = 1;
 const BACKUP_SUFFIX: &str = ".old";
 const EXECUTABLE_RELATIVE_PATH: &str = "Contents/MacOS/preman";
-/// Windows PowerShell 5.1 reads a script without a byte order mark in the ANSI code page, which
-/// would mangle a user name outside it.
-const UTF8_BOM: char = '\u{feff}';
-/// PowerShell ends a single-quoted string at any of these, not only at `'`.
-const POWERSHELL_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
 const POSIX_SHELL: &str = "/bin/sh";
-const POWERSHELL: &str = "powershell.exe";
-const POWERSHELL_ARGS: [&str; 6] = [
-    "-NoProfile",
-    "-NonInteractive",
-    "-ExecutionPolicy",
-    "Bypass",
-    "-WindowStyle",
-    "Hidden",
-];
+/// The file the script is written to, under the temporary directory.
+pub const SCRIPT_FILE: &str = "preman-swap.sh";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SwapPlan {
     /// The process to outlive: the app that is about to quit.
     pub pid: u32,
-    /// What is replaced: the `.app`, the `.exe` or the `.AppImage`.
+    /// What is replaced: the `.app` or the `.AppImage`.
     pub install_path: String,
     /// The new copy, inside `staging_path`, on the same volume as `install_path`.
     pub staged_path: String,
     pub staging_path: String,
 }
 
-/// The file the script is written to, under the temporary directory.
-pub fn script_file(platform: Platform) -> &'static str {
-    match platform {
-        Platform::Windows => "preman-swap.ps1",
-        Platform::Mac | Platform::Linux => "preman-swap.sh",
-    }
-}
-
 /// The program and arguments that run the script at `script`.
-pub fn launcher(platform: Platform, script: &Path) -> (String, Vec<String>) {
-    let script = script.to_string_lossy().into_owned();
-    match platform {
-        Platform::Windows => {
-            let mut args: Vec<String> = POWERSHELL_ARGS.iter().map(|arg| (*arg).to_owned()).collect();
-            args.push("-File".to_owned());
-            args.push(script);
-            (POWERSHELL.to_owned(), args)
-        }
-        Platform::Mac | Platform::Linux => (POSIX_SHELL.to_owned(), vec![script]),
-    }
+pub fn launcher(script: &Path) -> (String, Vec<String>) {
+    (POSIX_SHELL.to_owned(), vec![script.to_string_lossy().into_owned()])
 }
 
-/// The script for `platform`.
-pub fn swap_script(platform: Platform, plan: &SwapPlan) -> String {
+/// The script for `platform`, or none where the app swaps itself.
+pub fn swap_script(platform: Platform, plan: &SwapPlan) -> Option<String> {
     match platform {
-        Platform::Mac => mac_script(plan),
-        Platform::Linux => appimage_script(plan),
-        Platform::Windows => windows_script(plan),
+        Platform::Mac => Some(mac_script(plan)),
+        Platform::Linux => Some(appimage_script(plan)),
+        Platform::Windows => None,
     }
 }
 
 /// `quote` in `swap.ts`: single quotes, with each embedded one closed, escaped and reopened.
 pub fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
-}
-
-fn powershell_quote(value: &str) -> String {
-    let mut quoted = String::with_capacity(value.len() + 2);
-    quoted.push('\'');
-    for character in value.chars() {
-        if POWERSHELL_QUOTES.contains(&character) {
-            quoted.push(character);
-        }
-        quoted.push(character);
-    }
-    quoted.push('\'');
-    quoted
 }
 
 /// Everything up to and including the check that the new copy is executable; shared by the two
@@ -179,49 +137,6 @@ rm -rf {staging}
     )
 }
 
-fn windows_script(plan: &SwapPlan) -> String {
-    let pid = plan.pid;
-    let limit = SWAP_WAIT_SECONDS;
-    let interval = SWAP_POLL_SECONDS;
-    let target = powershell_quote(&plan.install_path);
-    let staged = powershell_quote(&plan.staged_path);
-    let backup = powershell_quote(&format!("{}{BACKUP_SUFFIX}", plan.install_path));
-    let staging = powershell_quote(&plan.staging_path);
-    format!(
-        r#"{UTF8_BOM}# Written by preman to replace itself. Safe to delete: it exits without touching anything
-# if preman is still running, and removes nothing it has not already put back.
-$ErrorActionPreference = 'Stop'
-
-$waited = 0
-while (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{
-  if ($waited -ge {limit}) {{
-    # Still running after {limit}s: the installed app is left exactly as it was.
-    exit 1
-  }}
-  Start-Sleep -Seconds {interval}
-  $waited += {interval}
-}}
-
-# A stale backup from a run that died between the two renames below.
-Remove-Item -LiteralPath {backup} -Force -ErrorAction SilentlyContinue
-
-try {{ Move-Item -LiteralPath {target} -Destination {backup} }} catch {{ exit 1 }}
-try {{
-  Move-Item -LiteralPath {staged} -Destination {target}
-}} catch {{
-  Move-Item -LiteralPath {backup} -Destination {target}
-  Remove-Item -LiteralPath {staging} -Recurse -Force -ErrorAction SilentlyContinue
-  exit 1
-}}
-
-Start-Process -FilePath {target}
-# An engine process of the old app may still hold the backup open; the next update removes it.
-Remove-Item -LiteralPath {backup} -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath {staging} -Recurse -Force -ErrorAction SilentlyContinue
-"#
-    )
-}
-
 // The scripts are run for real, so the tests need a POSIX shell.
 #[cfg(all(test, unix))]
 mod tests {
@@ -289,16 +204,12 @@ mod tests {
             staging_path: "/My Apps/.preman-update-x".to_owned(),
         };
         for platform in [Platform::Mac, Platform::Linux] {
-            let script = swap_script(platform, &plan);
+            let script = swap_script(platform, &plan).expect("a script");
             assert!(script.contains(r"'/My Apps/it'\''s preman.app'"));
             assert!(!script.contains(" /My Apps"), "{script}");
             assert!(script.contains("kill -0 42 "));
         }
-        let windows = swap_script(Platform::Windows, &plan);
-        assert!(windows.starts_with(UTF8_BOM));
-        assert!(windows.contains("'/My Apps/it''s preman.app'"));
-        assert!(windows.contains("Get-Process -Id 42 "));
-        assert_eq!(powershell_quote("a\u{2019}b"), "'a\u{2019}\u{2019}b'");
+        assert_eq!(swap_script(Platform::Windows, &plan), None);
     }
 
     #[test]

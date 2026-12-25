@@ -6,8 +6,8 @@
 use protocol::update::{Ineligibility, UpdateStatus};
 
 pub const LOCAL_NETWORK_CAVEAT: &str = "macOS may ask for Local Network access again after the update. It asks because the new build is a different signature to it, not because anything changed about what preman does.";
-const MAC: &str = "darwin";
-const WINDOWS: &str = "win32";
+pub const MAC: &str = "darwin";
+pub const WINDOWS: &str = "win32";
 const BYTES_PER_MB: f64 = 1_048_576.0;
 const PERCENT: f64 = 100.0;
 
@@ -80,7 +80,8 @@ pub fn update_headline(status: &UpdateStatus, platform: &str) -> String {
             None => format!("Downloading {version}…"),
         },
         UpdateStatus::Ready { version } => format!("Version {version} is ready to install"),
-        UpdateStatus::Failed { message, .. } => message.clone(),
+        UpdateStatus::Installing { version } => format!("Installing {version}. preman restarts when it is done."),
+        UpdateStatus::Failed { message, .. } | UpdateStatus::NotInstalled { message, .. } => message.clone(),
     }
 }
 
@@ -128,6 +129,18 @@ pub fn update_chip(status: &UpdateStatus, platform: &str) -> Option<UpdateChip> 
             detail: version.clone(),
             title,
             action: Some(ChipAction::Install),
+        }),
+        UpdateStatus::Installing { version } => Some(UpdateChip {
+            label: "Installing",
+            detail: version.clone(),
+            title,
+            action: None,
+        }),
+        UpdateStatus::NotInstalled { version, .. } => Some(UpdateChip {
+            label: "Update failed",
+            detail: version.clone(),
+            title: format!("{title} Open the release page for the installer."),
+            action: Some(ChipAction::OpenNotes),
         }),
         _ => None,
     }
@@ -225,6 +238,20 @@ mod tests {
         };
         assert_eq!(
             update_chip(&released, "linux").and_then(|chip| chip.action),
+            Some(ChipAction::OpenNotes)
+        );
+        let installing = UpdateStatus::Installing {
+            version: "1.3.0".to_owned(),
+        };
+        assert_eq!(update_chip(&installing, WINDOWS).map(|chip| chip.action), Some(None));
+        let not_installed = UpdateStatus::NotInstalled {
+            version: "1.3.0".to_owned(),
+            notes_url: "https://x".to_owned(),
+            message: "preman 1.3.0 was not installed.".to_owned(),
+            details: vec![],
+        };
+        assert_eq!(
+            update_chip(&not_installed, WINDOWS).and_then(|chip| chip.action),
             Some(ChipAction::OpenNotes)
         );
         let half = update_chip(&downloading(5, 10), MAC).expect("chip");

@@ -3,10 +3,11 @@
 //!
 //! A signed manifest names one payload per machine; `manifest` verifies it, `eligibility` says
 //! whether this install can take it, `swap` writes the script that replaces the app once it has
-//! quit, and `updater` is the state machine the window watches. Network, clock and app data are
+//! quit (macOS, Linux), `in_place` replaces a running `preman.exe` (Windows), and `updater` is the state machine the window watches. Network, clock and app data are
 //! the caller's (`Host`), so all of it is tested without a server.
 
 pub mod eligibility;
+pub mod in_place;
 pub mod manifest;
 pub mod swap;
 pub mod updater;

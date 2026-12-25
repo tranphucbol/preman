@@ -51,7 +51,19 @@ pub enum UpdateStatus {
     Ready {
         version: String,
     },
+    /// The new version is taking the running one's place (Windows, record 146).
+    Installing {
+        version: String,
+    },
     Failed {
+        message: String,
+        details: Vec<String>,
+    },
+    /// The new version did not get into place (Windows, record 146). The window says why, links
+    /// the release page its installer is on, and can try again.
+    NotInstalled {
+        version: String,
+        notes_url: String,
         message: String,
         details: Vec<String>,
     },
