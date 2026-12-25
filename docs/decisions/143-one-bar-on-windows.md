@@ -15,17 +15,20 @@ dialog leaves in reach are the same. This record holds what is different.
   because Windows has none.
 - The page draws the buttons, and a child window of the shell lies over them and takes the mouse. It
   answers Windows' question what is under the pointer with minimise, maximise and close, does what
-  the press asks, and tells the page which button to light up.
+  the press asks, and tells the page which button to light up. Its size follows the display's scale,
+  Windows' text size and preman's zoom.
 - The bar is moved by the CSS `app-region`, which WebView2 turns into a real title bar: dragging, snapping,
   the double click and the window menu are Windows' own.
 - The shell takes the shortcuts of `MENUS` before the webview does. It also takes `Alt+F4` and
-  `Alt+Space`, which would otherwise wait for a page that hangs.
+  `Alt+Space`, which would otherwise wait for a page that hangs. A shortcut with Ctrl and Alt is left to
+  the page where the keyboard layout writes a character with these keys, as `Ctrl+Alt+W` does in Hungarian.
 - `Alt+Space` opens Windows' own window menu as a popup below the bar's left end. Opened the usual way,
   Windows treats it as part of a menu bar, and after `Escape` it swallows the next key.
 - **Use the system title bar** puts Windows' title bar above preman's bar, at once and without a blink.
   On Windows 11 it has the theme's colours. Windows 10 has no way to say so, and keeps its own.
 - WebView2 says when the page crashed or hangs. Windows' title bar then stands in until a page
-  answers again, and `Ctrl+R` loads it, ending a hanging page's process first.
+  answers again, and `Ctrl+R` loads it, ending a hanging page's process first. When all of WebView2 has
+  ended, no page can be loaded in this process any more, so `Ctrl+R` starts preman again.
 - The size is not stored while the window is maximised or the title bar stands in.
 
 ## Rationale
@@ -57,6 +60,10 @@ glyphs each is used to.
 - WebView2 reports a hang about 17 seconds after the first input the page leaves unanswered. Until then the
   window's buttons, `Alt+F4`, `Alt+Space` and `Ctrl+R` work, because they need no page.
 - Changing the setting keeps the window's outer size, so the page gets smaller or larger by the title bar.
+- Starting again brings back the workspace, the tabs, the drafts and the window's place from the profile.
+  The page stores a change after 0.8 seconds, so one made later than that is lost.
+- While Alt is down the shell listens to the whole system's mouse wheel, because no message tells it that
+  the page was scrolled. Without that, Alt and the wheel would open the menu.
 - The page gets no mouse events on the bare bar. An open menu takes the bar for itself, so that a press
   there still closes it.
 - `Ctrl+Shift+Z` redoes in the code editor on Windows too, because the menu names it. `Ctrl+Y` stays.

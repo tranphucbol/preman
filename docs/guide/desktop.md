@@ -28,13 +28,16 @@ screen narrower than 1800 px
 On Windows preman draws one bar too. Its menu button holds **File**, **Edit**, **View** and **Window**;
 `F10` or `Alt` opens it too. Drag the bar to move the window, double-click it to maximize, and right-click
 it or press `Alt+Space` for Windows' own window menu. Minimize, Maximize and Close are where every Windows
-app has them, and snapping works as in other apps.
+app has them. Dragging the bar to an edge of the screen or `Win` with an arrow key snaps the window.
 
 To get Windows' title bar back, open **Settings → Appearance** and turn on **Use the system title bar**.
 It applies at once, and preman's bar with the menu button stays below it. If the bar cannot be used, start
 preman with the environment variable `PREMAN_SYSTEM_TITLE_BAR` set to `1`. If the page stops answering or
-crashes, Windows' title bar comes by itself; `Ctrl+R` loads the page again
-([record 143](../decisions/143-one-bar-on-windows.md)).
+crashes, Windows' title bar comes by itself; `Ctrl+R` loads the page again. If all of WebView2, which shows
+the page, has ended, `Ctrl+R` starts preman again with your tabs and drafts.
+
+Two limits: the snap layouts Windows 11 shows over Maximize have not been tried, and neither has a finger
+on the bar ([record 143](../decisions/143-one-bar-on-windows.md)).
 
 ## Workspaces
 
