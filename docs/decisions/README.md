@@ -579,7 +579,7 @@ renderer fence becomes a layering test and a wasm build that cannot link the eng
 host becomes a process of the app's own binary because a thread cannot survive an abort. 070 and 071
 are the engine's two hard parts, the sandbox and the wire, each hand-written where a library would
 have changed what users see. 072 is the window, and supersedes the React and Radix records while
-keeping 014's editor as the one JavaScript island; 073 is its single `unsafe` module. 074 and 075
+keeping 014's editor as the one JavaScript island; 073 is its `unsafe` module on macOS, and 143 the one on Windows. 074 and 075
 carry the Electron app's users over: their `state.json` read in place, and an updater that reads the
 Electron app's own manifest name on darwin-arm64. 076 is what ships, 077 what the app can say about
 itself without Node, 078 how the window is tested on WebKit, 079 how the budget is read now that
