@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Regenerates the TLS fixtures used by crates/preman-tls, crates/preman-http/tests/tls.rs and
-# crates/preman-grpc/tests/wire.rs. The recorded goldens and tests/cases/files/ hold their own
+# Regenerates the TLS fixtures used by crates/preman-tls, crates/preman-http/tests/tls.rs,
+# crates/preman-grpc/tests/wire.rs and crates/preman-sql/src/mysql.rs. The recorded goldens and tests/cases/files/ hold their own
 # copies, so a regeneration means re-checking every test that names a certificate.
 #
 # The output is committed so CI never needs openssl. Run this only when the
@@ -48,6 +48,41 @@ new_leaf server "localhost" "DNS:localhost,IP:127.0.0.1" "serverAuth" ca
 
 # Same CA, deliberately wrong SAN, to exercise the hostname-mismatch hint.
 new_leaf wrong-host "wrong.example" "DNS:wrong.example" "serverAuth" ca
+
+# Same CA and no SAN at all, as the certificates MySQL makes for itself.
+openssl req -newkey "rsa:${KEY_BITS}" -nodes -sha256 \
+  -keyout no-name.key -out no-name.csr -subj "/CN=MySQL_Server_Auto_Generated_Server_Certificate"
+printf 'basicConstraints=CA:FALSE\n' > no-name.ext
+openssl x509 -req -in no-name.csr -sha256 -days "${DAYS}" \
+  -CA ca.crt -CAkey ca.key -CAcreateserial -out no-name.crt -extfile no-name.ext
+rm -f no-name.csr no-name.ext
+
+# Same CA and the right SAN, out of date since 2021. `openssl x509` can only count days from now.
+openssl req -newkey "rsa:${KEY_BITS}" -nodes -sha256 \
+  -keyout expired.key -out expired.csr -subj "/CN=localhost"
+ca_dir=$(mktemp -d)
+: > "${ca_dir}/index"
+echo 01 > "${ca_dir}/serial"
+cat > "${ca_dir}/ca.cnf" <<EOF
+[ca]
+default_ca = fixtures
+[fixtures]
+database = ${ca_dir}/index
+serial = ${ca_dir}/serial
+new_certs_dir = ${ca_dir}
+default_md = sha256
+policy = any
+x509_extensions = leaf
+[any]
+commonName = supplied
+[leaf]
+basicConstraints = CA:FALSE
+subjectAltName = DNS:localhost,IP:127.0.0.1
+EOF
+openssl ca -batch -notext -config "${ca_dir}/ca.cnf" \
+  -startdate 20200101000000Z -enddate 20210101000000Z \
+  -cert ca.crt -keyfile ca.key -in expired.csr -out expired.crt
+rm -rf expired.csr "${ca_dir}"
 
 # mTLS client identity, plus the variants the flag matrix needs.
 new_leaf client "preman test client" "DNS:preman-client" "clientAuth" ca

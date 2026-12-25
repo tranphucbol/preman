@@ -1,13 +1,16 @@
 //! MySQL, MariaDB and TiDB through mysql_async, on rustls.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::time::Duration;
 
 use mysql_async::consts::{ColumnFlags, ColumnType};
 use mysql_async::prelude::{Protocol, Queryable};
 use mysql_async::{
-    ClientIdentity, Conn, Opts, OptsBuilder, Params, QueryResult, SslOpts, Value as MyValue,
+    ClientIdentity, Conn, DriverError, Opts, OptsBuilder, Params, QueryResult, SslOpts,
+    Value as MyValue,
 };
+use mysql_common::named_params::ParsedNamedParams;
 use preman_errors::{Exit, PremanError, SourceLocation};
 use serde_json::Value;
 
@@ -19,7 +22,7 @@ use crate::tidb::{Kill, is_mariadb, kill_for, server_label, tidb_version};
 use crate::value::{self, Collector};
 use crate::{
     Column, Decision, Dialect, Ending, Finish, Query, SqlResult, Stop, WriteMode, ending_for,
-    refused_comment, refused_too_long, refused_write, rejected, timed_out,
+    refused_comment, refused_too_long, refused_write, rejected, timed_out, too_long,
 };
 
 const MYSQL_SCHEME: &str = "mysql";
@@ -39,6 +42,9 @@ const KILL_TIMEOUT: Duration = Duration::from_secs(2);
 const NOT_PREPARABLE_CODE: u16 = 1295;
 /// The session variable and the prepared statement that check a read-only text.
 const CHECK_NAME: &str = "preman_check";
+/// The prepared statement of a query mysql_async would misread, and the session variable that holds
+/// its text; a value's variable adds its place.
+const BOUND_NAME: &str = "preman_bound";
 /// Ends the transaction the check ran in. A server whose `completion_type` is not the default would
 /// close the connection or open another transaction after a bare `ROLLBACK`.
 const END_CHECK: &str = "ROLLBACK AND NO CHAIN NO RELEASE";
@@ -62,6 +68,9 @@ const MARIADB_TLS_PROBE: &str = "SHOW SESSION STATUS LIKE 'Ssl_version'";
 
 /// MySQL makes up a login method for a user it does not know, so that nobody can tell which exist.
 const UNSUPPORTED_LOGIN: &str = "MySQL asked for a login method preman does not support. It also does this for a user that does not exist, so check the user name.";
+
+/// The one way a query preman bound can name another number of parameters than it has.
+const OWN_MARK: &str = "each {{variable}} is sent as a ?, so the query cannot hold a ? of its own: write a {{variable}} there";
 
 /// How a url's `ssl-mode` asks for TLS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -360,14 +369,35 @@ async fn send(
         conn.query_drop(begin).await
     }
     .map_err(|error| fail(error, &server))?;
-    let collected = if query.bound.params.is_empty() {
+    let params = &query.bound.params;
+    let fits = |message: &str| {
+        // The driver would drop the connection over a longer message.
+        if message.len() as u64 + COMMAND_BYTES >= max_packet {
+            return Err(too_long(message.len(), max_packet));
+        }
+        Ok(())
+    };
+    fits(sql)?;
+    let text = if params.is_empty() {
+        Some(Cow::Borrowed(sql.as_str()))
+    } else if driver_misreads(sql) {
+        let prepare = prepare_bound(sql, params, tidb);
+        fits(&prepare)?;
+        conn.query_drop(prepare)
+            .await
+            .map_err(|error| fail(error, &server))?;
+        Some(Cow::Owned(execute_bound(params.len())))
+    } else {
+        None
+    };
+    let collected = if let Some(text) = text {
         let result = conn
-            .query_iter(sql.as_str())
+            .query_iter(text)
             .await
             .map_err(|error| fail(error, &server))?;
         collect(result, query.settings.row_limit).await
     } else {
-        let params = Params::Positional(query.bound.params.iter().map(param).collect());
+        let params = Params::Positional(params.iter().map(param).collect());
         let result = conn
             .exec_iter(sql.as_str(), params)
             .await
@@ -464,13 +494,62 @@ async fn holds_one_statement(conn: &mut Conn, check: String) -> Result<(), mysql
 /// it reads it and does not convert the text that runs, so the session is set to UTF-8 here again:
 /// in any other charset the two could be read differently.
 fn prepare_only(sql: &str) -> String {
-    let mut hex = String::with_capacity(sql.len() * 2);
-    for byte in sql.bytes() {
-        let _ = write!(hex, "{byte:02x}");
-    }
     format!(
-        "{SPEAK_UTF8}; SET @{CHECK_NAME} = _utf8mb4 x'{hex}'; PREPARE {CHECK_NAME} FROM @{CHECK_NAME}; DEALLOCATE PREPARE {CHECK_NAME}"
+        "{SPEAK_UTF8}; SET @{CHECK_NAME} = {}; PREPARE {CHECK_NAME} FROM @{CHECK_NAME}; DEALLOCATE PREPARE {CHECK_NAME}",
+        hex_literal(sql)
     )
+}
+
+/// `text` as a literal nothing in the text can end, whatever `sql_mode` says about quotes.
+fn hex_literal(text: &str) -> String {
+    const OPEN: &str = "_utf8mb4 x'";
+    let mut literal = String::with_capacity(OPEN.len() + text.len() * 2 + 1);
+    literal.push_str(OPEN);
+    for byte in text.bytes() {
+        let _ = write!(literal, "{byte:02x}");
+    }
+    literal.push('\'');
+    literal
+}
+
+/// Whether mysql_async finds a `:name` parameter in `sql`. It looks for them before it prepares any
+/// query, and then refuses the query or changes its text. preman binds by `?` alone, so each one it
+/// finds is a misreading: its scanner skips the character after a `/` or a `-`, so a quote there
+/// goes unseen and the strings behind it are read as code. mysql_common reads them right since the
+/// first release after 0.38.2; with that one, only a `:name` that is no string is left, which the
+/// server should be the one to refuse.
+fn driver_misreads(sql: &str) -> bool {
+    ParsedNamedParams::parse(sql.as_bytes()).map_or(true, |parsed| !parsed.params().is_empty())
+}
+
+/// Prepares `sql` by its name on the server and stores its values, for [`execute_bound`]: what
+/// mysql_async's own prepare does, past its scanner. The text goes to the server as written, and a
+/// value is only ever the value of a session variable. The cast gives a text the collation a value
+/// mysql_async binds has: the connection's, and on TiDB always `utf8mb4_bin`.
+fn prepare_bound(sql: &str, params: &[Param], tidb: bool) -> String {
+    let collate = if tidb { " COLLATE utf8mb4_bin" } else { "" };
+    let mut message = format!("{SPEAK_UTF8}; SET @{BOUND_NAME} = {}", hex_literal(sql));
+    for (place, param) in params.iter().enumerate() {
+        let _ = match param {
+            Param::Text(text) => write!(
+                message,
+                ", @{BOUND_NAME}{place} = CAST({} AS CHAR){collate}",
+                hex_literal(text)
+            ),
+            Param::Integer(number) => write!(message, ", @{BOUND_NAME}{place} = {number}"),
+        };
+    }
+    let _ = write!(message, "; PREPARE {BOUND_NAME} FROM @{BOUND_NAME}");
+    message
+}
+
+/// Runs what [`prepare_bound`] prepared with its `count` values.
+fn execute_bound(count: usize) -> String {
+    let values = (0..count)
+        .map(|place| format!("@{BOUND_NAME}{place}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("EXECUTE {BOUND_NAME} USING {values}")
 }
 
 fn param(param: &Param) -> MyValue {
@@ -639,10 +718,32 @@ fn failure(
             }
             error
         }
+        mysql_async::Error::Driver(refusal) if refused_unsent(refusal) => {
+            let mut error = PremanError::new(format!(
+                "{} did not run the query: the driver refused it",
+                server_or(server)
+            ))
+            .with_details([query.url.cause(refusal)]);
+            if matches!(refusal, DriverError::StmtParamsMismatch { .. }) {
+                error.details.push(OWN_MARK.to_owned());
+            }
+            error
+        }
         other => PremanError::new(format!("{} stopped answering", server_or(server)))
             .with_exit_code(Exit::Transport)
             .with_details([query.url.cause(other), query.url.shown().to_owned()]),
     }
+}
+
+/// Whether the driver gave up on the query itself, with the server still there to answer.
+fn refused_unsent(refusal: &DriverError) -> bool {
+    matches!(
+        refusal,
+        DriverError::MixedParams
+            | DriverError::Params(_)
+            | DriverError::StmtParamsMismatch { .. }
+            | DriverError::StmtParamsNumberExceedsLimit { .. }
+    )
 }
 
 fn server_or(server: &str) -> &str {
@@ -669,10 +770,16 @@ fn error_position(message: &str) -> Option<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    use tokio::net::{TcpListener, TcpStream};
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use rustls_pki_types::pem::PemObject as _;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+    use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
 
     use super::*;
+    use crate::login::logins;
 
     #[test]
     fn given_an_unsupported_login_method_when_a_run_connects_then_the_hint_follows_the_driver() {
@@ -736,13 +843,13 @@ mod tests {
     const GREETING: &[u8] = b"\x0a8.4.3\0\x01\0\0\0saltsalt\0\x01\xa2\x2d\x02\0\x08\0\x15\
           \0\0\0\0\0\0\0\0\0\0saltsaltsalt\0mysql_native_password\0";
 
-    async fn put(stream: &mut TcpStream, sequence: u8, payload: &[u8]) {
+    async fn put(stream: &mut (impl AsyncWrite + Unpin), sequence: u8, payload: &[u8]) {
         let length = u32::try_from(payload.len()).unwrap().to_le_bytes();
         let head = [length[0], length[1], length[2], sequence];
         stream.write_all(&[&head, payload].concat()).await.unwrap();
     }
 
-    async fn take(stream: &mut TcpStream) -> Option<Vec<u8>> {
+    async fn take(stream: &mut (impl AsyncRead + Unpin)) -> Option<Vec<u8>> {
         let mut head = [0; 4];
         stream.read_exact(&mut head).await.ok()?;
         let length = u32::from_le_bytes([head[0], head[1], head[2], 0]);
@@ -882,6 +989,193 @@ mod tests {
         }
     }
 
+    const TLS_FILES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/ssl");
+
+    fn tls_file(name: &str) -> Vec<u8> {
+        std::fs::read(Path::new(TLS_FILES).join(name)).unwrap()
+    }
+
+    /// What a server shows: the certificate `cert`, with the last byte of its signature changed when
+    /// `forged`, and the private key `key`, which need not be the certificate's.
+    #[derive(Clone, Copy, Debug)]
+    struct Shown {
+        cert: &'static str,
+        key: &'static str,
+        forged: bool,
+    }
+
+    const fn shown(cert: &'static str, key: &'static str) -> Shown {
+        Shown {
+            cert,
+            key,
+            forged: false,
+        }
+    }
+
+    fn acceptor(shown: Shown) -> tokio_rustls::TlsAcceptor {
+        let mut cert = CertificateDer::from_pem_slice(&tls_file(shown.cert))
+            .unwrap()
+            .to_vec();
+        if shown.forged {
+            *cert.last_mut().unwrap() ^= 1;
+        }
+        let key = PrivateKeyDer::from_pem_slice(&tls_file(shown.key)).unwrap();
+        let key = rustls::crypto::ring::sign::any_supported_type(&key).unwrap();
+        let certified = rustls::sign::CertifiedKey::new(vec![cert.into()], key);
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
+        tokio_rustls::TlsAcceptor::from(Arc::new(config))
+    }
+
+    /// A server that speaks TLS and lets everybody in, and its port.
+    async fn tls_server(shown: Shown) -> (u16, tokio::task::JoinHandle<()>) {
+        const CLIENT_SSL: u8 = 0x08;
+
+        let mut greeting = GREETING.to_vec();
+        let capabilities = greeting.iter().position(|byte| *byte == 0xa2).unwrap();
+        greeting[capabilities] |= CLIENT_SSL;
+        let acceptor = acceptor(shown);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                put(&mut stream, 0, &greeting).await;
+                take(&mut stream).await.unwrap();
+                let Ok(mut stream) = acceptor.accept(stream).await else {
+                    continue;
+                };
+                // A client that trusts nothing here is gone by now.
+                if take(&mut stream).await.is_none() {
+                    continue;
+                }
+                put(&mut stream, 3, OK).await;
+                while take(&mut stream).await.is_some() {
+                    put(&mut stream, 1, OK).await;
+                }
+            }
+        });
+        (port, server)
+    }
+
+    /// The options of a request to `port` with `mode`, which trusts `ca` besides the public ones.
+    fn tls_options(port: u16, mode: &str, ca: Option<&str>) -> Opts {
+        let mut query = read_only(
+            &format!(
+                "mysql://shop:pw@127.0.0.1:{port}/shop?ssl-mode={mode}&max_allowed_packet=1048576&wait_timeout=60"
+            ),
+            String::new(),
+        );
+        query.tls.extra_ca_certs = ca.map(tls_file);
+        options(&query).unwrap()
+    }
+
+    /// How a login with `mode` ends at a server that shows `shown`: the error, if there is one.
+    async fn login_error(shown: Shown, mode: &str, ca: Option<&str>) -> Option<String> {
+        let (port, server) = tls_server(shown).await;
+        let login = log_in(&tls_options(port, mode, ca)).await;
+        server.abort();
+        login.err().map(|error| error.to_string())
+    }
+
+    const CA: Option<&str> = Some("ca.crt");
+    const OTHER_CA: Option<&str> = Some("other-ca.crt");
+    const RIGHT_HOST: Shown = shown("server.crt", "server.key");
+    const WRONG_HOST: Shown = shown("wrong-host.crt", "wrong-host.key");
+    const NO_HOST: Shown = shown("no-name.crt", "no-name.key");
+    const EXPIRED: Shown = shown("expired.crt", "expired.key");
+    const FORGED: Shown = Shown {
+        forged: true,
+        ..WRONG_HOST
+    };
+    const ANOTHERS_KEY: Shown = shown("wrong-host.crt", "server.key");
+
+    #[tokio::test]
+    async fn given_a_certificate_of_the_ca_when_its_host_differs_then_only_verify_identity_refuses()
+    {
+        for (shown, right_host) in [(RIGHT_HOST, true), (WRONG_HOST, false), (NO_HOST, false)] {
+            for mode in ["REQUIRED", "VERIFY_CA"] {
+                let error = login_error(shown, mode, CA).await;
+                assert_eq!(error, None, "{mode}: {shown:?}");
+            }
+            let error = login_error(shown, "VERIFY_IDENTITY", CA).await;
+            assert_eq!(error.is_none(), right_host, "{shown:?}: {error:?}");
+            if let Some(error) = error {
+                assert!(error.contains("not valid for name"), "{shown:?}: {error}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn given_a_certificate_with_another_fault_when_the_ca_is_verified_then_it_is_refused() {
+        for (shown, ca, fault) in [
+            (WRONG_HOST, OTHER_CA, "UnknownIssuer"),
+            (NO_HOST, OTHER_CA, "UnknownIssuer"),
+            (EXPIRED, CA, "certificate expired"),
+            (FORGED, CA, "BadSignature"),
+            (ANOTHERS_KEY, CA, "BadSignature"),
+        ] {
+            for mode in ["VERIFY_CA", "VERIFY_IDENTITY"] {
+                let error = login_error(shown, mode, ca).await.unwrap_or_default();
+                let named = mode == "VERIFY_IDENTITY" && error.contains("not valid for name");
+                assert!(error.contains(fault) || named, "{mode}: {shown:?}: {error}");
+            }
+            // The login without the host check finds the fault by itself.
+            let (port, server) = tls_server(shown).await;
+            let (_, for_any_host) = logins(&tls_options(port, "VERIFY_CA", ca));
+            let error = Conn::new(for_any_host.unwrap())
+                .await
+                .err()
+                .map(|error| error.to_string());
+            server.abort();
+            assert!(
+                error.as_ref().is_some_and(|error| error.contains(fault)),
+                "{shown:?}: {error:?}"
+            );
+            // REQUIRED asks one thing of a certificate: that the server holds its key.
+            let holds_the_key = shown.key != ANOTHERS_KEY.key;
+            let error = login_error(shown, "REQUIRED", ca).await;
+            assert_eq!(error.is_none(), holds_the_key, "{shown:?}: {error:?}");
+        }
+    }
+
+    /// Anybody can have a certificate of a public authority, so no login that checks certificates
+    /// may both trust those and skip the host, whatever the driver makes of the two together.
+    #[test]
+    fn given_public_authorities_are_trusted_when_a_certificate_is_checked_then_its_host_is_too() {
+        for (mode, ca, has_second) in [
+            ("VERIFY_CA", CA, true),
+            ("VERIFY_CA", None, false),
+            ("VERIFY_IDENTITY", CA, false),
+            ("VERIFY_IDENTITY", None, false),
+        ] {
+            let (first, for_any_host) = logins(&tls_options(1, mode, ca));
+            let first = first.ssl_opts().unwrap();
+            assert!(!first.skip_domain_validation(), "{mode}, {ca:?}");
+            assert!(!first.accept_invalid_certs(), "{mode}, {ca:?}");
+            assert_eq!(first.tls_hostname_override(), None, "{mode}, {ca:?}");
+            assert_eq!(for_any_host.is_some(), has_second, "{mode}, {ca:?}");
+            if let Some(second) = for_any_host {
+                let second = second.ssl_opts().unwrap();
+                assert!(second.skip_domain_validation(), "{mode}");
+                assert!(!second.accept_invalid_certs(), "{mode}");
+                assert!(second.disable_built_in_roots(), "{mode}");
+                assert_eq!(second.root_certs().len(), 1, "{mode}");
+            }
+        }
+        for ca in [CA, None] {
+            let (only, second) = logins(&tls_options(1, "REQUIRED", ca));
+            let only = only.ssl_opts().unwrap();
+            assert!(only.accept_invalid_certs() && only.skip_domain_validation());
+            assert!(second.is_none());
+        }
+    }
+
     #[test]
     fn given_each_servers_timeout_error_when_read_then_it_is_the_requests_timeout() {
         let query = read_only("mysql://root:pw@db/shop", String::new());
@@ -923,6 +1217,136 @@ mod tests {
                  DEALLOCATE PREPARE preman_check"
             )
         );
+    }
+
+    #[test]
+    fn given_a_query_when_the_driver_would_scan_it_then_a_misreading_is_known_beforehand() {
+        for sql in [
+            "SELECT 6/'2', 'x=:a', ?",
+            "SELECT 6/\"2\", \"x=:a\", ?",
+            "SELECT 5-'3', 'x=:a', ?",
+            "SELECT 5--'3', 'x=:a', ?",
+            // One string under NO_BACKSLASH_ESCAPES, and the driver knows no other way to read it.
+            "SELECT 'a\\', 'x=:a', ?",
+            "SELECT 6/'2', 'x=:a', '?'",
+            // No string at all: the server says what is wrong with it.
+            "SELECT :a, ?",
+        ] {
+            assert!(driver_misreads(sql), "{sql}");
+        }
+        for sql in [
+            "SELECT 6 / '2', 'x=:a', ?",
+            "SELECT 6/'2', ?",
+            "SELECT 'a:b', \"c:d\", `e:f`, ? /* :g */ -- :h",
+            "SELECT '12:30', ?",
+            // To the driver the comment never ends, and it finds nothing in one.
+            "SELECT 1 AS/**/'one', 'it''s :a', ?",
+        ] {
+            assert!(!driver_misreads(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn given_values_when_the_server_binds_them_then_only_their_hex_is_in_the_message() {
+        let params = [
+            Param::Text("a'; DROP TABLE t -- \\".to_owned()),
+            Param::Integer(-7),
+            Param::Text(String::new()),
+        ];
+        for (tidb, collate) in [(false, ""), (true, " COLLATE utf8mb4_bin")] {
+            assert_eq!(
+                prepare_bound("5--'3', ?", &params, tidb),
+                format!(
+                    "{SPEAK_UTF8}; SET @preman_bound = _utf8mb4 x'352d2d2733272c203f', \
+                     @preman_bound0 = CAST(_utf8mb4 x'61273b2044524f50205441424c452074202d2d205c' AS CHAR){collate}, \
+                     @preman_bound1 = -7, \
+                     @preman_bound2 = CAST(_utf8mb4 x'' AS CHAR){collate}; \
+                     PREPARE preman_bound FROM @preman_bound"
+                )
+            );
+        }
+        assert_eq!(
+            execute_bound(params.len()),
+            "EXECUTE preman_bound USING @preman_bound0, @preman_bound1, @preman_bound2"
+        );
+    }
+
+    #[tokio::test]
+    async fn given_a_query_the_driver_misreads_when_sent_then_the_server_gets_it_as_written() {
+        const SQL: &str = "SELECT 6/'2' AS a, 'x=:a' AS b, ? AS c";
+        let mut query = read_only("mysql://root:pw@db/shop", SQL.to_owned());
+        query.bound.params = vec![Param::Text("5".to_owned())];
+        let (mut conn, server) = server_with(&[""]).await;
+        let answer = send(&mut conn, &query, "8.4.3", u64::MAX, 0).await;
+        assert!(answer.is_ok(), "{:?}", answer.err());
+        conn.disconnect().await.unwrap();
+        let statements = server.await.unwrap();
+        assert_eq!(
+            statements[statements.len() - 3..],
+            [
+                "START TRANSACTION READ ONLY".to_owned(),
+                prepare_bound(SQL, &query.bound.params, false),
+                "EXECUTE preman_bound USING @preman_bound0".to_owned(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn given_a_query_longer_than_the_server_takes_when_sent_then_it_stays_here() {
+        const MAX_PACKET: u64 = 400;
+        for sql in [
+            format!("SELECT '{}', ?", "x".repeat(400)),
+            // It fits by itself, and its hex does not.
+            format!("SELECT 6/'2', 'x=:a', '{}', ?", "x".repeat(200)),
+        ] {
+            let mut query = read_only("mysql://root:pw@db/shop", sql);
+            query.bound.params = vec![Param::Integer(5)];
+            let (mut conn, server) = server_with(&[""]).await;
+            let refused = send(&mut conn, &query, "8.4.3", MAX_PACKET, 0)
+                .await
+                .unwrap_err();
+            assert_eq!(refused.message, "the query is too long for the server");
+            assert_eq!(refused.exit_code, Exit::Business);
+            conn.disconnect().await.unwrap();
+            let statements = server.await.unwrap();
+            assert_eq!(statements.last().unwrap(), "START TRANSACTION READ ONLY");
+        }
+    }
+
+    #[test]
+    fn given_a_query_the_driver_refuses_when_reported_then_the_server_did_not_stop_answering() {
+        let query = read_only("mysql://root:pw@db/shop", String::new());
+        for (refusal, hint) in [
+            (DriverError::MixedParams, false),
+            (
+                DriverError::StmtParamsMismatch {
+                    required: 2,
+                    supplied: 1,
+                },
+                true,
+            ),
+            (
+                DriverError::StmtParamsNumberExceedsLimit { supplied: 70_000 },
+                false,
+            ),
+        ] {
+            let failed = failure(
+                &mysql_async::Error::Driver(refusal),
+                &query,
+                "MySQL 8.4.3",
+                0,
+            );
+            assert_eq!(
+                failed.message,
+                "MySQL 8.4.3 did not run the query: the driver refused it"
+            );
+            assert_eq!(failed.exit_code, Exit::Cli);
+            assert_eq!(failed.details.contains(&OWN_MARK.to_owned()), hint);
+        }
+        let gone = mysql_async::Error::Driver(DriverError::ConnectionClosed);
+        let failed = failure(&gone, &query, "MySQL 8.4.3", 0);
+        assert_eq!(failed.message, "MySQL 8.4.3 stopped answering");
+        assert_eq!(failed.exit_code, Exit::Transport);
     }
 
     /// The statements `send` puts on the wire for `write` over a server that takes them all.
