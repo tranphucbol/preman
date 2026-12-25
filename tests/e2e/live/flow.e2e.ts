@@ -125,10 +125,17 @@ describe("a flow run by the real engine", () => {
     await expect($$("#flow-log [data-seq]")).toBeElementsArrayOfSize(NODES);
     await shoot("flow-live-passed");
 
-    const at = await browser.execute(() => {
-      const rect = document.querySelector('[data-node="pr0f1le1"]')!.getBoundingClientRect();
-      return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + 4) };
+    // The canvas follows the running cards it paints. A Profile that starts and ends between two
+    // paints is never followed, so the view rests on Login with Profile's title above the canvas:
+    // the press goes to the top of what shows of the card.
+    const { at, onCard } = await browser.execute(() => {
+      const card = document.querySelector('[data-node="pr0f1le1"]')!;
+      const rect = card.getBoundingClientRect();
+      const top = Math.max(rect.top, document.querySelector("#flow-canvas")!.getBoundingClientRect().top);
+      const at = { x: Math.round(rect.left + rect.width / 2), y: Math.round(top + 4) };
+      return { at, onCard: card.contains(document.elementFromPoint(at.x, at.y)) };
     });
+    expect(onCard).toBe(true);
     await browser.action("pointer").move(at).down().up().perform();
     await expect($("#flow-io-panel")).toBeExisting();
     await $("#flow-io-output").click();
