@@ -11,6 +11,7 @@ use crate::bridge;
 use crate::dom;
 use crate::hooks::use_effect;
 use crate::icons::{self, ICON_SIZE, glyph};
+use crate::layout::LayoutStore;
 use crate::model::palette::{
     Held, PALETTE_LIMIT, PaletteItem, PaletteKind, PaletteRow, RowAction, commands, palette_items, rank_palette,
     row_action,
@@ -424,6 +425,10 @@ fn run_command(
             focus: None,
         })),
         "sidebar" => sidebar_open.toggle(),
+        "beside" => {
+            let mut beside = consume_context::<LayoutStore>().beside;
+            beside.toggle();
+        }
         "console" => {
             let mut console = session.console_open;
             console.toggle();

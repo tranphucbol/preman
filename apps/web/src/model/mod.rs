@@ -12,6 +12,7 @@ pub mod comments;
 pub mod connection;
 pub mod decode;
 pub mod destination;
+pub mod exchange;
 pub mod flow;
 pub mod flow_tree;
 pub mod format;

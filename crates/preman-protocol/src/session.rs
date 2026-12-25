@@ -161,6 +161,13 @@ pub struct Layout {
     pub console_open: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<f64>,
+    /// Whether the response stands beside the request (record 142). A bool, because one field that
+    /// cannot be read drops the whole layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beside: Option<bool>,
+    /// The request's share of the width when it does; `request` is its share of the height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_width: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -219,6 +226,36 @@ mod tests {
             json.starts_with(r#"{"activeEnvironment":null,"activeNodeId":"a""#),
             "{json}"
         );
+    }
+
+    #[test]
+    fn given_a_layout_without_the_beside_view_when_read_then_nobody_chose_it() {
+        let layout: Layout = serde_json::from_str(r#"{"sidebar":0.3,"request":0.4}"#).unwrap_or_default();
+        assert_eq!(
+            (layout.request, layout.beside, layout.request_width),
+            (Some(0.4), None, None)
+        );
+        let json = serde_json::to_string(&layout).unwrap_or_default();
+        assert_eq!(json, r#"{"sidebar":0.3,"request":0.4}"#);
+    }
+
+    #[test]
+    fn given_the_beside_view_when_written_then_both_keys_round_trip() {
+        let layout = Layout {
+            beside: Some(true),
+            request_width: Some(0.45),
+            ..Layout::default()
+        };
+        let json = serde_json::to_string(&layout).unwrap_or_default();
+        assert_eq!(json, r#"{"beside":true,"requestWidth":0.45}"#);
+        assert_eq!(serde_json::from_str::<Layout>(&json).ok(), Some(layout));
+    }
+
+    /// What an older preman does with the keys above, and this one with a later preman's.
+    #[test]
+    fn given_a_key_nobody_knows_when_read_then_the_rest_of_the_layout_still_reads() {
+        let layout: Layout = serde_json::from_str(r#"{"request":0.4,"fromLater":{"a":1}}"#).unwrap_or_default();
+        assert_eq!(layout.request, Some(0.4));
     }
 
     #[test]

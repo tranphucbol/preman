@@ -37,6 +37,7 @@ use crate::menu::{ContextMenu, Entry};
 use crate::migrate_pane::{MigratePane, MigrationFeed};
 use crate::mock_pane::{MockPane, MockStore, use_mock};
 use crate::model::destination::{ROOT_DESTINATION_ID, default_destination, group_destinations};
+use crate::model::exchange::{self, REQUEST_MIN};
 use crate::model::opening::{SKELETON_DELAY_MS, skeleton_widths};
 use crate::motion;
 use crate::palette::CommandPalette;
@@ -44,7 +45,7 @@ use crate::persist::{self, Persistence};
 use crate::popover::{Align, Anchor};
 use crate::protos_pane::ProtosPane;
 use crate::request_editor::{GroupEditor, RequestEditor};
-use crate::response_pane::{ResponsePane, ResponseTabMemory};
+use crate::response_pane::{ResponsePane, ResponseRoom, ResponseTabMemory};
 use crate::runner_pane::RunnerPane;
 use crate::search_pane::SearchStore;
 use crate::session::{Ask, CreateTarget, Failure, ImportAsk, Overlay, SessionStore};
@@ -88,18 +89,17 @@ const MENU_CHECK_FOR_UPDATES: &str = "check-for-updates";
 const MENU_CREATE_WORKSPACE: &str = "create-workspace";
 const MENU_IMPORT: &str = "import-command";
 const MENU_COPY_COMMAND: &str = "copy-command";
+const MENU_TOGGLE_BESIDE: &str = "toggle-beside";
 const MENU_MIGRATE: &str = "migrate-postman";
 /// `CREATE_WORKSPACE_ASK`'s title in `App.tsx`.
 const CREATE_WORKSPACE_TITLE: &str = "Create new workspace";
 /// Frames to wait for the first row before giving up on timing a catalog's paint.
 const PAINT_FRAMES: u32 = 120;
 
-/// `App.tsx`'s split defaults, as shares of the group: the console's height when it opens, the
-/// request's share of the exchange, and the floors a drag stops at.
+/// The floor a drag of the console stops at, as `App.tsx` had it; the exchange's are
+/// `model/exchange.rs`'s.
 /// The defaults themselves are `layout.rs`'s, which keeps what a drag left.
 const CONSOLE_MIN: f64 = 0.12;
-const REQUEST_MIN: f64 = 0.20;
-const RESPONSE_MIN: f64 = 0.15;
 const EDITOR_SKELETON_LINES: usize = 6;
 const NO_WORKSPACE_HINT: &str = "Open a workspace with Cmd+Shift+O.";
 const NO_REQUESTS_HINT: &str = "Add a collection in the sidebar first.";
@@ -115,12 +115,14 @@ const CHOOSE_ENVIRONMENT: &str = "Select environment";
 const NO_ENVIRONMENTS_YET: &str = "No environments yet";
 
 /// `Handle.tsx`: a hairline inside a pane, or under Islands the gap between two islands.
-const HANDLE_PAINT: &str = "relative z-handle shrink-0 bg-line transition-colors duration-(--duration-glyph) ease-out data-[separator=hover]:bg-glyph data-[separator=active]:bg-accent";
-const HANDLE_ROW: &str = "h-px cursor-row-resize";
+const HANDLE_PAINT: &str = "relative z-handle shrink-0 bg-line transition-colors duration-(--duration-glyph) ease-out data-[separator=hover]:bg-glyph data-[separator=active]:bg-accent before:absolute";
+/// The line also answers on the four pixels after it, painting nothing there: one pixel is hard to
+/// hit, and the pane before it may have its scrollbar at that edge.
+const HANDLE_ROW: &str = "h-px cursor-row-resize before:inset-x-0 before:top-full before:h-1";
 const HANDLE_GUTTER_PAINT: &str = "relative z-handle shrink-0 outline-none after:rounded-full after:transition-colors after:duration-(--duration-glyph) after:ease-out data-[separator=hover]:after:bg-glyph data-[separator=active]:after:bg-accent focus-visible:after:bg-accent";
 const HANDLE_GUTTER_ROW: &str =
     "h-island-gap cursor-row-resize after:absolute after:inset-x-0 after:top-1/2 after:h-0.5 after:-translate-y-1/2";
-const HANDLE_COLUMN: &str = "w-px cursor-col-resize";
+const HANDLE_COLUMN: &str = "w-px cursor-col-resize before:inset-y-0 before:left-full before:w-1";
 /// `react-resizable-panels`' keyboard step, 5% of the group, and Home/End's "as far as it goes".
 const HANDLE_KEY_STEP: f64 = 0.05;
 const HANDLE_FAR: f64 = 20.0;
@@ -129,6 +131,18 @@ const HANDLE_GUTTER_COLUMN: &str =
 /// `App.tsx`'s `COMMAND_MIN`: the aside opens on a third of the exchange (`COMMAND_DEFAULT`).
 const COMMAND_MIN: f64 = 0.20;
 const EXCHANGE_MIN: f64 = 0.30;
+
+/// `Stacked`'s two views (record 142). Beside, the request's wrapper and its editor give their boxes
+/// up (`contents`), so the editor's head spans the grid's first row and its sections take the cell
+/// under it; a notice that stands in for the editor takes that cell too.
+const EXCHANGE_BELOW: &str = "group/exchange flex min-h-0 flex-1 flex-col";
+const EXCHANGE_BESIDE: &str = "group/exchange grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)]";
+const REQUEST_BELOW: &str = "flex min-h-0 flex-col";
+const REQUEST_BESIDE: &str = "contents *:col-start-1 *:row-start-2 *:min-w-0";
+const DIVIDER_BESIDE: &str = "col-start-2 row-start-2";
+/// Clipped along its width: the running request's bar moves past both ends of its pane.
+const RESPONSE_CELL: &str = "col-start-3 row-start-2 flex min-h-0 min-w-0 flex-col overflow-x-clip";
+const TOO_NARROW: &str = "Too narrow to show beside";
 
 /// The appearance preferences and the one way to change them.
 #[derive(Clone, Copy)]
@@ -222,6 +236,7 @@ pub fn App() -> Element {
     use_layout_persistence(layout, session.console_open);
     crate::agent_window::use_agents(workspace, session, layout);
     crate::session::use_draft_parsing(workspace);
+    use_exchange_room(layout, session.command_open);
     let mut sidebar_open = layout.sidebar_open;
     let mut sidebar_share = layout.sidebar;
     let slide = use_sidebar_slide(sidebar_open, sidebar_share);
@@ -425,6 +440,10 @@ pub fn App() -> Element {
                     let mut command_open = session.command_open;
                     command_open.toggle();
                 }
+                MENU_TOGGLE_BESIDE => {
+                    let mut beside = layout.beside;
+                    beside.toggle();
+                }
                 _ => {}
             }
         }
@@ -600,7 +619,14 @@ pub fn App() -> Element {
                                 let mut main = slide.main;
                                 main.set(dom::element_of(&event.data()));
                             },
-                            div { class: island_class(islands, ""),
+                            div {
+                                class: island_class(islands, ""),
+                                onresize: move |event| {
+                                    if let Ok(size) = event.data().get_content_box_size() {
+                                        let mut width = layout.exchange_width;
+                                        width.set(size.width);
+                                    }
+                                },
                                 EditorPane { confirm }
                             }
                         }
@@ -986,17 +1012,21 @@ async fn show_catalog(
 /// A boundary you drag up and down, or with `column` left and right. `react-resizable-panels`
 /// sets `data-separator`; here the pointer handlers do, and report each move's distance for the
 /// owner to turn into a share. The library's keys too: an arrow along the axis moves it by a
-/// twentieth of the group, Home and End as far as it goes.
+/// twentieth of the group, Home and End as far as it goes. `place` is its cell, for an owner that
+/// is a grid.
 #[component]
 pub(crate) fn Handle(
     #[props(default)] gutter: bool,
     #[props(default)] column: bool,
+    #[props(default)] place: &'static str,
     label: &'static str,
     on_drag: EventHandler<f64>,
 ) -> Element {
     let islands = use_context::<AppearanceStore>().islands();
     let mut state = use_signal(|| "inactive");
-    let mut last = use_signal(|| None::<f64>);
+    // Where the pointer was, and the axis the drag began along: a boundary that turns under the
+    // pointer ends it, or the other axis' coordinate would be taken for the distance moved.
+    let mut last = use_signal(|| None::<(bool, f64)>);
     let class = match (gutter && islands, column) {
         (true, false) => format!("{HANDLE_GUTTER_PAINT} {HANDLE_GUTTER_ROW}"),
         (true, true) => format!("{HANDLE_GUTTER_PAINT} {HANDLE_GUTTER_COLUMN}"),
@@ -1013,7 +1043,7 @@ pub(crate) fn Handle(
             aria_orientation: if column { "vertical" } else { "horizontal" },
             aria_label: label,
             tabindex: "0",
-            class,
+            class: "{class} {place}",
             "data-separator": state(),
             onkeydown: move |event: KeyboardEvent| {
                 let sign = match (event.key(), column) {
@@ -1041,15 +1071,20 @@ pub(crate) fn Handle(
             onpointerdown: move |event| {
                 event.prevent_default();
                 dom::capture_pointer(&event);
-                last.set(Some(along(&event)));
+                last.set(Some((column, along(&event))));
                 state.set("active");
             },
             onpointermove: move |event| {
-                let Some(previous) = *last.peek() else {
+                let Some((began, previous)) = *last.peek() else {
                     return;
                 };
+                if began != column {
+                    last.set(None);
+                    state.set("inactive");
+                    return;
+                }
                 let at = along(&event);
-                last.set(Some(at));
+                last.set(Some((column, at)));
                 on_drag.call(at - previous);
             },
             onpointerup: move |_| {
@@ -1369,7 +1404,7 @@ fn ExchangeStage(node_id: String) -> Element {
     }
 }
 
-/// The request above, what came back below, and the command beside both when it is open.
+/// The request, what came back, and the command beside both when it is open.
 #[component]
 fn Exchange(node_id: String) -> Element {
     let session = use_context::<SessionStore>();
@@ -1410,32 +1445,70 @@ fn Exchange(node_id: String) -> Element {
     }
 }
 
+/// What the request and its response share, and whether they stand beside each other in it. Worked
+/// out rather than measured, so opening the command column and choosing the view are one render.
+#[derive(Clone, Copy)]
+struct ExchangeRoom {
+    room: Memo<f64>,
+    beside: Memo<bool>,
+}
+
+fn use_exchange_room(layout: LayoutStore, command_open: Signal<bool>) {
+    let room = use_memo(move || {
+        let command = command_open().then(|| (layout.command)());
+        exchange::room((layout.exchange_width)(), command)
+    });
+    let beside = use_memo(move || exchange::shown_beside((layout.beside)(), room()));
+    use_context_provider(|| ExchangeRoom { room, beside });
+}
+
+/// The request and its response, below or beside it.
 #[component]
 fn Stacked(node_id: String) -> Element {
-    let mut share = use_context::<LayoutStore>().request;
+    let layout = use_context::<LayoutStore>();
+    let ExchangeRoom { room, beside } = use_context::<ExchangeRoom>();
     let mut height = use_signal(|| 0.0_f64);
+    let across = use_memo(move || exchange::drawn_width_share((layout.request_width)(), room()));
+    let width = use_memo(move || exchange::response_width(beside(), across(), room()));
+    let header = use_memo(move || exchange::header_compact(width()));
+    let records = use_memo(move || exchange::records_compact(width()));
+    use_context_provider(|| ResponseRoom { header, records });
+    let columns = beside();
+    let share = if columns { across() } else { (layout.request)() };
+    let rest = 1.0 - share;
     rsx! {
+        // The same three children in both views: an editor moved to another parent would lose its
+        // caret and its scroll, so only classes and styles tell the views apart.
         div {
-            class: "flex min-h-0 flex-1 flex-col",
+            class: if columns { EXCHANGE_BESIDE } else { EXCHANGE_BELOW },
+            style: if columns { "grid-template-columns: minmax(0, {share}fr) 1px minmax(0, {rest}fr)" },
+            "data-view": if columns { "beside" } else { "below" },
             onresize: move |event| {
                 if let Ok(size) = event.data().get_content_box_size() {
                     height.set(size.height);
                 }
             },
-            div { class: "flex min-h-0 flex-col", style: "flex: {share()} 1 0%",
+            div { class: if columns { REQUEST_BESIDE } else { REQUEST_BELOW }, style: "flex: {share} 1 0%",
                 RequestEditor { node_id: node_id.clone() }
             }
             Handle {
+                column: columns,
+                place: if columns { DIVIDER_BESIDE } else { "" },
                 label: "Resize the response",
                 on_drag: move |delta: f64| {
-                    let total = *height.peek();
+                    let room = *room.peek();
+                    let (mut kept, from, total) = if columns {
+                        (layout.request_width, *across.peek(), room)
+                    } else {
+                        (layout.request, *layout.request.peek(), *height.peek())
+                    };
                     if total > 0.0 {
-                        let next = clamp_share(*share.peek() + delta / total, REQUEST_MIN, RESPONSE_MIN);
-                        share.set(next);
+                        let (least, most) = exchange::share_limits(columns, room);
+                        kept.set((from + delta / total).clamp(least, most));
                     }
                 },
             }
-            div { class: "flex min-h-0 flex-col", style: "flex: {1.0 - share()} 1 0%",
+            div { class: RESPONSE_CELL, style: "flex: {rest} 1 0%",
                 ResponsePane { node_id }
             }
         }
@@ -1633,6 +1706,14 @@ fn StatusBar(sidebar_open: Signal<bool>) -> Element {
     let mut console_open = session.console_open;
     let lines = session.runs.read().console_len();
     let open = sidebar_open();
+    let mut beside = use_context::<LayoutStore>().beside;
+    let shown_beside = use_context::<ExchangeRoom>().beside;
+    let request_in_front = use_memo(move || {
+        let tabs = workspace.tabs.read();
+        let active = tabs.active.as_deref().and_then(|id| tabs.get(id));
+        (session.overlay)().is_none() && active.is_some_and(|tab| tab.kind == DocumentKind::Request)
+    });
+    let no_room = beside() && !shown_beside();
     rsx! {
         footer { class: "flex h-tab shrink-0 items-center gap-2 px-2 {surface}",
             IconButton {
@@ -1653,6 +1734,25 @@ fn StatusBar(sidebar_open: Signal<bool>) -> Element {
                 span { id: "status-console-count", class: "text-2xs text-ink-faint", "{lines}" }
             }
             crate::mcp_chip::McpChip {}
+            // Always there, or a screen reader would not hear it fill; empty, it takes no gap.
+            span { id: "status-beside", role: "status", class: "text-2xs text-ink-faint empty:absolute",
+                if no_room && request_in_front() {
+                    "{TOO_NARROW}"
+                }
+            }
+            IconButton {
+                id: "toggle-beside",
+                label: shortcuts::shown(if no_room {
+                    "Beside the request when there is room (Cmd+J)"
+                } else if beside() {
+                    "Show the response below the request (Cmd+J)"
+                } else {
+                    "Show the response beside the request (Cmd+J)"
+                }),
+                active: Some(beside()),
+                onclick: move |_| beside.toggle(),
+                {glyph(icons::SPLIT_COLUMNS, ICON_SIZE, "")}
+            }
             IconButton {
                 id: "toggle-console",
                 label: "Console",

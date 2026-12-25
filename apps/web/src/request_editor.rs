@@ -247,7 +247,7 @@ pub fn RequestEditor(node_id: String) -> Element {
         return notice(NOTHING_LOADED);
     };
     if tab.loading {
-        return notice(LOADING);
+        return rsx! { LoadingEditor { node_id } };
     }
     if let Some(error) = &tab.error {
         return load_failure(&error.message, &error.details);
@@ -341,42 +341,64 @@ pub fn RequestEditor(node_id: String) -> Element {
     rsx! {
         div {
             id: "request-editor",
-            class: "flex min-h-0 flex-1 flex-col",
+            class: "flex min-h-0 flex-1 flex-col group-data-[view=beside]/exchange:contents",
             "data-node": "{node_id}",
             "data-dirty": "{dirty}",
-            DocumentChrome { node_id: node_id.clone() }
-            DocumentBanners { node_id: node_id.clone(), conflicted: tab.conflicted, orphaned: tab.orphaned.then(|| tab.saved.as_ref().map(|saved| saved.file.clone()).unwrap_or_default()) }
-            if kafka {
-                KafkaRequestBar { node_id: node_id.clone(), data: data.clone(), dirty }
-            } else if sql {
-                SqlRequestBar { node_id: node_id.clone(), data: data.clone(), dirty }
-            } else if redis {
-                RedisRequestBar { node_id: node_id.clone(), data: data.clone(), dirty }
-            } else {
-                RequestBar { node_id: node_id.clone(), data: data.clone(), dirty }
-            }
-            div {
-                role: "tablist",
-                "aria-label": "Request sections",
-                class: "flex shrink-0 items-center border-b border-line px-gutter",
-                for entry in entries.iter().copied() {
-                    TabTrigger {
-                        key: "{sub_tab_id(entry.id)}",
-                        id: format!("request-tab-{}", sub_tab_id(entry.id)),
-                        group: "request-sections",
-                        label: entry.label,
-                        active: entry.id == sub_tab,
-                        onclick: {
-                            let node_id = node_id.clone();
-                            move |_| {
-                                let mut tabs = workspace.tabs;
-                                tabs.write().set_sub_tab(&node_id, entry.id);
-                            }
-                        },
-                    }
+            // The two cells of the beside view (record 142): whatever is added goes in one of them.
+            div { id: "request-head", class: "col-span-full row-start-1 flex shrink-0 flex-col",
+                DocumentChrome { node_id: node_id.clone() }
+                DocumentBanners { node_id: node_id.clone(), conflicted: tab.conflicted, orphaned: tab.orphaned.then(|| tab.saved.as_ref().map(|saved| saved.file.clone()).unwrap_or_default()) }
+                if kafka {
+                    KafkaRequestBar { node_id: node_id.clone(), data: data.clone(), dirty }
+                } else if sql {
+                    SqlRequestBar { node_id: node_id.clone(), data: data.clone(), dirty }
+                } else if redis {
+                    RedisRequestBar { node_id: node_id.clone(), data: data.clone(), dirty }
+                } else {
+                    RequestBar { node_id: node_id.clone(), data: data.clone(), dirty }
                 }
             }
-            div { role: "tabpanel", class: "flex min-h-0 flex-1 flex-col focus:outline-none", {pane} }
+            div { id: "request-sections", class: "col-start-1 row-start-2 flex min-h-0 min-w-0 flex-1 flex-col",
+                div {
+                    role: "tablist",
+                    "aria-label": "Request sections",
+                    class: "flex shrink-0 items-center overflow-x-auto border-b border-line px-gutter",
+                    for entry in entries.iter().copied() {
+                        TabTrigger {
+                            key: "{sub_tab_id(entry.id)}",
+                            id: format!("request-tab-{}", sub_tab_id(entry.id)),
+                            group: "request-sections",
+                            label: entry.label,
+                            active: entry.id == sub_tab,
+                            onclick: {
+                                let node_id = node_id.clone();
+                                move |_| {
+                                    let mut tabs = workspace.tabs;
+                                    tabs.write().set_sub_tab(&node_id, entry.id);
+                                }
+                            },
+                        }
+                    }
+                }
+                div { role: "tabpanel", class: "flex min-h-0 flex-1 flex-col focus:outline-none", {pane} }
+            }
+        }
+    }
+}
+
+/// A request whose file is still being read. Beside the response it keeps the head's row, with the
+/// location it already knows and an empty bar, or the response would jump up to the tabs and back.
+#[component]
+fn LoadingEditor(node_id: String) -> Element {
+    rsx! {
+        div { class: "flex min-h-0 flex-1 flex-col group-data-[view=beside]/exchange:contents",
+            div { class: "col-span-full row-start-1 hidden shrink-0 flex-col group-data-[view=beside]/exchange:flex",
+                DocumentChrome { node_id }
+                div { class: "border-b border-line px-gutter py-2",
+                    div { class: "h-control-lg" }
+                }
+            }
+            div { class: "col-start-1 row-start-2 flex min-h-0 min-w-0 flex-1 flex-col", {notice(LOADING)} }
         }
     }
 }

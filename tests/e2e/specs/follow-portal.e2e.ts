@@ -1,10 +1,11 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { expect } from "@wdio/globals";
 import { remote } from "webdriverio";
 
+import { command, focus, windowOf } from "../display.js";
 import { APP_PID_ENV, launch, PROFILE_ENV, throwawayProfile, type Launched } from "../launch.js";
 import { PREFER_DARK, PREFER_LIGHT, startPortal, type Portal } from "../portal.js";
 import { prepare } from "../wdio.conf.js";
@@ -32,32 +33,6 @@ let app: Launched;
 let browser: WebdriverIO.Browser;
 /** The editor's classes while the page is dark: CodeMirror names its light and dark ones itself. */
 let darkEditor: string;
-
-function command(name: string, ...args: string[]): string {
-  return execFileSync(name, args, { encoding: "utf8", stdio: "pipe" });
-}
-
-/** An app's own window. GTK gives an app others, which no window manager puts on a desktop. */
-function windowOf(pid: number | undefined): string {
-  // `--all`, or a window of any process matches by its name alone.
-  const search = ["search", "--all", "--onlyvisible", "--pid", String(pid), "--name", ".*"];
-  const windows = command("xdotool", ...search)
-    .trim()
-    .split("\n");
-  const managed = windows.find((id) => {
-    try {
-      return Number(command("xdotool", "get_desktop_for_window", id)) >= 0;
-    } catch {
-      return false;
-    }
-  });
-  if (managed === undefined) throw new Error(`${pid} has no window among ${windows.join(", ")}`);
-  return managed;
-}
-
-function focus(pid: number | undefined): void {
-  command("xdotool", "windowactivate", "--sync", windowOf(pid));
-}
 
 /** The colour on the display in the bar the page draws. */
 function bar(): string {
