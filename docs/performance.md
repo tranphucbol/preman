@@ -79,8 +79,8 @@ Measured on an M4, release builds.
 | longest task in any of those               | ≤ 50ms          | within                       | `tests/e2e/specs/editor-perf.e2e.ts`  |
 | a 5MiB response, click to its first window | < 1000ms        | within                       | `tests/e2e/specs/editor-perf.e2e.ts`  |
 | total idle RSS, every process of the app   | ≤ 350MB\*\*     | 188-267MB in five processes  | `tests/e2e/perf/launch.e2e.ts`        |
-| the embedded page's wasm                   | ≤ 5.5MiB†       | 5,417,267B                   | `tests/e2e/perf/launch.e2e.ts`        |
-| the whole embedded page                    | ≤ 6.25MiB†      | 6,392,115B                   | `tests/e2e/perf/launch.e2e.ts`        |
+| the embedded page's wasm                   | ≤ 5.5MiB†       | 5,442,868B                   | `tests/e2e/perf/launch.e2e.ts`        |
+| the whole embedded page                    | ≤ 6.25MiB†      | 6,418,852B                   | `tests/e2e/perf/launch.e2e.ts`        |
 | theme switch                               | ≤ 16ms          | not asserted\*\*\*           |                                       |
 | density switch                             | ≤ 50ms          | not asserted\*\*\*           |                                       |
 | resource sampling, Resources tab shut      | zero reads      | not asserted\*\*\*           |                                       |
@@ -164,6 +164,11 @@ Following the system's mode, with preman Light
 One bar on Linux ([decision 141](decisions/141-one-bar-on-linux-drawn-by-the-page.md)) adds 42,874B
 of wasm, 5,417,267B, and 45,020B in all, 6,392,115B, on top of the figures above. Both lines hold:
 349,901B are left under the wasm line and 161,485B under the whole page.
+
+The response beside the request
+([decision 142](decisions/142-the-response-stands-below-or-beside-the-request.md)) adds 25,601B of
+wasm, 5,442,868B, and 26,737B in all, 6,418,852B, on top of the bar. Both lines hold: 324,300B are
+left under the wasm line and 134,748B under the whole page.
 
 The mock's route table has no row for a workspace with no examples, which is the common case: a
 request without a `.resources` folder of examples costs one `stat`. The 1000-example row reads a

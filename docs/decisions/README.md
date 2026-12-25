@@ -848,4 +848,9 @@ from the desktop portal, because the window library cannot tell light from no an
 the menu behind one button. The desktop still draws the shadow and the resize border. A setting gives
 the system's title bar back, without a restart. A finger cannot move the window by the bar.
 
+142 adds a second view of a request tab, the response beside the request, chosen by one button in the
+status bar and kept for the whole app. Each view keeps its own share, and without 360 px for each
+pane the response shows below until there is room. A narrow response pane has a compact header in
+both views.
+
 `TEMPLATE.md` is the shape of a new one.

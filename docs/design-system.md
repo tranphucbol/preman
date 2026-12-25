@@ -558,13 +558,26 @@ dragged, off its own `data-separator` attribute (`inactive`, `hover`, `active`) 
 `:hover`, and it takes `react-resizable-panels`' keys: an arrow along the axis moves it by a
 twentieth of the group, Home and End as far as it goes. In Electron that library set the attribute
 and widened the grab to a 9px band around the line; the page's handle sets the attribute from its
-own pointer handlers, and its hit area is the element itself.
+own pointer handlers. A plain handle also answers on the four pixels after its line, through a
+transparent `before:`; the side before it belongs to that pane's scrollbar.
 
 The Electron history is still the rule. Each boundary there once carried an absolutely-positioned
 child that painted `bg-accent/40` across the grab band, which put a full-width nine-pixel
 translucent accent bar directly under the code editor — read by everyone who saw it as that
 editor's horizontal scrollbar. It is the sharpest illustration in this document of why the accent
 has no dimmed variant and is a fill exactly once per pane.
+
+## The request and its response
+
+`Stacked` in `shell.rs` draws a request tab in two views: below, a flex column, and beside, a grid
+whose first row is the request's head across both panes. The children are the same elements in the
+same order in both, and only classes change, so an editor keeps its caret and its scroll. A new bar
+in the request editor goes in `#request-head` or `#request-sections`; anywhere else it has no cell.
+
+`model/exchange.rs` holds the widths. Beside needs 360px for each pane. A response pane under 740px
+has a compact header: **Save as example** and the earlier responses are glyphs with their names as
+tooltips, and the size leaves the summary. Under 640px Kafka's records drop their partition column.
+The rule is the pane's width, whichever the view, and the runner and the history never apply it.
 
 ## The flow canvas
 

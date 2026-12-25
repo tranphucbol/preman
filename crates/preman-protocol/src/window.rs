@@ -80,6 +80,8 @@ pub const MENUS: [(&str, &[MenuLine]); 4] = [
             entry("force-reload", "Force Reload", "Ctrl+Shift+R"),
             entry(TOGGLE_DEVTOOLS, "Toggle Developer Tools", "Ctrl+Alt+I"),
             LINE,
+            entry("toggle-beside", "Toggle Response Beside Request", "Ctrl+J"),
+            LINE,
             entry("reset-zoom", "Actual Size", "Ctrl+0"),
             entry("zoom-in", "Zoom In", "Ctrl+="),
             entry("zoom-out", "Zoom Out", "Ctrl+-"),
