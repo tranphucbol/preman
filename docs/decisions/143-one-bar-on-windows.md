@@ -67,6 +67,10 @@ glyphs each is used to.
 - The page gets no mouse events on the bare bar. An open menu takes the bar for itself, so that a press
   there still closes it.
 - `Ctrl+Shift+Z` redoes in the code editor on Windows too, because the menu names it. `Ctrl+Y` stays.
+- After a press of Shift and then Alt, the page answers nothing until the next key or click. preman did
+  the same with its menu bar.
+- When the display's scale changes while preman fills the screen, the shell gives the window its size again
+  at the new scale. Windows and tao bring back the old number of pixels.
 - Snap layouts under the pointer, the round corners of Windows 11, a finger on the bar and several monitors
   could not be tried: the machines at hand were servers without them.
 - Windows 10 was not tried. Windows Server 2022, which has its window frame, was.
