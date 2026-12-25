@@ -5671,12 +5671,14 @@ dependencies = [
  "preman-vars",
  "rusqlite",
  "rustls",
+ "rustls-pki-types",
  "serde_json",
  "sqlformat",
  "tempfile",
  "tokio",
  "tokio-postgres",
  "tokio-postgres-rustls",
+ "tokio-rustls",
  "url",
 ]
 

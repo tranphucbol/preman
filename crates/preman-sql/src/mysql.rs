@@ -770,10 +770,16 @@ fn error_position(message: &str) -> Option<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    use tokio::net::{TcpListener, TcpStream};
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use rustls_pki_types::pem::PemObject as _;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+    use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
 
     use super::*;
+    use crate::login::logins;
 
     #[test]
     fn given_an_unsupported_login_method_when_a_run_connects_then_the_hint_follows_the_driver() {
@@ -837,13 +843,13 @@ mod tests {
     const GREETING: &[u8] = b"\x0a8.4.3\0\x01\0\0\0saltsalt\0\x01\xa2\x2d\x02\0\x08\0\x15\
           \0\0\0\0\0\0\0\0\0\0saltsaltsalt\0mysql_native_password\0";
 
-    async fn put(stream: &mut TcpStream, sequence: u8, payload: &[u8]) {
+    async fn put(stream: &mut (impl AsyncWrite + Unpin), sequence: u8, payload: &[u8]) {
         let length = u32::try_from(payload.len()).unwrap().to_le_bytes();
         let head = [length[0], length[1], length[2], sequence];
         stream.write_all(&[&head, payload].concat()).await.unwrap();
     }
 
-    async fn take(stream: &mut TcpStream) -> Option<Vec<u8>> {
+    async fn take(stream: &mut (impl AsyncRead + Unpin)) -> Option<Vec<u8>> {
         let mut head = [0; 4];
         stream.read_exact(&mut head).await.ok()?;
         let length = u32::from_le_bytes([head[0], head[1], head[2], 0]);
@@ -980,6 +986,193 @@ mod tests {
             let conn = log_in(&Opts::from(opts)).await;
             assert!(conn.is_ok(), "{plugin}: {:?}", conn.err());
             assert_eq!(server.await.unwrap(), proof, "{plugin}");
+        }
+    }
+
+    const TLS_FILES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/ssl");
+
+    fn tls_file(name: &str) -> Vec<u8> {
+        std::fs::read(Path::new(TLS_FILES).join(name)).unwrap()
+    }
+
+    /// What a server shows: the certificate `cert`, with the last byte of its signature changed when
+    /// `forged`, and the private key `key`, which need not be the certificate's.
+    #[derive(Clone, Copy, Debug)]
+    struct Shown {
+        cert: &'static str,
+        key: &'static str,
+        forged: bool,
+    }
+
+    const fn shown(cert: &'static str, key: &'static str) -> Shown {
+        Shown {
+            cert,
+            key,
+            forged: false,
+        }
+    }
+
+    fn acceptor(shown: Shown) -> tokio_rustls::TlsAcceptor {
+        let mut cert = CertificateDer::from_pem_slice(&tls_file(shown.cert))
+            .unwrap()
+            .to_vec();
+        if shown.forged {
+            *cert.last_mut().unwrap() ^= 1;
+        }
+        let key = PrivateKeyDer::from_pem_slice(&tls_file(shown.key)).unwrap();
+        let key = rustls::crypto::ring::sign::any_supported_type(&key).unwrap();
+        let certified = rustls::sign::CertifiedKey::new(vec![cert.into()], key);
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
+        tokio_rustls::TlsAcceptor::from(Arc::new(config))
+    }
+
+    /// A server that speaks TLS and lets everybody in, and its port.
+    async fn tls_server(shown: Shown) -> (u16, tokio::task::JoinHandle<()>) {
+        const CLIENT_SSL: u8 = 0x08;
+
+        let mut greeting = GREETING.to_vec();
+        let capabilities = greeting.iter().position(|byte| *byte == 0xa2).unwrap();
+        greeting[capabilities] |= CLIENT_SSL;
+        let acceptor = acceptor(shown);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                put(&mut stream, 0, &greeting).await;
+                take(&mut stream).await.unwrap();
+                let Ok(mut stream) = acceptor.accept(stream).await else {
+                    continue;
+                };
+                // A client that trusts nothing here is gone by now.
+                if take(&mut stream).await.is_none() {
+                    continue;
+                }
+                put(&mut stream, 3, OK).await;
+                while take(&mut stream).await.is_some() {
+                    put(&mut stream, 1, OK).await;
+                }
+            }
+        });
+        (port, server)
+    }
+
+    /// The options of a request to `port` with `mode`, which trusts `ca` besides the public ones.
+    fn tls_options(port: u16, mode: &str, ca: Option<&str>) -> Opts {
+        let mut query = read_only(
+            &format!(
+                "mysql://shop:pw@127.0.0.1:{port}/shop?ssl-mode={mode}&max_allowed_packet=1048576&wait_timeout=60"
+            ),
+            String::new(),
+        );
+        query.tls.extra_ca_certs = ca.map(tls_file);
+        options(&query).unwrap()
+    }
+
+    /// How a login with `mode` ends at a server that shows `shown`: the error, if there is one.
+    async fn login_error(shown: Shown, mode: &str, ca: Option<&str>) -> Option<String> {
+        let (port, server) = tls_server(shown).await;
+        let login = log_in(&tls_options(port, mode, ca)).await;
+        server.abort();
+        login.err().map(|error| error.to_string())
+    }
+
+    const CA: Option<&str> = Some("ca.crt");
+    const OTHER_CA: Option<&str> = Some("other-ca.crt");
+    const RIGHT_HOST: Shown = shown("server.crt", "server.key");
+    const WRONG_HOST: Shown = shown("wrong-host.crt", "wrong-host.key");
+    const NO_HOST: Shown = shown("no-name.crt", "no-name.key");
+    const EXPIRED: Shown = shown("expired.crt", "expired.key");
+    const FORGED: Shown = Shown {
+        forged: true,
+        ..WRONG_HOST
+    };
+    const ANOTHERS_KEY: Shown = shown("wrong-host.crt", "server.key");
+
+    #[tokio::test]
+    async fn given_a_certificate_of_the_ca_when_its_host_differs_then_only_verify_identity_refuses()
+    {
+        for (shown, right_host) in [(RIGHT_HOST, true), (WRONG_HOST, false), (NO_HOST, false)] {
+            for mode in ["REQUIRED", "VERIFY_CA"] {
+                let error = login_error(shown, mode, CA).await;
+                assert_eq!(error, None, "{mode}: {shown:?}");
+            }
+            let error = login_error(shown, "VERIFY_IDENTITY", CA).await;
+            assert_eq!(error.is_none(), right_host, "{shown:?}: {error:?}");
+            if let Some(error) = error {
+                assert!(error.contains("not valid for name"), "{shown:?}: {error}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn given_a_certificate_with_another_fault_when_the_ca_is_verified_then_it_is_refused() {
+        for (shown, ca, fault) in [
+            (WRONG_HOST, OTHER_CA, "UnknownIssuer"),
+            (NO_HOST, OTHER_CA, "UnknownIssuer"),
+            (EXPIRED, CA, "certificate expired"),
+            (FORGED, CA, "BadSignature"),
+            (ANOTHERS_KEY, CA, "BadSignature"),
+        ] {
+            for mode in ["VERIFY_CA", "VERIFY_IDENTITY"] {
+                let error = login_error(shown, mode, ca).await.unwrap_or_default();
+                let named = mode == "VERIFY_IDENTITY" && error.contains("not valid for name");
+                assert!(error.contains(fault) || named, "{mode}: {shown:?}: {error}");
+            }
+            // The login without the host check finds the fault by itself.
+            let (port, server) = tls_server(shown).await;
+            let (_, for_any_host) = logins(&tls_options(port, "VERIFY_CA", ca));
+            let error = Conn::new(for_any_host.unwrap())
+                .await
+                .err()
+                .map(|error| error.to_string());
+            server.abort();
+            assert!(
+                error.as_ref().is_some_and(|error| error.contains(fault)),
+                "{shown:?}: {error:?}"
+            );
+            // REQUIRED asks one thing of a certificate: that the server holds its key.
+            let holds_the_key = shown.key != ANOTHERS_KEY.key;
+            let error = login_error(shown, "REQUIRED", ca).await;
+            assert_eq!(error.is_none(), holds_the_key, "{shown:?}: {error:?}");
+        }
+    }
+
+    /// Anybody can have a certificate of a public authority, so no login that checks certificates
+    /// may both trust those and skip the host, whatever the driver makes of the two together.
+    #[test]
+    fn given_public_authorities_are_trusted_when_a_certificate_is_checked_then_its_host_is_too() {
+        for (mode, ca, has_second) in [
+            ("VERIFY_CA", CA, true),
+            ("VERIFY_CA", None, false),
+            ("VERIFY_IDENTITY", CA, false),
+            ("VERIFY_IDENTITY", None, false),
+        ] {
+            let (first, for_any_host) = logins(&tls_options(1, mode, ca));
+            let first = first.ssl_opts().unwrap();
+            assert!(!first.skip_domain_validation(), "{mode}, {ca:?}");
+            assert!(!first.accept_invalid_certs(), "{mode}, {ca:?}");
+            assert_eq!(first.tls_hostname_override(), None, "{mode}, {ca:?}");
+            assert_eq!(for_any_host.is_some(), has_second, "{mode}, {ca:?}");
+            if let Some(second) = for_any_host {
+                let second = second.ssl_opts().unwrap();
+                assert!(second.skip_domain_validation(), "{mode}");
+                assert!(!second.accept_invalid_certs(), "{mode}");
+                assert!(second.disable_built_in_roots(), "{mode}");
+                assert_eq!(second.root_certs().len(), 1, "{mode}");
+            }
+        }
+        for ca in [CA, None] {
+            let (only, second) = logins(&tls_options(1, "REQUIRED", ca));
+            let only = only.ssl_opts().unwrap();
+            assert!(only.accept_invalid_certs() && only.skip_domain_validation());
+            assert!(second.is_none());
         }
     }
 

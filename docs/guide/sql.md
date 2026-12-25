@@ -44,6 +44,12 @@ TiDB, `sslmode=disable|prefer|require|verify-ca|verify-full` on Postgres. A priv
 authority or a client certificate comes from the same `--ssl-*` options and `.postman/preman.yaml`
 as every other request.
 
+`VERIFY_CA` checks the certificate and not the host it names, which suits the certificates MySQL makes
+for itself. It needs that authority in `--ssl-extra-ca-certs`: a certificate for another host is then
+taken from that authority only. With the public ones alone preman still checks the host, because
+anybody can get a certificate from those. `VERIFY_IDENTITY` always checks the host, `REQUIRED`
+encrypts and checks nothing, and `verify-ca` on Postgres checks the host as `verify-full` does.
+
 `preman connections` lists, tests and edits them: see [Saved connections](connections.md).
 
 ## A request

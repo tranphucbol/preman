@@ -77,4 +77,11 @@ it after, so preman classifies statements there, as TableCraft does.
   a direct dependency on `mysql_common`, a second round trip like the driver's own, and rows sent as
   text, as they are without `{{vars}}`. Upstream has the fix unreleased; with it, `driver_misreads`
   and what it leads to can go.
+- `VERIFY_CA` is two logins. The first checks the host too, because it also trusts the public
+  authorities, and anybody can get a certificate from those. When the host is the one fault and the
+  user named a certificate authority, a second login skips the host and trusts that authority alone;
+  the driver still checks the chain, the dates and the signatures. It costs those servers a second
+  connection. `mysql_async` 0.37 skips the host only for a host name preman gives it; a release that
+  needs no such name lets that go, and the two logins stay. Checking the certificate in preman was
+  dropped, because the driver takes no verifier of ours.
 - Agents run SQL read-only. Writes behind an approval prompt are follow-up work.
