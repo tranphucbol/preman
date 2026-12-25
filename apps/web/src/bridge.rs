@@ -343,7 +343,7 @@ pub async fn cli_command(command: &str) -> Result<CliView, EngineError> {
 }
 
 /// One of the updater's commands that take nothing and answer nothing; the result arrives as an
-/// `UPDATE_STATE_EVENT`. `install_update` quits the app when it answers `true`.
+/// `UPDATE_STATE_EVENT`.
 pub async fn update_command(command: &str) -> Result<(), EngineError> {
     invoke_json::<Option<bool>>(command, JsValue::UNDEFINED).await.map(drop)
 }
@@ -356,6 +356,17 @@ struct Version<'a> {
 #[derive(Serialize)]
 struct Enabled {
     enabled: bool,
+}
+
+#[derive(Serialize)]
+struct Saved {
+    saved: bool,
+}
+
+/// Quits the app when it answers `true`. `saved` is whether the tabs and drafts are on disk.
+pub async fn install_update(saved: bool) -> Result<(), EngineError> {
+    let args = to_js(&Saved { saved }).map_err(unreachable)?;
+    invoke_json::<Option<bool>>("install_update", args).await.map(drop)
 }
 
 pub async fn skip_update(version: &str) -> Result<(), EngineError> {

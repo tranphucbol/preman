@@ -10,8 +10,11 @@ use crate::controls::{Button, Switch, Tier, Variant};
 use crate::diagnostics_pane::UNKNOWN_VALUE;
 use crate::hooks::use_future;
 use crate::icons::{self, ICON_SIZE, glyph};
-use crate::model::update::{ChipAction, LOCAL_NETWORK_CAVEAT, update_chip, update_headline};
+use crate::model::update::{ChipAction, LOCAL_NETWORK_CAVEAT, MAC, WINDOWS, update_chip, update_headline};
+use crate::session::SessionStore;
 use crate::settings::{PANEL, SettingRow};
+use crate::workspace::WorkspaceStore;
+use crate::{editor, persist};
 
 const CHIP_CLASS: &str = "flex h-control shrink-0 items-center gap-1.5 rounded-sm border px-1.5 text-xs font-medium transition-[color,background-color,transform] duration-(--duration-press) ease-out";
 const CHIP_ACTION_CLASS: &str = "border-accent/40 bg-accent/10 text-accent hover:bg-accent/15 active:scale-[0.97]";
@@ -66,18 +69,35 @@ fn send(command: &'static str) {
     });
 }
 
-fn act(action: ChipAction) {
-    send(match action {
-        ChipAction::Download => "download_update",
-        ChipAction::Install => "install_update",
-        ChipAction::OpenNotes => "open_update_notes",
-    });
+/// What the chip and the section's buttons do. Taken while rendering: it reads the stores a
+/// restart saves first.
+fn use_act() -> impl Fn(ChipAction) + Copy {
+    let store = use_context::<UpdateStore>();
+    let workspace = use_context::<WorkspaceStore>();
+    let session = use_context::<SessionStore>();
+    move |action| match action {
+        ChipAction::Download => send("download_update"),
+        ChipAction::OpenNotes => send("open_update_notes"),
+        // The new version reads the app data once this one has quit, so what was typed a moment
+        // ago is written before anything else (record 146).
+        ChipAction::Install if *store.platform.peek() == WINDOWS => {
+            editor::flush();
+            spawn(async move {
+                let saved = persist::save_now(workspace, session).await;
+                if let Err(error) = bridge::install_update(saved).await {
+                    web_sys::console::warn_1(&format!("install_update failed: {}", error.message).into());
+                }
+            });
+        }
+        ChipAction::Install => send("install_update"),
+    }
 }
 
 /// The title bar's word on an update: only while one is on offer, coming down, or ready.
 #[component]
 pub fn UpdateChip() -> Element {
     let store = use_context::<UpdateStore>();
+    let act = use_act();
     let status = (store.status)();
     let platform = (store.platform)();
     let Some(chip) = update_chip(&status, &platform) else {
@@ -128,7 +148,9 @@ fn phase(status: &UpdateStatus) -> &'static str {
         UpdateStatus::Released { .. } => "released",
         UpdateStatus::Downloading { .. } => "downloading",
         UpdateStatus::Ready { .. } => "ready",
+        UpdateStatus::Installing { .. } => "installing",
         UpdateStatus::Failed { .. } => "failed",
+        UpdateStatus::NotInstalled { .. } => "notInstalled",
     }
 }
 
@@ -141,12 +163,16 @@ pub fn UpdatesSection() -> Element {
     let running = (store.running)();
     let mut auto_check = store.auto_check;
     let headline = update_headline(&status, &platform);
-    let tone = if matches!(status, UpdateStatus::Failed { .. }) {
+    let tone = if matches!(status, UpdateStatus::Failed { .. } | UpdateStatus::NotInstalled { .. }) {
         "text-danger"
     } else {
         "text-ink-dim"
     };
-    let ready = matches!(status, UpdateStatus::Ready { .. });
+    let asks_for_network = platform == MAC && matches!(status, UpdateStatus::Ready { .. });
+    let details = match &status {
+        UpdateStatus::NotInstalled { details, .. } => details.clone(),
+        _ => Vec::new(),
+    };
     // One panel: what is running, what the updater found and the button that acts on it, then
     // whether it looks on its own. Each alone was a box around one line.
     rsx! {
@@ -163,7 +189,10 @@ pub fn UpdatesSection() -> Element {
                         span { id: "update-status", class: "min-w-0 text-xs {tone}", "data-phase": phase(&status), "{headline}" }
                         UpdateActions { status: status.clone() }
                     }
-                    if ready {
+                    for (index, line) in details.into_iter().enumerate() {
+                        p { key: "{index}", class: "text-xs text-ink-dim", "{line}" }
+                    }
+                    if asks_for_network {
                         p { class: "text-2xs text-ink-faint", "{LOCAL_NETWORK_CAVEAT}" }
                     }
                 }
@@ -188,6 +217,7 @@ pub fn UpdatesSection() -> Element {
 
 #[component]
 fn UpdateActions(status: UpdateStatus) -> Element {
+    let act = use_act();
     match status {
         UpdateStatus::Available { version, .. } => rsx! {
             span { class: "flex shrink-0 items-center gap-1",
@@ -232,7 +262,25 @@ fn UpdateActions(status: UpdateStatus) -> Element {
                 "Restart and install"
             }
         },
-        UpdateStatus::Checking | UpdateStatus::Downloading { .. } => rsx! {},
+        UpdateStatus::NotInstalled { .. } => rsx! {
+            span { class: "flex shrink-0 items-center gap-1",
+                Button {
+                    id: "update-retry".to_owned(),
+                    variant: Variant::Neutral,
+                    tier: Some(Tier::Chrome),
+                    onclick: move |_| act(ChipAction::Install),
+                    "Try again"
+                }
+                Button {
+                    id: "update-notes".to_owned(),
+                    variant: Variant::Primary,
+                    tier: Some(Tier::Chrome),
+                    onclick: move |_| act(ChipAction::OpenNotes),
+                    "Open release page"
+                }
+            }
+        },
+        UpdateStatus::Checking | UpdateStatus::Downloading { .. } | UpdateStatus::Installing { .. } => rsx! {},
         // Named, not a bare refresh glyph: checking is what this view is opened for.
         _ => rsx! {
             Button {

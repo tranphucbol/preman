@@ -100,7 +100,12 @@ itself: the check is automatic, the download and the restart are two separate pr
 - On macOS the update replaces `preman.app`. macOS may ask for Local Network access again after an
   update, because the new build is a different signature to it.
 - On Windows it replaces `preman.exe`; **Apps & features** keeps showing the version the installer
-  wrote until you next run an installer.
+  wrote until you next run an installer. If the update cannot be installed, preman says why and stays
+  open in the version you have. You can try again, or run the installer from the
+  [release page](https://github.com/tranphucbol/preman/releases/latest). Your tabs and settings stay.
+  **v0.32.0 and earlier cannot update themselves on Windows**: they close and stay at their version.
+  Run the installer once; later versions update from the app. Run it as well if preman does
+  not start after the computer went off during an update.
 - The AppImage replaces itself. It also carries AppImage update information and each release
   publishes its `.zsync`, so AppImageUpdate, AppManager and other AppImage managers can update it
   too, downloading only what changed

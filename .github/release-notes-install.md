@@ -1,6 +1,6 @@
 ## Install
 
-Already on preman? The app updates itself; nothing to do. For a new install, download the file for your machine from **Assets** below.
+Already on preman? The app updates itself; nothing to do, except on Windows with v0.32.0 or earlier (see **Windows** below). For a new install, download the file for your machine from **Assets** below.
 
 | Platform              | File                                                                   |
 | :-------------------- | :--------------------------------------------------------------------- |
@@ -15,7 +15,7 @@ Already on preman? The app updates itself; nothing to do. For a new install, dow
 xattr -dr com.apple.quarantine /Applications/preman.app
 ```
 
-**Windows**: SmartScreen says _Windows protected your PC_; click **More info**, then **Run anyway**.
+**Windows**: v0.32.0 and earlier cannot update themselves. On one of those, run the setup file above once; your tabs and settings stay. SmartScreen says _Windows protected your PC_; click **More info**, then **Run anyway**.
 
 **Linux**: run `chmod +x preman-desktop-*.AppImage`, then the AppImage, or `sudo apt install ./preman-desktop-*.deb`.
 

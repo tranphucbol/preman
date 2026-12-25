@@ -1,6 +1,7 @@
 # 075: The updater is ours, with one signed manifest per target
 
-Status: Accepted; amends 054
+Status: Accepted; amends 054; amended by [146](146-preman-replaces-itself-in-place-on-windows.md),
+which replaces the PowerShell swap
 
 Condenses ADR-017, ADR-025, ADR-026 and ADR-048 of the migration
 ([docs/migration/DECISIONS.md](../migration/DECISIONS.md)).

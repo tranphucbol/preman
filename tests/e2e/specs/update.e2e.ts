@@ -35,7 +35,7 @@ const SWAP_TIMEOUT_MS = 45_000;
 const EXIT_TIMEOUT_MS = 10_000;
 const POLL_MS = 100;
 const MAC = process.platform === "darwin";
-// The PowerShell swap needs a real executable to start; the unit tests cover its text there.
+// Windows swaps a running `preman.exe`; `in_place.rs` has the tests CI's windows job runs.
 const SUPPORTED = MAC || process.platform === "linux";
 // `eligibility.rs` offers updates only to what ADR-023 ships: no Linux arm64 build, so a copy in
 // an arm64 box (record 098) is never offered one and only the refusal can be seen there.

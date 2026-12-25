@@ -85,6 +85,7 @@ use crate::lifecycle::{Instance, NOT_A_WORKSPACE_MESSAGE, REFUSED_LAUNCH_PREFIX}
 use crate::runs::{Post, Runs};
 use crate::scratch::Scratch;
 use crate::store::{Store, WindowBounds};
+use crate::update::in_place::AFTER_UPDATE_FLAG;
 use crate::updates::AppUpdater;
 use crate::workspace::Workspace;
 use preman_history::{History, Origin};
@@ -1779,6 +1780,13 @@ fn main() {
     let started = Instant::now();
     let cwd = std::env::current_dir().unwrap_or_default();
     let (profile, throwaway) = profile_dir();
+    // Before the claim, the log and the app data: the version this one replaced still has all three.
+    if cfg!(windows)
+        && argv.get(1).map(String::as_str) == Some(AFTER_UPDATE_FLAG)
+        && !update::in_place::wait_for_predecessor()
+    {
+        lifecycle::forget_instance(&profile);
+    }
     let listener = match lifecycle::claim(&profile, &argv, &cwd) {
         Instance::Forwarded => return,
         Instance::First(listener) => listener,
@@ -2046,6 +2054,7 @@ fn main() {
             let shell = app.state::<Shell>();
             app.manage(updates::create(app.handle(), &shell.diagnostics));
             cli::refresh_in_background(Arc::clone(&shell.diagnostics));
+            updates::sweep_in_background(Arc::clone(&shell.diagnostics));
             let token = shell.store.mcp_token().unwrap_or_else(|| {
                 let token = mcp::new_token();
                 if let Err(error) = shell.store.save_mcp_token(&token) {

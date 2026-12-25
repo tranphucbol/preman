@@ -199,6 +199,31 @@ pub async fn stop(workspace: WorkspaceStore, session: SessionStore) {
     }
 }
 
+/// Writes the window's state now, whatever was written before. False when it could not be saved;
+/// a later change then writes it again.
+pub async fn save_now(workspace: WorkspaceStore, session: SessionStore) -> bool {
+    let next = snapshot(workspace, session);
+    let root = PERSISTING.with(|persisting| {
+        persisting.borrow_mut().as_mut().map(|state| {
+            state.written = Some(next.clone());
+            state.root.clone()
+        })
+    });
+    let Some(root) = root else {
+        return true;
+    };
+    let Err(error) = bridge::save_session(&root, &next).await else {
+        return true;
+    };
+    web_sys::console::warn_1(&format!("session not saved: {}", error.message).into());
+    PERSISTING.with(|persisting| {
+        if let Some(state) = persisting.borrow_mut().as_mut() {
+            state.written = None;
+        }
+    });
+    false
+}
+
 fn write(workspace: WorkspaceStore, session: SessionStore) -> impl Future<Output = ()> {
     let next = snapshot(workspace, session);
     let root = PERSISTING.with(|persisting| {

@@ -157,6 +157,7 @@ code, each naming the ADRs it came from.
 | [141](141-one-bar-on-linux-drawn-by-the-page.md)                           | One bar on Linux, drawn by the page                                                        |
 | [142](142-the-response-stands-below-or-beside-the-request.md)              | The response stands below or beside the request                                            |
 | [143](143-one-bar-on-windows.md)                                           | One bar on Windows, with Windows' own buttons                                              |
+| [146](146-preman-replaces-itself-in-place-on-windows.md)                   | preman replaces itself in place on Windows                                                 |
 
 001-015 were taken before implementation began. 016-019 were taken during it, and 017 in particular
 exists because measuring the budget in 016 disproved the first way it was phrased. 020-022 came with
@@ -858,5 +859,8 @@ both views.
 
 143 does the same on Windows. The buttons look and answer as Windows' own do, because a small window of
 the shell lies over them, and they work while the page hangs.
+
+146 ends the PowerShell script of the Windows update, which never ran. The running preman swaps the file,
+starts the new version and only then quits, so a step that fails is undone and said.
 
 `TEMPLATE.md` is the shape of a new one.

@@ -13,16 +13,16 @@ use std::time::{Duration, Instant};
 
 use protocol::update::{Ineligibility, UpdateStatus};
 use ring::digest::{Context, SHA256};
+use serde::{Deserialize, Serialize};
 
 use crate::update::eligibility::{Facts, update_eligibility};
-use crate::update::manifest::{Manifest, Rejection, Trust, verify_manifest};
-use crate::update::swap::{SwapPlan, launcher, script_file, swap_script};
+use crate::update::in_place::{self, STAGING_PREFIX, Step};
+use crate::update::manifest::{Manifest, Rejection, Trust, compare_versions, verify_manifest};
+use crate::update::swap::{SCRIPT_FILE, SwapPlan, launcher, swap_script};
 use crate::update::{Platform, Target};
 
 /// Where the macOS zip is written before it is unpacked; removed whatever happens.
 const ASSET_FILE: &str = "preman-update.zip";
-/// The directory a payload is staged in, beside the installed app, with a fresh suffix each time.
-const STAGING_PREFIX: &str = ".preman-update-";
 const SIGNATURE_SUFFIX: &str = ".sig";
 const BUNDLE_SUFFIX: &str = ".app";
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(2 * 60 * 60);
@@ -39,12 +39,28 @@ pub const UNPACKABLE_UPDATE: &str = "This update could not be unpacked.";
 const HASH_MISMATCH: &str = "The download did not match the signed manifest.";
 const NO_BUNDLE: &str = "The archive held no application bundle.";
 
+const DISK_FULL: &str = "There is not enough free space on the disk for the update.";
+const DISK_FULL_ADVICE: &str = "Free some space, then try again.";
+const NOT_WRITTEN: &str = "The update could not be saved in the folder preman is installed in.";
+const INSTALLER_ADVICE: &str =
+    "Try again, or run the installer from the release page. Your tabs and settings stay as they are.";
+const RUN_THE_INSTALLER: &str =
+    "Run the installer from the release page before you close preman. Your tabs and settings stay as they are.";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
     /// The reader asked: a failure is shown.
     Manual,
     /// The schedule asked: a failure is logged and the status goes back to idle.
     Automatic,
+}
+
+/// The version a restart was about to bring, kept in the app data until a start settles it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Unfinished {
+    pub version: String,
+    pub notes_url: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +89,10 @@ pub trait Host: Send + Sync + 'static {
     fn mark_checked(&self);
     /// Starts `program` detached, so it outlives this process.
     fn launch(&self, program: &str, args: &[String]) -> Result<(), String>;
+    /// Starts the new version in this one's place and waits until it says that it runs (Windows).
+    fn succeed(&self, program: &Path) -> io::Result<()>;
+    fn unfinished(&self) -> Option<Unfinished>;
+    fn set_unfinished(&self, unfinished: Option<Unfinished>);
 }
 
 pub struct Settings {
@@ -84,12 +104,18 @@ pub struct Settings {
     pub temp_dir: PathBuf,
 }
 
+/// The directory a payload is staged in. On Windows it is held, so no other preman sweeps it.
+struct Staging {
+    dir: PathBuf,
+    held: Option<File>,
+}
+
 #[derive(Default)]
 struct State {
     status: Option<UpdateStatus>,
     busy: bool,
     offered: Option<Manifest>,
-    staging: Option<PathBuf>,
+    staging: Option<Staging>,
     staged: Option<PathBuf>,
 }
 
@@ -97,6 +123,8 @@ pub struct Updater<H: Host> {
     host: H,
     settings: Settings,
     state: Mutex<State>,
+    /// Held while preman replaces itself in place, so a window that closes meanwhile waits for it.
+    swapping: Mutex<()>,
     /// Bumped by every `schedule` and `stop`; a timer thread exits when it moves.
     generation: Mutex<u64>,
     wake: Condvar,
@@ -107,6 +135,8 @@ struct Failure {
     message: &'static str,
     detail: String,
     log: Option<String>,
+    /// What to do about it, for a failure that keeps being shown until the reader acts.
+    advice: Option<&'static str>,
 }
 
 impl Failure {
@@ -115,12 +145,48 @@ impl Failure {
             message: UNEXPECTED_FAILURE,
             log: Some(format!("the update download failed: {sentence}")),
             detail: sentence,
+            advice: None,
+        }
+    }
+
+    /// This machine would not keep the file. Another try on its own would only fail again.
+    fn disk(platform: Option<Platform>, error: &io::Error) -> Failure {
+        let failure = Failure::unexpected(io_sentence(error));
+        if platform != Some(Platform::Windows) {
+            return failure;
+        }
+        let (message, advice) = match error.kind() {
+            io::ErrorKind::StorageFull => (DISK_FULL, DISK_FULL_ADVICE),
+            _ => (NOT_WRITTEN, INSTALLER_ADVICE),
+        };
+        Failure {
+            message,
+            advice: Some(advice),
+            ..failure
         }
     }
 }
 
 fn io_sentence(error: &io::Error) -> String {
     error.to_string()
+}
+
+/// What a step that failed means to the reader. `version` is the new one.
+fn swap_sentence(step: Step, gone: bool, version: &str) -> String {
+    let reason = match step {
+        _ if gone => "the downloaded file is not there any more. An antivirus may have removed it",
+        Step::Place => {
+            "the new file could not be moved into preman's folder. Another program, such as an antivirus, may be using it, or you may not have the right to change that folder"
+        }
+        Step::SetAside => {
+            "the running preman.exe could not be moved aside. Another program, such as an antivirus, may be using it"
+        }
+        Step::Rename => {
+            "the new file could not take the place of preman.exe. Another program, such as an antivirus, may be using it"
+        }
+        Step::Start => "the new version did not start",
+    };
+    format!("preman {version} was not installed: {reason}.")
 }
 
 fn sha256_hex(context: Context) -> String {
@@ -138,6 +204,7 @@ impl<H: Host> Updater<H> {
             host,
             settings,
             state: Mutex::new(State::default()),
+            swapping: Mutex::new(()),
             generation: Mutex::new(0),
             wake: Condvar::new(),
         })
@@ -174,6 +241,16 @@ impl<H: Host> Updater<H> {
         self.lock().busy = false;
     }
 
+    /// On Windows a downloaded update and a failure the reader has to act on both stay until they do:
+    /// a check would replace them with the same offer again, and the next press would download it again.
+    fn awaits_the_reader(&self) -> bool {
+        self.settings.target.kind() == Some(Platform::Windows)
+            && matches!(
+                self.status(),
+                UpdateStatus::Ready { .. } | UpdateStatus::NotInstalled { .. }
+            )
+    }
+
     fn ineligibility(&self) -> Option<Ineligibility> {
         update_eligibility(&self.host.facts())
     }
@@ -191,6 +268,10 @@ impl<H: Host> Updater<H> {
     /// `check`: fetch and verify the manifest, then say what it means for this install.
     pub fn check(&self, trigger: Trigger) {
         if !self.begin() {
+            return;
+        }
+        if trigger == Trigger::Automatic && self.awaits_the_reader() {
+            self.end();
             return;
         }
         self.set(UpdateStatus::Checking);
@@ -303,9 +384,17 @@ impl<H: Host> Updater<H> {
                     self.host.note(Level::Error, line);
                 }
                 self.discard_staging();
-                UpdateStatus::Failed {
-                    message: failure.message.to_owned(),
-                    details: vec![failure.detail],
+                match failure.advice {
+                    Some(advice) => UpdateStatus::NotInstalled {
+                        version,
+                        notes_url: manifest.notes_url,
+                        message: failure.message.to_owned(),
+                        details: vec![advice.to_owned(), failure.detail],
+                    },
+                    None => UpdateStatus::Failed {
+                        message: failure.message.to_owned(),
+                        details: vec![failure.detail],
+                    },
                 }
             }
         };
@@ -360,6 +449,7 @@ impl<H: Host> Updater<H> {
                 message: UNPACKABLE_UPDATE,
                 log: Some(format!("the update could not be unpacked: {sentence}")),
                 detail: sentence,
+                advice: None,
             });
         }
         let bundle = fs::read_dir(&staging)
@@ -371,6 +461,7 @@ impl<H: Host> Updater<H> {
             message: UNPACKABLE_UPDATE,
             detail: NO_BUNDLE.to_owned(),
             log: None,
+            advice: None,
         })
     }
 
@@ -378,10 +469,18 @@ impl<H: Host> Updater<H> {
         let parent = install
             .parent()
             .ok_or_else(|| Failure::unexpected("the installed app has no parent folder".to_owned()))?;
-        let staging = parent.join(format!("{STAGING_PREFIX}{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&staging).map_err(|error| Failure::unexpected(io_sentence(&error)))?;
-        self.lock().staging = Some(staging.clone());
-        Ok(staging)
+        let platform = self.settings.target.kind();
+        let dir = parent.join(format!("{STAGING_PREFIX}{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).map_err(|error| Failure::disk(platform, &error))?;
+        let mut staging = Staging {
+            dir: dir.clone(),
+            held: None,
+        };
+        let held = (platform == Some(Platform::Windows)).then(|| in_place::lock(&dir));
+        let held = held.transpose().map(|held| staging.held = held);
+        self.lock().staging = Some(staging);
+        held.map_err(|error| Failure::disk(platform, &error))?;
+        Ok(dir)
     }
 
     /// Streams the payload to `into`, hashing as it goes; a payload whose hash is not the signed
@@ -396,19 +495,21 @@ impl<H: Host> Updater<H> {
                     message: UNVERIFIED_UPDATE,
                     detail: HASH_MISMATCH.to_owned(),
                     log: Some("the update payload did not match the hash the signed manifest names".to_owned()),
+                    advice: None,
                 })
             }
-            Err(sentence) => {
+            Err(failure) => {
                 let _ = fs::remove_file(into);
-                Err(Failure::unexpected(sentence))
+                Err(failure)
             }
         }
     }
 
-    fn write_asset(&self, manifest: &Manifest, into: &Path) -> Result<String, String> {
-        let mut download = self.host.open(&manifest.asset.url)?;
+    fn write_asset(&self, manifest: &Manifest, into: &Path) -> Result<String, Failure> {
+        let not_kept = |error: io::Error| Failure::disk(self.settings.target.kind(), &error);
+        let mut download = self.host.open(&manifest.asset.url).map_err(Failure::unexpected)?;
         let total = download.length.unwrap_or(manifest.asset.size_bytes);
-        let mut file = File::create(into).map_err(|error| io_sentence(&error))?;
+        let mut file = File::create(into).map_err(not_kept)?;
         let mut hash = Context::new(&SHA256);
         let mut chunk = vec![0; CHUNK_BYTES];
         let mut received = 0u64;
@@ -418,10 +519,10 @@ impl<H: Host> Updater<H> {
                 Ok(0) => break,
                 Ok(read) => read,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(io_sentence(&error)),
+                Err(error) => return Err(Failure::unexpected(io_sentence(&error))),
             };
             hash.update(&chunk[..read]);
-            file.write_all(&chunk[..read]).map_err(|error| io_sentence(&error))?;
+            file.write_all(&chunk[..read]).map_err(not_kept)?;
             received += read as u64;
             if reported.elapsed() >= PROGRESS_INTERVAL {
                 reported = Instant::now();
@@ -432,7 +533,7 @@ impl<H: Host> Updater<H> {
                 });
             }
         }
-        file.sync_all().map_err(|error| io_sentence(&error))?;
+        file.sync_all().map_err(not_kept)?;
         Ok(sha256_hex(hash))
     }
 
@@ -443,21 +544,165 @@ impl<H: Host> Updater<H> {
             state.staging.take()
         };
         if let Some(staging) = staging {
-            let _ = fs::remove_dir_all(staging);
+            drop(staging.held);
+            let _ = fs::remove_dir_all(staging.dir);
         }
     }
 
-    /// `install`: hand over to the swap script. True when it was started, and the app should quit.
-    pub fn install(&self) -> bool {
+    /// `install`: true when the new version takes over, and the app should quit. `saved` is whether
+    /// the page could save its tabs and drafts first; only the page on Windows says so.
+    pub fn install(&self, saved: bool) -> bool {
+        if self.settings.target.kind() == Some(Platform::Windows) {
+            return self.install_in_place(saved);
+        }
+        self.hand_over()
+    }
+
+    fn install_in_place(&self, saved: bool) -> bool {
+        if !self.begin() {
+            return false;
+        }
+        if self.lock().staged.is_none() {
+            // "Try again" after a failure that left nothing to install.
+            self.end();
+            self.check(Trigger::Manual);
+            return false;
+        }
+        if self.swap_in_place(saved) {
+            // Still busy: nothing may start in an app that is about to quit.
+            return true;
+        }
+        self.end();
+        false
+    }
+
+    fn swap_in_place(&self, saved: bool) -> bool {
+        let _swapping = self.swapping.lock().unwrap_or_else(PoisonError::into_inner);
+        let (offered, staging, staged) = {
+            let mut state = self.lock();
+            // Out of the state: `stop` must not remove what the swap is moving.
+            (state.offered.clone(), state.staging.take(), state.staged.take())
+        };
+        let (Some(offered), Some(staging), Some(staged)) = (offered, staging, staged) else {
+            return false;
+        };
+        let version = offered.version;
+        let notes_url = offered.notes_url;
+        let current = &self.settings.current_version;
+        let still_here = format!("You still have preman {current} and can go on working.");
+        let not_installed = |message: String, details: Vec<String>| UpdateStatus::NotInstalled {
+            version: version.clone(),
+            notes_url: notes_url.clone(),
+            message,
+            details,
+        };
+        if !saved {
+            self.host.note(
+                Level::Error,
+                "the update was not installed: the tabs could not be saved",
+            );
+            self.keep_staged(staging, staged);
+            self.set(not_installed(
+                format!("preman {version} was not installed: your open tabs and drafts could not be saved first."),
+                vec![still_here, INSTALLER_ADVICE.to_owned()],
+            ));
+            return false;
+        }
+        self.set(UpdateStatus::Installing {
+            version: version.clone(),
+        });
+        self.host.set_unfinished(Some(Unfinished {
+            version: version.clone(),
+            notes_url: notes_url.clone(),
+        }));
+        self.host
+            .note(Level::Info, &format!("replacing preman {current} with {version}"));
+        let target = PathBuf::from(self.host.facts().install_path);
+        let plan = in_place::Plan {
+            target: &target,
+            staged: &staged,
+            staging: &staging.dir,
+        };
+        let failure = match in_place::swap(&plan, |program| self.host.succeed(program)) {
+            Ok(()) => {
+                self.host.note(Level::Info, &format!("preman {version} runs, quitting"));
+                return true;
+            }
+            Err(failure) => failure,
+        };
+        self.host.set_unfinished(None);
+        self.host.note(
+            Level::Error,
+            &format!(
+                "the update failed at {:?}: {} (the running version is {}back in place)",
+                failure.step,
+                failure.error,
+                if failure.restored { "" } else { "not " }
+            ),
+        );
+        let gone = failure.step == Step::Place && failure.error.kind() == io::ErrorKind::NotFound;
+        let mut details = if failure.restored {
+            vec![still_here, INSTALLER_ADVICE.to_owned()]
+        } else {
+            vec![
+                format!("This window works until you close it, but preman {current} could not be put back."),
+                RUN_THE_INSTALLER.to_owned(),
+            ]
+        };
+        details.push(format!("Windows said: {}", failure.error));
+        if failure.restored {
+            self.keep_staged(staging, staged);
+        }
+        // Not restored: the staging directory holds the only copy of the old version, so it stays.
+        self.set(not_installed(swap_sentence(failure.step, gone, &version), details));
+        false
+    }
+
+    /// Puts a staged version back for another try, or clears up after one that is gone.
+    fn keep_staged(&self, staging: Staging, staged: PathBuf) {
+        let there = staged.is_file();
+        let mut state = self.lock();
+        state.staging = Some(staging);
+        state.staged = there.then_some(staged);
+    }
+
+    /// Says once what became of the restart the last run began.
+    pub fn settle(&self) {
+        if !self.begin() {
+            return;
+        }
+        if let Some(Unfinished { version, notes_url }) = self.host.unfinished() {
+            self.host.set_unfinished(None);
+            let current = &self.settings.current_version;
+            if compare_versions(current, &version).is_lt() {
+                self.host.note(
+                    Level::Error,
+                    &format!("the update to {version} did not finish: this is still {current}"),
+                );
+                self.set(UpdateStatus::NotInstalled {
+                    message: format!("preman {version} was not installed: the update stopped before it was done."),
+                    details: vec![
+                        format!("You still have preman {current} and can go on working."),
+                        INSTALLER_ADVICE.to_owned(),
+                    ],
+                    version,
+                    notes_url,
+                });
+            } else {
+                self.host.note(Level::Info, &format!("updated to preman {current}"));
+            }
+        }
+        self.end();
+    }
+
+    /// Hands over to the swap script, which waits for this process to end.
+    fn hand_over(&self) -> bool {
         let (staged, staging) = {
             let state = self.lock();
             match (&state.staged, &state.staging) {
-                (Some(staged), Some(staging)) => (staged.clone(), staging.clone()),
+                (Some(staged), Some(staging)) => (staged.clone(), staging.dir.clone()),
                 _ => return false,
             }
-        };
-        let Some(platform) = self.settings.target.kind() else {
-            return false;
         };
         let plan = SwapPlan {
             pid: std::process::id(),
@@ -465,11 +710,15 @@ impl<H: Host> Updater<H> {
             staged_path: staged.to_string_lossy().into_owned(),
             staging_path: staging.to_string_lossy().into_owned(),
         };
-        let script = self.settings.temp_dir.join(script_file(platform));
-        let written = fs::write(&script, swap_script(platform, &plan))
+        let platform = self.settings.target.kind();
+        let Some(text) = platform.and_then(|platform| swap_script(platform, &plan)) else {
+            return false;
+        };
+        let script = self.settings.temp_dir.join(SCRIPT_FILE);
+        let written = fs::write(&script, text)
             .and_then(|()| mark_executable(&script))
             .map_err(|error| io_sentence(&error));
-        let (program, args) = launcher(platform, &script);
+        let (program, args) = launcher(&script);
         if let Err(sentence) = written.and_then(|()| self.host.launch(&program, &args)) {
             self.host.note(
                 Level::Error,
@@ -515,6 +764,7 @@ impl<H: Host> Updater<H> {
     /// `stop`: no more checks, and nothing staged left beside the installed app.
     pub fn stop(&self) {
         self.next_generation();
+        let _swapping = self.swapping.lock().unwrap_or_else(PoisonError::into_inner);
         self.discard_staging();
     }
 
@@ -575,6 +825,8 @@ mod tests {
         notes: Mutex<Vec<(Level, String)>>,
         skipped: Mutex<Option<String>>,
         launched: Mutex<Vec<(String, Vec<String>)>>,
+        starts: Mutex<Vec<io::Result<()>>>,
+        unfinished: Mutex<Option<Unfinished>>,
     }
 
     impl Host for Arc<Fake> {
@@ -613,6 +865,16 @@ mod tests {
                 .expect("launched")
                 .push((program.to_owned(), args.to_vec()));
             Ok(())
+        }
+        fn succeed(&self, _: &Path) -> io::Result<()> {
+            assert!(self.unfinished().is_some(), "written down before anything runs");
+            self.starts.lock().expect("starts").pop().unwrap_or(Ok(()))
+        }
+        fn unfinished(&self) -> Option<Unfinished> {
+            self.unfinished.lock().expect("unfinished").clone()
+        }
+        fn set_unfinished(&self, unfinished: Option<Unfinished>) {
+            *self.unfinished.lock().expect("unfinished") = unfinished;
         }
     }
 
@@ -835,7 +1097,7 @@ mod tests {
         assert_eq!(staging.len(), 1);
         assert!(staging[0].starts_with(STAGING_PREFIX));
         assert!(rig.apps.join(&staging[0]).join("preman.app/Contents/MacOS").is_dir());
-        assert!(rig.updater.install());
+        assert!(rig.updater.install(true));
         let launched = rig.fake.launched.lock().expect("launched").clone();
         assert_eq!(launched.len(), 1);
         assert_eq!(launched[0].0, "/bin/sh");
@@ -872,6 +1134,144 @@ mod tests {
         }
         rig.updater.stop();
         assert!(Rig::entries(&rig.apps).is_empty(), "stop removes what was staged");
+    }
+
+    const WINDOWS: Target = Target {
+        platform: "win32",
+        arch: "x64",
+    };
+
+    /// An installed `preman.exe` with 1.3.0 downloaded beside it.
+    fn ready_on_windows() -> Rig {
+        let rig = rig(WINDOWS, "preman.exe");
+        fs::write(rig.apps.join("preman.exe"), b"old").expect("old");
+        rig.publish(b"new", None, WINDOWS);
+        rig.updater.check(Trigger::Manual);
+        rig.updater.download();
+        assert!(matches!(rig.last(), UpdateStatus::Ready { .. }));
+        rig
+    }
+
+    fn not_installed(rig: &Rig) -> (String, String) {
+        let UpdateStatus::NotInstalled {
+            message,
+            details,
+            notes_url,
+            version,
+        } = rig.last()
+        else {
+            panic!("expected a failure, got {:?}", rig.last());
+        };
+        assert_eq!(
+            (version.as_str(), notes_url.as_str()),
+            ("1.3.0", "https://example.test/notes")
+        );
+        (message, details.join(" "))
+    }
+
+    #[test]
+    fn given_a_ready_update_on_windows_when_installed_then_it_is_in_place_and_nothing_is_undone() {
+        let rig = ready_on_windows();
+        assert!(rig.updater.install(true));
+        assert_eq!(fs::read(rig.apps.join("preman.exe")).expect("exe"), b"new");
+        assert!(rig.fake.unfinished().is_some(), "the next start settles it");
+        assert!(rig.fake.launched.lock().expect("launched").is_empty());
+        rig.updater.stop();
+        assert_eq!(fs::read(rig.apps.join("preman.exe")).expect("exe"), b"new");
+        rig.updater.check(Trigger::Manual);
+        assert_eq!(
+            rig.last(),
+            UpdateStatus::Installing {
+                version: "1.3.0".to_owned()
+            },
+            "nothing starts in an app that quits"
+        );
+    }
+
+    #[test]
+    fn given_a_ready_update_on_windows_when_checked_automatically_then_it_stays_ready() {
+        let rig = ready_on_windows();
+        let staged = Rig::entries(&rig.apps);
+        let reports = rig.fake.reports.lock().expect("reports").len();
+        rig.updater.check(Trigger::Automatic);
+        assert_eq!(rig.fake.reports.lock().expect("reports").len(), reports);
+        assert_eq!(Rig::entries(&rig.apps), staged);
+        assert!(rig.updater.install(true), "the download is still there");
+    }
+
+    #[test]
+    fn given_a_version_that_does_not_start_when_installed_then_it_is_said_and_can_be_tried_again() {
+        let rig = ready_on_windows();
+        *rig.fake.starts.lock().expect("starts") = vec![Err(io::Error::other("blocked"))];
+        assert!(!rig.updater.install(true));
+        assert_eq!(fs::read(rig.apps.join("preman.exe")).expect("exe"), b"old");
+        let (message, details) = not_installed(&rig);
+        assert_eq!(
+            message,
+            "preman 1.3.0 was not installed: the new version did not start."
+        );
+        assert!(details.contains("You still have preman 1.2.3"), "{details}");
+        assert!(details.contains("installer from the release page"), "{details}");
+        assert!(details.contains("blocked"), "{details}");
+        assert_eq!(rig.fake.unfinished(), None);
+        let reports = rig.fake.reports.lock().expect("reports").len();
+        rig.updater.check(Trigger::Automatic);
+        assert_eq!(rig.fake.reports.lock().expect("reports").len(), reports);
+        assert!(rig.updater.install(true), "the download is still there");
+        assert_eq!(fs::read(rig.apps.join("preman.exe")).expect("exe"), b"new");
+    }
+
+    #[test]
+    fn given_a_download_that_was_removed_when_installed_then_it_is_said_and_a_retry_looks_again() {
+        let rig = ready_on_windows();
+        let staging = Rig::entries(&rig.apps).remove(0);
+        fs::remove_file(rig.apps.join(staging).join("preman.exe")).expect("removed");
+        assert!(!rig.updater.install(true));
+        assert!(not_installed(&rig).0.contains("not there any more"));
+        assert!(!rig.updater.install(true));
+        assert!(matches!(rig.last(), UpdateStatus::Available { .. }));
+    }
+
+    #[test]
+    fn given_tabs_that_could_not_be_saved_when_installed_then_nothing_is_touched() {
+        let rig = ready_on_windows();
+        assert!(!rig.updater.install(false));
+        assert!(not_installed(&rig).0.contains("could not be saved first"));
+        assert_eq!(fs::read(rig.apps.join("preman.exe")).expect("exe"), b"old");
+        assert_eq!(rig.fake.unfinished(), None);
+        assert!(rig.updater.install(true));
+    }
+
+    #[test]
+    fn given_a_restart_that_did_not_end_in_the_update_when_started_then_it_is_said_once() {
+        let rig = rig(WINDOWS, "preman.exe");
+        let unfinished = |version: &str| Unfinished {
+            version: version.to_owned(),
+            notes_url: "https://example.test/notes".to_owned(),
+        };
+        rig.fake.set_unfinished(Some(unfinished("1.2.3")));
+        rig.updater.settle();
+        assert!(
+            rig.fake.reports.lock().expect("reports").is_empty(),
+            "this is that version"
+        );
+        rig.fake.set_unfinished(Some(unfinished("1.3.0")));
+        rig.updater.settle();
+        assert!(not_installed(&rig).0.contains("stopped before it was done"));
+        assert_eq!(rig.fake.unfinished(), None);
+        rig.updater.settle();
+        assert_eq!(rig.fake.reports.lock().expect("reports").len(), 1);
+    }
+
+    #[test]
+    fn given_a_disk_that_does_not_take_the_file_when_asked_then_windows_says_what_to_do() {
+        let full = io::Error::from(io::ErrorKind::StorageFull);
+        let failure = Failure::disk(Some(Platform::Windows), &full);
+        assert_eq!((failure.message, failure.advice), (DISK_FULL, Some(DISK_FULL_ADVICE)));
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert_eq!(Failure::disk(Some(Platform::Windows), &denied).message, NOT_WRITTEN);
+        let elsewhere = Failure::disk(Some(Platform::Mac), &full);
+        assert_eq!((elsewhere.message, elsewhere.advice), (UNEXPECTED_FAILURE, None));
     }
 
     #[test]

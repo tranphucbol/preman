@@ -10,8 +10,8 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::update::updater::{Download, Level as UpdateLevel};
-use crate::update::{Facts, Host, Settings, Target, Trigger, Trust, Updater};
+use crate::update::updater::{Download, Level as UpdateLevel, Unfinished};
+use crate::update::{Facts, Host, Platform, Settings, Target, Trigger, Trust, Updater, in_place};
 use protocol::update::{UpdateStatus, UpdateView};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -25,6 +25,8 @@ pub const UPDATE_STATE_EVENT: &str = "update-state";
 const RELEASE_DOWNLOADS: &str = "https://github.com/tranphucbol/preman/releases/latest/download/";
 const AUTO_CHECK_KEY: &str = "autoCheckUpdates";
 const AUTO_CHECK_DEFAULT: bool = true;
+const UNFINISHED_KEY: &str = "unfinishedUpdate";
+const NOT_INSTALLED_TITLE: &str = "The update was not installed";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 /// The command answers before the app quits, as `e2e_quit` does: the page is not left waiting.
@@ -43,12 +45,6 @@ const PACKAGE_MANAGED_PREFIX: &str = "/usr/";
 /// What Tauri's NSIS installer leaves beside the executable it installed.
 #[cfg(target_os = "windows")]
 const WINDOWS_UNINSTALLER: &str = "uninstall.exe";
-#[cfg(target_os = "windows")]
-const DETACHED_PROCESS: u32 = 0x0000_0008;
-#[cfg(target_os = "windows")]
-const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// The e2e build's stand-ins (ADR-019): a local manifest server, the key its spec signs with, and a
 /// fake install the swap may replace. A release build reads none of them.
@@ -149,12 +145,33 @@ impl Host for AppHost {
         for name in APPIMAGE_RUNTIME_ENV {
             command.env_remove(name);
         }
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
-        }
         command.spawn().map(drop).map_err(|error| error.to_string())
+    }
+
+    fn succeed(&self, program: &Path) -> std::io::Result<()> {
+        in_place::start(program)
+    }
+
+    fn unfinished(&self) -> Option<Unfinished> {
+        let written = self.shell()?.store.read().extra.remove(UNFINISHED_KEY)?;
+        serde_json::from_value(written).ok()
+    }
+
+    fn set_unfinished(&self, unfinished: Option<Unfinished>) {
+        let Some(shell) = self.shell() else {
+            return;
+        };
+        let value = unfinished.and_then(|unfinished| serde_json::to_value(unfinished).ok());
+        let saved = shell.store.update(|state| match value {
+            Some(value) => state.extra.insert(UNFINISHED_KEY.to_owned(), value),
+            None => state.extra.remove(UNFINISHED_KEY),
+        });
+        if let Err(error) = saved {
+            shell.note(
+                Level::Error,
+                &format!("the update's restart could not be noted: {error}"),
+            );
+        }
     }
 }
 
@@ -169,9 +186,13 @@ fn writable(dir: &Path) -> bool {
     made
 }
 
-/// The running executable with its symlinks resolved, as `realpath(process.execPath)`.
+/// The running executable with its symlinks resolved, as `realpath(process.execPath)`. On Windows
+/// as it was started: resolving would only turn it into a `\\?\` path nobody reads.
 fn executable() -> PathBuf {
     let exe = std::env::current_exe().unwrap_or_default();
+    if cfg!(windows) {
+        return exe;
+    }
     std::fs::canonicalize(&exe).unwrap_or(exe)
 }
 
@@ -300,8 +321,28 @@ pub fn auto_check(shell: &Shell) -> bool {
         .unwrap_or(AUTO_CHECK_DEFAULT)
 }
 
-/// The window has loaded: `did-finish-load`'s `schedule(prefs.autoCheckUpdates)`.
+/// Removes what earlier updates left in the folder of an installed copy (Windows), off the thread
+/// that starts the app.
+pub fn sweep_in_background(diagnostics: Arc<crate::diagnostics::Diagnostics>) {
+    let target = Target::current();
+    if target.kind() != Some(Platform::Windows) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let facts = install_facts(target);
+        if !facts.packaged {
+            return;
+        }
+        for name in in_place::sweep(Path::new(&facts.install_path)) {
+            diagnostics.write(Level::Info, &format!("removed {name}, left by an update"));
+        }
+    });
+}
+
+/// The window has loaded: `did-finish-load`'s `schedule(prefs.autoCheckUpdates)`, after what the
+/// last restart into an update came to.
 pub fn start(updater: &AppUpdater, shell: &Shell) {
+    updater.settle();
     updater.schedule(schedules() && auto_check(shell));
 }
 
@@ -332,10 +373,22 @@ pub fn download_update(updater: State<'_, AppUpdater>) {
     std::thread::spawn(move || updater.download());
 }
 
-/// `installUpdate`: the swap script started, then the app quits so it can run.
-#[tauri::command]
-pub fn install_update(app: AppHandle, updater: State<'_, AppUpdater>) -> bool {
-    if !updater.install() {
+/// `installUpdate`: the swap script started, or on Windows the new version in place and running,
+/// then the app quits. The Windows swap may take a while, so it is off the main thread. `saved` is
+/// false when the page could not save its tabs and drafts.
+#[cfg_attr(windows, tauri::command(async))]
+#[cfg_attr(not(windows), tauri::command)]
+pub fn install_update(app: AppHandle, updater: State<'_, AppUpdater>, saved: Option<bool>) -> bool {
+    if !updater.install(saved.unwrap_or(true)) {
+        if let UpdateStatus::NotInstalled { message, details, .. } = updater.status() {
+            let detail = std::iter::once(message).chain(details).collect::<Vec<_>>().join("\n\n");
+            crate::dialogs::warn(
+                &app,
+                &app.state::<crate::dialogs::Queued>(),
+                NOT_INSTALLED_TITLE,
+                &detail,
+            );
+        }
         return false;
     }
     std::thread::spawn(move || {
@@ -370,7 +423,9 @@ pub fn set_auto_check(updater: State<'_, AppUpdater>, shell: State<'_, Shell>, e
 #[tauri::command]
 pub fn open_update_notes(updater: State<'_, AppUpdater>) -> Result<(), String> {
     let notes = match updater.status() {
-        UpdateStatus::Available { notes_url, .. } | UpdateStatus::Released { notes_url, .. } => notes_url,
+        UpdateStatus::Available { notes_url, .. }
+        | UpdateStatus::Released { notes_url, .. }
+        | UpdateStatus::NotInstalled { notes_url, .. } => notes_url,
         _ => return Ok(()),
     };
     if !notes.starts_with(NOTES_URL_PREFIX) {

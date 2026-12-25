@@ -256,7 +256,10 @@ fn NavItem(view: SettingsView, active: bool, on_pick: EventHandler<SettingsView>
     let waiting = view == SettingsView::Updates
         && matches!(
             *updates.status.read(),
-            UpdateStatus::Available { .. } | UpdateStatus::Released { .. } | UpdateStatus::Ready { .. }
+            UpdateStatus::Available { .. }
+                | UpdateStatus::Released { .. }
+                | UpdateStatus::Ready { .. }
+                | UpdateStatus::NotInstalled { .. }
         );
     rsx! {
         button {
