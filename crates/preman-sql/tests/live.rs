@@ -341,6 +341,184 @@ fn given_live_servers_when_a_string_holds_parameter_marks_then_the_read_runs() {
     }
 }
 
+/// Each has a quote the driver's scanner misses and a colon in a string behind it.
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_live_servers_when_a_query_the_driver_misreads_binds_a_value_then_it_runs_as_written() {
+    for (name, url) in mysql_family() {
+        for (sql, row) in [
+            ("6/'2', 'x=:a', {{v}}", json!([3.0, "x=:a", "5"])),
+            ("6/\"2\", \"x=:a\", {{v}}", json!([3.0, "x=:a", "5"])),
+            ("5-'3', 'x=:a', {{v}}", json!([2.0, "x=:a", "5"])),
+            ("5--'3', 'x=:a', {{v}}", json!([8.0, "x=:a", "5"])),
+            (
+                "6 AS/**/'six', 'it''s :a', {{v}}",
+                json!([6, "it's :a", "5"]),
+            ),
+            (
+                "6/'2', 'x=:a', 'q', {{v}}, 'z'",
+                json!([3.0, "x=:a", "q", "5", "z"]),
+            ),
+            ("6/'2', 'x=:a', '{{v}}:b?'", json!([3.0, "x=:a", "5:b?"])),
+        ] {
+            let result = runtime()
+                .block_on(run(query(
+                    &url,
+                    &format!("SELECT {sql}"),
+                    &[("v", "5")],
+                    WriteMode::ReadOnly,
+                )))
+                .unwrap_or_else(|error| {
+                    panic!("{name}: {sql}: {} {:?}", error.message, error.details)
+                });
+            assert_eq!(json!(result.rows), json!([row]), "{name}: {sql}");
+        }
+    }
+}
+
+/// The driver binds the values of the first query of each pair and the server those of the second,
+/// so a value has to mean the same both ways. The server sends the rows of the second as text, as
+/// it does for a query without a variable: a FLOAT or a fraction of a second prints as it does there.
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_live_servers_when_a_value_is_bound_either_way_then_it_means_the_same() {
+    const MISREAD: &str = "6/'2' AS n, 'x=:a' AS s";
+    const TABLE: &str = "preman_live_bound";
+    let vars = [
+        ("n", "1207"),
+        ("text", "o'b\\\"; DROP TABLE preman_live_bound -- 漢🙂"),
+        ("padded", "PAID "),
+        ("empty", ""),
+        ("date", "2026-12-19"),
+        ("decimal", "12345678901234567890.0123456789"),
+        ("limit", "2"),
+    ];
+    for (name, url) in mysql_family() {
+        seed(&url, TABLE);
+        for (columns, rest) in [
+            ("{{text}} AS a, {{empty}} AS b, {{n}} AS c", ""),
+            (
+                "collation({{text}}) AS a, charset({{text}}) AS b, coercibility({{text}}) AS c",
+                "",
+            ),
+            (
+                "length({{text}}) AS a, char_length({{text}}) AS b, hex({{text}}) AS c",
+                "",
+            ),
+            (
+                "{{padded}} = 'paid' AS a, {{n}} + 1 AS b, {{n}} = 1207 AS c",
+                "",
+            ),
+            (
+                "CAST(1.1 AS FLOAT) + {{n}} * 0 AS a, 1e100 AS c, \
+                 TIMESTAMP '2026-01-02 03:04:05' AS d, TIME '-01:02:03' AS e, x'00ff' AS f, \
+                 18446744073709551615 AS g, DATE '2026-01-02' AS h, 1.50 AS i",
+                "",
+            ),
+            ("concat({{text}}, 'é') AS a, {{empty}} IS NULL AS b", ""),
+            (
+                "id, note, amount, meta, created",
+                "WHERE merchant_id = {{n}} ORDER BY id",
+            ),
+            ("id", "WHERE state = {{padded}} ORDER BY id"),
+            (
+                "id",
+                "WHERE created = {{date}} OR amount = {{decimal}} ORDER BY id",
+            ),
+            ("id", "WHERE created < {{date}} + INTERVAL 1 DAY"),
+            (
+                "id",
+                "WHERE state LIKE '%{{empty}}%' ORDER BY id LIMIT {{limit}}",
+            ),
+            ("id", "ORDER BY id LIMIT 1 OFFSET {{limit}}"),
+        ] {
+            let from = if rest.is_empty() {
+                String::new()
+            } else {
+                format!("FROM {TABLE} {rest}")
+            };
+            let [by_driver, by_server] = ["6 / '2' AS n, 'x=:a' AS s", MISREAD].map(|first| {
+                let sql = format!("SELECT {first}, {columns} {from}");
+                runtime()
+                    .block_on(run(query(&url, &sql, &vars, WriteMode::ReadOnly)))
+                    .map(|result| {
+                        // Not the types: MariaDB calls a text from a session variable LONG_BLOB.
+                        let names = result.columns.into_iter().map(|column| column.name);
+                        (names.collect::<Vec<_>>(), result.rows)
+                    })
+                    .map_err(|error| (error.message, error.details))
+            });
+            assert!(by_server.is_ok(), "{name}: {columns} {rest}: {by_server:?}");
+            assert_eq!(by_driver, by_server, "{name}: {columns} {rest}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_a_write_the_driver_misreads_when_it_commits_or_not_then_rows_follow() {
+    const TABLE: &str = "preman_live_misread_write";
+    const NOTE: &str = "it's \\ x=:b ? 🙂";
+    for (name, url) in mysql_family() {
+        seed(&url, TABLE);
+        let update = |write| {
+            let sql =
+                format!("UPDATE {TABLE} SET note = {{{{note}}}}, state = 'x=:a' WHERE id = 6/'3'");
+            runtime().block_on(run(query(&url, &sql, &[("note", NOTE)], write)))
+        };
+        let refused = update(WriteMode::ReadOnly).expect_err("a read-only request refuses it");
+        assert_eq!(refused.message, preman_sql::WRITE_REFUSED, "{name}");
+        for (write, stored) in [
+            (WriteMode::Rollback, json!([["refunded", null]])),
+            (WriteMode::Commit, json!([["x=:a", NOTE]])),
+        ] {
+            let result = update(write)
+                .unwrap_or_else(|error| panic!("{name}: {} {:?}", error.message, error.details));
+            assert_eq!(result.rows_affected, Some(1), "{name}: {write:?}");
+            let read = exec(
+                &url,
+                &format!("SELECT state, note FROM {TABLE} WHERE id = 2"),
+                WriteMode::ReadOnly,
+            );
+            assert_eq!(json!(read.rows), stored, "{name}: {write:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_live_servers_when_a_misread_query_runs_long_or_is_wrong_then_the_error_says_which() {
+    const TABLE: &str = "preman_live_misread_slow";
+    for (name, url) in mysql_family() {
+        seed(&url, TABLE);
+        let answer = |sql: &str, timeout_ms| {
+            let mut query = query(&url, sql, &[("v", "5")], WriteMode::Rollback);
+            query.settings.timeout_ms = timeout_ms;
+            runtime()
+                .block_on(run(query))
+                .expect_err("the query cannot run")
+        };
+        let slow = answer(
+            &format!(
+                "UPDATE {TABLE} SET state = 'x=:a', note = concat({{{{v}}}}, sleep(3)) WHERE id > 0/'2'"
+            ),
+            300,
+        );
+        assert_eq!(slow.exit_code, Exit::Transport, "{name}: {}", slow.message);
+        assert!(slow.message.contains("300 ms timeout"), "{name}: {slow:?}");
+        let missing = answer("SELECT 6/'2', 'x=:a', {{v}}, preman_nowhere", 0);
+        assert_eq!(missing.exit_code, Exit::Business, "{name}");
+        assert!(
+            missing.message.contains("preman_nowhere"),
+            "{name}: {missing:?}"
+        );
+        let named = answer("SELECT :a, {{v}}", 0);
+        assert_eq!(named.exit_code, Exit::Business, "{name}: {named:?}");
+        let own_mark = answer("SELECT ?, {{v}}", 0);
+        assert_eq!(own_mark.exit_code, Exit::Cli, "{name}: {own_mark:?}");
+    }
+}
+
 #[test]
 #[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
 fn given_live_servers_when_writes_roll_back_commit_or_hold_then_rows_follow() {
