@@ -12,6 +12,8 @@ use preman_workspace::request_file::RUNNABLE_KINDS;
 const HELP: &str = include_str!("../src/help.txt");
 /// The commands whose sub-commands stand in a help of their own.
 const OWN_HELP: [&str; 3] = ["connections", "flow", "mock"];
+/// The commands whose sub-commands stand in the help of preman itself.
+const IN_HELP: [&str; 2] = ["env", "protos"];
 
 /// Commands the skill leaves out, and why.
 const LEFT_OUT: [(&str, &str); 3] = [
@@ -53,6 +55,13 @@ fn usage<'a>(help: &'a str, prefix: &'a str) -> impl Iterator<Item = &'a str> {
 
 fn commands() -> BTreeSet<String> {
     let mut found: BTreeSet<String> = usage(HELP, "").map(str::to_owned).collect();
+    for command in IN_HELP {
+        let subs: Vec<String> = usage(HELP, &format!("{command} "))
+            .map(|sub| format!("{command} {sub}"))
+            .collect();
+        assert!(subs.len() > 1, "no sub-commands of {command}");
+        found.extend(subs);
+    }
     for command in OWN_HELP {
         let output = Command::new(env!("CARGO_BIN_EXE_preman"))
             .args([command, "--help"])
