@@ -45,6 +45,9 @@ it as the CLI does.
   the person: MCP is marked `new` in the list of settings, and replacing or removing the copy asks first. An
   update that fails is a warning in the log and a line in the agent's tab that says why. Opening the settings
   tries it again, so the line goes once the cause is gone.
+- **A yes counts only for what was asked.** The app sends the state its question described back with the answer, and
+  `install_over` and `remove_over` refuse when another one is in place. `force` alone would let a yes to removing a
+  link delete the folder that took its place meanwhile.
 
 The skill's examples are tested. `apps/cli/tests/skill_examples.rs` writes every YAML and proto block to one
 throwaway workspace and runs `preman list`, `preman lint --strict` and `preman protos --check` over it. It then runs

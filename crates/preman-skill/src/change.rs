@@ -59,16 +59,58 @@ pub enum Updated {
     Left(State),
 }
 
+/// What a person agreed to lose.
+#[derive(Clone, Copy)]
+enum Consent<'a> {
+    Nothing,
+    Anything,
+    /// Only what this describes.
+    To(&'a State),
+}
+
+impl Consent<'_> {
+    fn of(force: bool) -> Self {
+        if force { Self::Anything } else { Self::Nothing }
+    }
+
+    fn forces(self) -> bool {
+        !matches!(self, Self::Nothing)
+    }
+
+    /// The answer was about something that is not there any more.
+    fn is_stale(self, state: &State) -> bool {
+        matches!(self, Self::To(seen) if seen != state)
+    }
+}
+
 /// Puts `skill` at `place`. `force` replaces a copy the person changed, a folder preman did not
 /// write, a later version, and a link (the link itself, never what it points at). It does not
 /// override [`State::Blocked`].
 pub fn install(skill: &Skill, place: &Place, force: bool) -> Result<Installed, PremanError> {
+    install_with(skill, place, Consent::of(force))
+}
+
+/// [`install`] with `force`, for a front end that asked first: `seen` is the state its question was
+/// about. When another one is there now, it is refused, whatever it is.
+pub fn install_over(skill: &Skill, place: &Place, seen: &State) -> Result<Installed, PremanError> {
+    install_with(skill, place, Consent::To(seen))
+}
+
+fn install_with(
+    skill: &Skill,
+    place: &Place,
+    consent: Consent<'_>,
+) -> Result<Installed, PremanError> {
     let beside = Beside::of(place)?;
     if let Ok(state @ State::Blocked { .. }) = inspect(skill, place) {
         return Ok(Installed::Refused(state));
     }
     let _lock = beside.begin(skill)?;
     let state = inspect(skill, place)?;
+    if consent.is_stale(&state) {
+        return Ok(Installed::Refused(state));
+    }
+    let force = consent.forces();
     let replace = || beside.replace(skill, Some(skill));
     Ok(match state {
         State::Blocked { .. } => Installed::Refused(state),
@@ -117,6 +159,15 @@ pub fn update(skill: &Skill, place: &Place) -> Result<Updated, PremanError> {
 /// Takes `skill` away from `place` and leaves the files the person added. `force` also removes
 /// changed files, and a link (the link itself).
 pub fn remove(skill: &Skill, place: &Place, force: bool) -> Result<Removed, PremanError> {
+    remove_with(skill, place, Consent::of(force))
+}
+
+/// [`remove`] with `force`, for a front end that asked first, as [`install_over`] is to [`install`].
+pub fn remove_over(skill: &Skill, place: &Place, seen: &State) -> Result<Removed, PremanError> {
+    remove_with(skill, place, Consent::To(seen))
+}
+
+fn remove_with(skill: &Skill, place: &Place, consent: Consent<'_>) -> Result<Removed, PremanError> {
     let beside = Beside::of(place)?;
     match inspect(skill, place) {
         Ok(state @ State::Blocked { .. }) => return Ok(Removed::Refused(state)),
@@ -127,10 +178,13 @@ pub fn remove(skill: &Skill, place: &Place, force: bool) -> Result<Removed, Prem
     let state = inspect(skill, place)?;
     match state {
         State::NotInstalled => Ok(Removed::NotInstalled),
+        _ if consent.is_stale(&state) => Ok(Removed::Refused(state)),
         State::Installed | State::Older { .. } | State::Newer { .. } => Ok(Removed::Removed {
             kept: beside.replace(skill, None)?,
         }),
-        State::Changed { .. } | State::Foreign { .. } | State::Linked { .. } if force => {
+        State::Changed { .. } | State::Foreign { .. } | State::Linked { .. }
+            if consent.forces() =>
+        {
             Ok(Removed::Removed {
                 kept: beside.replace(skill, None)?,
             })

@@ -90,8 +90,11 @@ folder always stay. `preman skill` says when this preman has a newer skill than 
 When the skill's folder is a symbolic link, preman writes nothing through it and deletes nothing behind
 it. `--force` then replaces or removes the link, and what it points at stays as it was.
 
-The app asks before it replaces or removes such a copy. When it has a later skill than the one you
-changed, **MCP** in the list of settings is marked `new` and the agent's tab has **Update skill…**.
+The app asks before it replaces or removes any of these, and says what is lost. If the folder changes
+while the question is open, the answer does nothing and the tab shows what is there now. When the app has
+a later skill than the one you changed, **MCP** in the list of settings is marked `new` and the agent's
+tab has **Update skill…**. A folder preman did not write, or a link without this version's skill behind it,
+has **Install skill…** instead.
 
 ## Removing it
 

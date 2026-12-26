@@ -21,7 +21,7 @@ use protocol::mcp::{McpLive, McpSettings, McpStatus, McpUiAnswer};
 use protocol::mock::MockSettings;
 use protocol::scratch::ScratchList;
 use protocol::session::{CreateWorkspaceResult, DiagnosticsInfo, SessionSnapshot, SharedProtoRoot, WorkspaceHandle};
-use protocol::skill::SkillView;
+use protocol::skill::{SkillState, SkillView};
 use protocol::update::UpdateView;
 use protocol::{
     BodyMatch, BodyWindow, Catalog, CloudWorkspaceList, DialogAnswer, DialogAsk, EngineCall, EngineError,
@@ -367,16 +367,21 @@ pub enum SkillChange {
 #[derive(Serialize)]
 struct ChangeSkill<'a> {
     agent: &'a str,
-    force: bool,
+    asked: Option<&'a SkillState>,
 }
 
-/// The view as it stands after the change. `force`: the reader said yes to losing what they changed.
-pub async fn change_skill(change: SkillChange, agent: &str, force: bool) -> Result<SkillView, EngineError> {
+/// The view as it stands after the change. `asked` is what the reader was asked about and said yes
+/// to; the shell refuses when that is not what is there any more.
+pub async fn change_skill(
+    change: SkillChange,
+    agent: &str,
+    asked: Option<&SkillState>,
+) -> Result<SkillView, EngineError> {
     let command = match change {
         SkillChange::Install => "install_skill",
         SkillChange::Remove => "remove_skill",
     };
-    let args = to_js(&ChangeSkill { agent, force }).map_err(unreachable)?;
+    let args = to_js(&ChangeSkill { agent, asked }).map_err(unreachable)?;
     invoke_json(command, args).await
 }
 

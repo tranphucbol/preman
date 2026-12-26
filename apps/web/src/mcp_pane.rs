@@ -11,7 +11,7 @@ use crate::controls::{
     Button, CopyButton, CopyRead, Segment, Segmented, Switch, TabTrigger, Variant as ButtonVariant, tone_tag,
 };
 use crate::history_pane::{HistoryFeed, stamp};
-use crate::hooks::use_effect;
+use crate::hooks::{use_effect, use_future};
 use crate::model::history::{agent_name, outcome_tag, workspace_name};
 use crate::model::mcp::{Client, Transport, snippet};
 use crate::model::response::format_duration;
@@ -68,6 +68,8 @@ pub fn McpSection() -> Element {
     let failed = use_context::<ViewFailure>();
     let mut status = use_signal(|| None::<McpStatus>);
     let skills = use_context::<SkillStore>();
+    // Settings loaded it for the side list; a `preman skill` in a terminal may have changed it since.
+    use_future(move || skills.load());
     let mut chosen_client = use_signal(|| None::<Client>);
     let mut chosen_transport = use_signal(|| Transport::Http);
     let mut copied = use_signal(|| 0_u32);

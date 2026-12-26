@@ -5,7 +5,7 @@ use std::rc::Rc;
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use protocol::EngineError;
-use protocol::skill::SkillView;
+use protocol::skill::{SkillState, SkillView};
 
 use crate::bridge::{self, SkillChange};
 use crate::controls::{Button, Variant as ButtonVariant, path_breaks};
@@ -17,16 +17,23 @@ use crate::settings::ViewFailure;
 
 /// Held by Settings rather than by the MCP view: the side list says that an update waits for a word.
 #[derive(Clone, Copy)]
-pub struct SkillStore(Signal<Option<Result<SkillView, EngineError>>>);
+pub struct SkillStore {
+    shown: Signal<Option<Result<SkillView, EngineError>>>,
+    /// A change is under way, and may wait seconds for another preman.
+    busy: Signal<bool>,
+}
 
 impl SkillStore {
     pub fn new() -> Self {
-        Self(Signal::new(None))
+        Self {
+            shown: Signal::new(None),
+            busy: Signal::new(false),
+        }
     }
 
     /// The agent whose copy has an update that waits for the reader, if one does.
     pub fn waiting(self) -> Option<Client> {
-        match &*self.0.read() {
+        match &*self.shown.read() {
             Some(Ok(view)) => waiting(view),
             _ => None,
         }
@@ -35,9 +42,16 @@ impl SkillStore {
     /// Settings may have closed while the shell worked, so what it answers is kept only if the
     /// store is still there.
     fn keep(self, answer: Result<SkillView, EngineError>) {
-        let mut shown = self.0;
+        let mut shown = self.shown;
         if let Ok(mut shown) = shown.try_write() {
             *shown = Some(answer);
+        }
+    }
+
+    fn work(self, on: bool) {
+        let mut busy = self.busy;
+        if let Ok(mut busy) = busy.try_write() {
+            *busy = on;
         }
     }
 
@@ -45,8 +59,9 @@ impl SkillStore {
         self.keep(bridge::skill_view().await);
     }
 
-    async fn change(self, change: SkillChange, client: Client, force: bool, failed: ViewFailure) {
-        match bridge::change_skill(change, agent_id(client), force).await {
+    async fn change(self, change: SkillChange, client: Client, asked: Option<SkillState>, failed: ViewFailure) {
+        self.work(true);
+        match bridge::change_skill(change, agent_id(client), asked.as_ref()).await {
             Ok(view) => self.keep(Ok(view)),
             Err(error) => {
                 failed.fail(error);
@@ -54,6 +69,7 @@ impl SkillStore {
                 self.load().await;
             }
         }
+        self.work(false);
     }
 }
 
@@ -63,7 +79,7 @@ pub fn SkillRow(client: Client, on_act: EventHandler<()>) -> Element {
     let session = use_context::<SessionStore>();
     let failed = use_context::<ViewFailure>();
     let skills = use_context::<SkillStore>();
-    let row = match &*skills.0.read() {
+    let row = match &*skills.shown.read() {
         None => return rsx! {},
         Some(Err(error)) => {
             return rsx! {
@@ -80,20 +96,22 @@ pub fn SkillRow(client: Client, on_act: EventHandler<()>) -> Element {
     let act = move |change: SkillChange, question: Option<Question>| {
         on_act.call(());
         let Some(question) = question else {
-            spawn_forever(skills.change(change, client, false, failed));
+            spawn_forever(skills.change(change, client, None, failed));
             return;
         };
+        let about = question.about;
         session.ask(Ask::Confirm {
             title: question.title.to_owned(),
             body: question.body,
             submit: question.submit.to_owned(),
             on_confirm: Rc::new(move || {
-                spawn_forever(skills.change(change, client, true, failed));
+                spawn_forever(skills.change(change, client, Some(about.clone()), failed));
             }),
         });
     };
+    let busy = *skills.busy.read();
     let agents = row.agents;
-    let ask_update = row.ask_update;
+    let ask_install = row.ask_install;
     let ask_remove = row.ask_remove;
     rsx! {
         div { class: "border-t border-line pt-4",
@@ -103,21 +121,26 @@ pub fn SkillRow(client: Client, on_act: EventHandler<()>) -> Element {
                         Button {
                             id: "mcp-skill-install",
                             variant: ButtonVariant::Neutral,
-                            aria_label: "Install the skill for {agents}",
-                            onclick: move |_| act(SkillChange::Install, None),
-                            "Install skill"
+                            disabled: busy,
+                            aria_label: "Install skill for {agents}",
+                            onclick: {
+                                let question = ask_install.clone();
+                                move |_| act(SkillChange::Install, question.clone())
+                            },
+                            if ask_install.is_some() { "Install skill…" } else { "Install skill" }
                         }
                     },
                     Lead::Update => rsx! {
                         Button {
                             id: "mcp-skill-update",
                             variant: ButtonVariant::Neutral,
-                            aria_label: "Update the skill for {agents}",
+                            disabled: busy,
+                            aria_label: "Update skill for {agents}",
                             onclick: {
-                                let question = ask_update.clone();
+                                let question = ask_install.clone();
                                 move |_| act(SkillChange::Install, question.clone())
                             },
-                            if ask_update.is_some() { "Update skill…" } else { "Update skill" }
+                            if ask_install.is_some() { "Update skill…" } else { "Update skill" }
                         }
                     },
                     Lead::Installed => rsx! {
@@ -133,6 +156,7 @@ pub fn SkillRow(client: Client, on_act: EventHandler<()>) -> Element {
                         id: "mcp-skill-remove",
                         variant: ButtonVariant::Quiet,
                         tier: crate::controls::Tier::Content,
+                        disabled: busy,
                         aria_label: "Remove the skill for {agents}",
                         onclick: {
                             let question = ask_remove.clone();

@@ -31,6 +31,8 @@ pub struct Question {
     pub title: &'static str,
     pub body: String,
     pub submit: &'static str,
+    /// What the question describes. It goes back with the answer.
+    pub about: SkillState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,7 +41,8 @@ pub struct SkillRow {
     pub text: String,
     /// Whether there is a copy to remove.
     pub removable: bool,
-    pub ask_update: Option<Question>,
+    /// Asked before an install or an update.
+    pub ask_install: Option<Question>,
     pub ask_remove: Option<Question>,
     /// Every agent the buttons act for, for their accessible names.
     pub agents: String,
@@ -52,7 +55,7 @@ fn copy_of(view: &SkillView, client: Client) -> Option<&SkillCopy> {
 }
 
 fn update_waits(copy: &SkillCopy) -> bool {
-    copy.state == SkillState::Changed { update: true }
+    matches!(copy.state, SkillState::Changed { update: true, .. })
 }
 
 /// The first agent whose copy waits for the reader's word before it is updated.
@@ -63,12 +66,16 @@ pub fn waiting(view: &SkillView) -> Option<Client> {
 }
 
 /// `OpenCode, Cursor and Codex`.
+fn listed(words: &[&str]) -> String {
+    match words.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => words.concat(),
+    }
+}
+
 fn names(clients: &[Client]) -> String {
     let labels: Vec<&str> = clients.iter().map(|client| client.label()).collect();
-    match labels.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        _ => labels.concat(),
-    }
+    listed(&labels)
 }
 
 /// A line of an error, as a sentence of its own.
@@ -101,17 +108,33 @@ pub fn skill_row(view: &SkillView, client: Client) -> Option<SkillRow> {
     };
     let folder = &copy.folder;
     let changed = |act: &str| format!("{folder} was changed outside preman. {act} it{for_all} deletes those changes.");
+    let foreign = |act: &str, files: &[String]| {
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        let files = listed(&files);
+        format!(
+            "preman did not write {folder}. {act} the files named like the skill's, {files} included. All other files stay."
+        )
+    };
 
     let lead = match &copy.state {
-        SkillState::Missing | SkillState::Blocked { .. } => Lead::Install,
-        SkillState::Outdated | SkillState::Changed { update: true } => Lead::Update,
-        SkillState::Installed | SkillState::Changed { update: false } | SkillState::Linked { .. } => Lead::Installed,
+        SkillState::Missing
+        | SkillState::Blocked { .. }
+        | SkillState::Foreign { .. }
+        | SkillState::Linked { current: false, .. } => Lead::Install,
+        SkillState::Outdated | SkillState::Changed { update: true, .. } => Lead::Update,
+        SkillState::Installed
+        | SkillState::Changed { update: false, .. }
+        | SkillState::Linked { current: true, .. } => Lead::Installed,
     };
     let note = match &copy.state {
         SkillState::Missing if !found => Some(format!("{} was not found on this computer.", client.label())),
         SkillState::Missing | SkillState::Installed | SkillState::Outdated => None,
         SkillState::Changed { .. } => Some(format!("{this_copy} was changed outside preman.")),
-        SkillState::Linked { to } => Some(format!("{this_copy} is a link to {to}.")),
+        SkillState::Foreign { .. } => Some("There is a folder that preman did not write.".to_owned()),
+        SkillState::Linked { to, current: true } => Some(format!("{this_copy} is a link to {to}.")),
+        SkillState::Linked { to, current: false } => {
+            Some(format!("There is a link to {to}, without this version's skill."))
+        }
         SkillState::Blocked { reason } => Some(format!("It cannot be installed. {}", sentence(reason))),
     };
     let mut text = Vec::new();
@@ -127,29 +150,49 @@ pub fn skill_row(view: &SkillView, client: Client) -> Option<SkillRow> {
         text.extend(copy.failed.iter().map(|line| sentence(line)));
     }
 
-    let ask_update = (copy.state == SkillState::Changed { update: true }).then(|| Question {
-        title: "Replace this copy?",
-        body: changed("Updating"),
-        submit: "Replace",
-    });
+    let question = |title, body, submit| {
+        Some(Question {
+            title,
+            body,
+            submit,
+            about: copy.state.clone(),
+        })
+    };
+    let ask_install = match &copy.state {
+        SkillState::Changed { update: true, .. } => question("Replace this copy?", changed("Updating"), "Replace"),
+        SkillState::Foreign { files } => question(
+            "Install into this folder?",
+            foreign(&format!("Installing the skill{for_all} replaces"), files),
+            "Replace",
+        ),
+        SkillState::Linked { to, current: false } => question(
+            "Replace this link?",
+            format!(
+                "{folder} is a link to {to}. Installing the skill{for_all} replaces the link. What it leads to stays."
+            ),
+            "Replace",
+        ),
+        _ => None,
+    };
     let ask_remove = match &copy.state {
-        SkillState::Changed { .. } => Some(Question {
-            title: "Remove this copy?",
-            body: changed("Removing"),
-            submit: "Remove",
-        }),
-        SkillState::Linked { to } => Some(Question {
-            title: "Remove this link?",
-            body: format!("{folder} is a link to {to}. Removing it{for_all} leaves the files there."),
-            submit: "Remove",
-        }),
+        SkillState::Changed { .. } => question("Remove this copy?", changed("Removing"), "Remove"),
+        SkillState::Foreign { files } => question(
+            "Remove these files?",
+            foreign(&format!("Removing the skill{for_all} deletes"), files),
+            "Remove",
+        ),
+        SkillState::Linked { to, .. } => question(
+            "Remove this link?",
+            format!("{folder} is a link to {to}. Removing the link{for_all} leaves what it leads to."),
+            "Remove",
+        ),
         _ => None,
     };
     Some(SkillRow {
         lead,
         text: text.join(" "),
-        removable: lead != Lead::Install,
-        ask_update,
+        removable: !matches!(copy.state, SkillState::Missing | SkillState::Blocked { .. }),
+        ask_install,
         ask_remove,
         agents,
     })
@@ -230,12 +273,12 @@ mod tests {
 
     #[test]
     fn given_a_changed_copy_with_an_update_when_shown_then_both_actions_ask_and_name_the_folder() {
-        let state = SkillState::Changed { update: true };
+        let state = edited(true);
         let claude = row(&state, Client::ClaudeCode);
         assert_eq!(claude.lead, Lead::Update);
         assert_eq!(claude.text, "This copy was changed outside preman.");
         assert_eq!(
-            claude.ask_update.expect("a question").body,
+            claude.ask_install.expect("a question").body,
             format!("{CLAUDE_FOLDER} was changed outside preman. Updating it deletes those changes.")
         );
 
@@ -254,10 +297,25 @@ mod tests {
 
     #[test]
     fn given_a_changed_copy_without_an_update_when_shown_then_only_removing_asks() {
-        let claude = row(&SkillState::Changed { update: false }, Client::ClaudeCode);
+        let claude = row(&edited(false), Client::ClaudeCode);
         assert_eq!(claude.lead, Lead::Installed);
-        assert_eq!(claude.ask_update, None);
+        assert_eq!(claude.ask_install, None);
         assert!(claude.ask_remove.is_some());
+    }
+
+    fn edited(update: bool) -> SkillState {
+        SkillState::Changed {
+            version: "0.1.0".to_owned(),
+            files: vec!["SKILL.md".to_owned()],
+            update,
+        }
+    }
+
+    fn linked(current: bool) -> SkillState {
+        SkillState::Linked {
+            to: "~/dotfiles/skill".to_owned(),
+            current,
+        }
     }
 
     fn failed_row(state: &SkillState, lines: &[&str]) -> SkillRow {
@@ -278,7 +336,7 @@ mod tests {
             claude.text,
             "The last update failed. Cannot change ~/skills. Permission denied (os error 13)."
         );
-        assert_eq!(claude.ask_update, None);
+        assert_eq!(claude.ask_install, None);
     }
 
     #[test]
@@ -287,7 +345,7 @@ mod tests {
         assert_eq!(installed.lead, Lead::Installed);
         assert_eq!(installed.text, "The last update failed. Only it has: mine.md.");
 
-        let changed = failed_row(&SkillState::Changed { update: false }, &["only it has: mine.md"]);
+        let changed = failed_row(&edited(false), &["only it has: mine.md"]);
         assert_eq!(
             changed.text,
             "This copy was changed outside preman. The last update failed. Only it has: mine.md."
@@ -299,17 +357,58 @@ mod tests {
     }
 
     #[test]
-    fn given_a_link_when_shown_then_removing_it_says_what_stays() {
-        let linked = SkillState::Linked {
-            to: "~/dotfiles/skill".to_owned(),
-        };
-        let claude = row(&linked, Client::ClaudeCode);
+    fn given_a_link_to_the_skill_when_shown_then_removing_it_says_what_stays() {
+        let claude = row(&linked(true), Client::ClaudeCode);
         assert_eq!(claude.lead, Lead::Installed);
         assert_eq!(claude.text, "This copy is a link to ~/dotfiles/skill.");
+        assert_eq!(claude.ask_install, None);
         assert_eq!(
             claude.ask_remove.expect("a question").body,
-            format!("{CLAUDE_FOLDER} is a link to ~/dotfiles/skill. Removing it leaves the files there.")
+            format!("{CLAUDE_FOLDER} is a link to ~/dotfiles/skill. Removing the link leaves what it leads to.")
         );
+    }
+
+    #[test]
+    fn given_a_link_to_something_else_when_shown_then_there_is_no_tick_and_installing_asks() {
+        let claude = row(&linked(false), Client::ClaudeCode);
+        assert_eq!(claude.lead, Lead::Install);
+        assert_eq!(
+            claude.text,
+            "There is a link to ~/dotfiles/skill, without this version's skill."
+        );
+        assert!(claude.removable);
+        assert_eq!(
+            claude.ask_install.expect("a question").body,
+            format!(
+                "{CLAUDE_FOLDER} is a link to ~/dotfiles/skill. Installing the skill replaces the link. What it leads to stays."
+            )
+        );
+    }
+
+    #[test]
+    fn given_a_folder_preman_did_not_write_when_shown_then_it_says_so_and_both_actions_name_the_files() {
+        let state = SkillState::Foreign {
+            files: vec!["SKILL.md".to_owned(), "references/http.md".to_owned()],
+        };
+        let claude = row(&state, Client::ClaudeCode);
+        assert_eq!(claude.lead, Lead::Install);
+        assert_eq!(claude.text, "There is a folder that preman did not write.");
+        assert!(claude.removable);
+        let install = claude.ask_install.expect("a question");
+        assert_eq!(install.about, state);
+        assert_eq!(
+            install.body,
+            format!(
+                "preman did not write {CLAUDE_FOLDER}. Installing the skill replaces the files named like the skill's, SKILL.md and references/http.md included. All other files stay."
+            )
+        );
+        assert_eq!(
+            row(&state, Client::Codex).ask_remove.expect("a question").body,
+            format!(
+                "preman did not write {SHARED_FOLDER}. Removing the skill for OpenCode, Cursor and Codex deletes the files named like the skill's, SKILL.md and references/http.md included. All other files stay."
+            )
+        );
+        assert_eq!(waiting(&view(state, SkillState::Missing)), None);
     }
 
     #[test]
@@ -324,8 +423,8 @@ mod tests {
 
     #[test]
     fn given_a_changed_copy_when_asked_who_waits_then_only_an_update_counts() {
-        let update = SkillState::Changed { update: true };
-        let kept = SkillState::Changed { update: false };
+        let update = edited(true);
+        let kept = edited(false);
         assert_eq!(waiting(&view(update.clone(), update.clone())), Some(Client::ClaudeCode));
         assert_eq!(waiting(&view(kept.clone(), update)), Some(Client::OpenCode));
         assert_eq!(waiting(&view(kept, SkillState::Installed)), None);

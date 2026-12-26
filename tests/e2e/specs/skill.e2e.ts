@@ -1,5 +1,14 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -145,6 +154,19 @@ describe("the skill for coding agents", () => {
     expect(existsSync(home.claude)).toBe(false);
   });
 
+  it("givenTheFolderRemovedInATerminal_whenTheViewIsShownAgain_thenTheRowInstalls", async () => {
+    const home = new Home();
+    const browser = await start(home);
+    await openMcp(browser);
+    await browser.$("#mcp-skill-install").click();
+    await expect(browser.$("#mcp-skill-installed")).toBeDisplayed();
+
+    rmSync(home.claude, { recursive: true });
+    await browser.$("#settings-tab-history").click();
+    await openMcp(browser);
+    await expect(browser.$("#mcp-skill-install")).toBeDisplayed();
+  });
+
   it("givenOneOfTheThreeThatShareACopy_whenInstalled_thenTheOthersHaveItToo", async () => {
     const home = new Home();
     mkdirSync(join(home.root, ".codex"));
@@ -154,7 +176,7 @@ describe("the skill for coding agents", () => {
     await expect(browser.$("#mcp-skill-text")).toHaveText(
       "Teaches the agent to write and update preman requests. Works with the server off. OpenCode and Cursor use the same copy.",
     );
-    await expect(browser.$("#mcp-skill-install")).toHaveAttribute("aria-label", `Install the skill for ${SHARED}`);
+    await expect(browser.$("#mcp-skill-install")).toHaveAttribute("aria-label", `Install skill for ${SHARED}`);
     await shoot(browser, "missing-shared");
     await browser.$("#mcp-skill-install").click();
     await expect(browser.$("#mcp-skill-installed")).toBeDisplayed();
@@ -254,6 +276,55 @@ describe("the skill for coding agents", () => {
     expect(existsSync(home.claude)).toBe(false);
   });
 
+  it("givenAFolderPremanDidNotWrite_whenInstalled_thenItAsksAndKeepsTheOtherFiles", async () => {
+    const home = new Home();
+    mkdirSync(home.claude, { recursive: true });
+    edit(home.claude);
+    writeFileSync(join(home.claude, "mine.md"), EDIT);
+    const browser = await start(home);
+    await openMcp(browser);
+
+    await expect(browser.$("#mcp-skill-installed")).not.toExist();
+    await expect(browser.$("#mcp-skill-install")).toHaveText("Install skill…");
+    await expect(browser.$("#mcp-skill-text")).toHaveText("There is a folder that preman did not write.");
+    await expect(browser.$("#mcp-skill-remove")).toHaveText("Remove…");
+    await shoot(browser, "foreign");
+
+    await ask(browser, "#mcp-skill-install", "Install into this folder?");
+    await expect(browser.$("#ask-dialog")).toHaveText(
+      expect.stringContaining("replaces the files named like the skill's, SKILL.md included. All other files stay."),
+    );
+    await shoot(browser, "foreign-question");
+    await browser.$("#ask-submit").click();
+    await expect(browser.$("#mcp-skill-installed")).toBeDisplayed();
+    expect(text(home.claude)).toContain(`name: ${SKILL}`);
+    expect(readFileSync(join(home.claude, "mine.md"), "utf8")).toBe(EDIT);
+  });
+
+  it("givenALinkThatBecameAFolder_whenTheAnswerIsYes_thenTheFolderStaysAndTheRowIsNew", async () => {
+    const home = new Home();
+    const elsewhere = join(home.root, "elsewhere");
+    mkdirSync(elsewhere);
+    mkdirSync(dirname(home.claude), { recursive: true });
+    symlinkSync(elsewhere, home.claude);
+    const browser = await start(home);
+    await openMcp(browser);
+    await expect(browser.$("#mcp-skill-text")).toHaveText(
+      "There is a link to ~/elsewhere, without this version's skill.",
+    );
+    await ask(browser, "#mcp-skill-remove", "Remove this link?");
+
+    unlinkSync(home.claude);
+    mkdirSync(home.claude);
+    edit(home.claude);
+    await browser.$("#ask-submit").click();
+    await expect(browser.$("#settings-failure-banner")).toHaveText(
+      expect.stringContaining("changed after the question was asked"),
+    );
+    await expect(browser.$("#mcp-skill-text")).toHaveText("There is a folder that preman did not write.");
+    expect(text(home.claude)).toBe(EDIT);
+  });
+
   it("givenAFileWhereTheFolderGoes_whenInstalled_thenTheBannerSaysWhyAndTheRowStays", async () => {
     const home = new Home();
     mkdirSync(dirname(home.claude), { recursive: true });
@@ -266,6 +337,7 @@ describe("the skill for coding agents", () => {
     await expect(browser.$("#settings-failure-banner")).toHaveText(
       expect.stringContaining(`Could not install the skill for ${CLAUDE}`),
     );
+    await expect(browser.$("#settings-failure-banner")).toHaveText(expect.stringContaining("it is a file"));
     await expect(browser.$("#mcp-skill-install")).toBeDisplayed();
     expect(readFileSync(home.claude, "utf8")).toBe(EDIT);
     await shoot(browser, "failed");

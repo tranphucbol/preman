@@ -29,6 +29,8 @@ pub struct SkillAgent {
     pub found: bool,
 }
 
+/// The page sends the state back with the answer to a question about it, so every field a question
+/// speaks of, or would have to speak of, is here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SkillState {
@@ -37,14 +39,22 @@ pub enum SkillState {
     /// Untouched and older than the app. The app updates such a copy when it starts, so it is seen
     /// only when that failed, or when something put an older copy there since.
     Outdated,
-    /// Not what preman wrote, so it is the person's. `update`: the app has a later skill than the
-    /// one the copy started from.
+    /// Written by preman `version`, and then `files` were changed. `update`: the app has a later
+    /// skill than the one the copy started from.
     Changed {
+        version: String,
+        files: Vec<String>,
         update: bool,
     },
-    /// The folder is a symbolic link, which preman does not write through.
+    /// preman did not write the folder. `files` are named like the skill's and hold something else.
+    Foreign {
+        files: Vec<String>,
+    },
+    /// The folder is a symbolic link, which preman does not write through. `current`: the app's
+    /// skill is behind it.
     Linked {
         to: String,
+        current: bool,
     },
     /// The skill cannot go there.
     Blocked {
@@ -63,14 +73,25 @@ mod tests {
             (SkillState::Installed, r#"{"kind":"installed"}"#),
             (SkillState::Outdated, r#"{"kind":"outdated"}"#),
             (
-                SkillState::Changed { update: true },
-                r#"{"kind":"changed","update":true}"#,
+                SkillState::Changed {
+                    version: "0.1.0".to_owned(),
+                    files: vec!["SKILL.md".to_owned()],
+                    update: true,
+                },
+                r#"{"kind":"changed","version":"0.1.0","files":["SKILL.md"],"update":true}"#,
+            ),
+            (
+                SkillState::Foreign {
+                    files: vec!["SKILL.md".to_owned()],
+                },
+                r#"{"kind":"foreign","files":["SKILL.md"]}"#,
             ),
             (
                 SkillState::Linked {
                     to: "~/skills".to_owned(),
+                    current: false,
                 },
-                r#"{"kind":"linked","to":"~/skills"}"#,
+                r#"{"kind":"linked","to":"~/skills","current":false}"#,
             ),
             (
                 SkillState::Blocked {
