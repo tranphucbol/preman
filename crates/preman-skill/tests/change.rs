@@ -730,22 +730,116 @@ fn given_a_saved_old_folder_whose_files_are_all_in_place_when_anything_runs_then
 }
 
 #[cfg(windows)]
-#[test]
-fn given_a_file_named_like_the_lock_when_anything_runs_then_it_is_named_and_stays() {
-    let home = home();
-    home.install(&first());
-    let lock = home.dir().with_file_name(".preman-skill.lock");
-    fs::write(&lock, "mine\n").unwrap();
-    let error = update(&second(), &home.place).unwrap_err();
-    let details = error.details.join("\n");
-    assert!(details.contains(".preman-skill.lock"), "{details}");
-    assert_eq!(fs::read_to_string(&lock).unwrap(), "mine\n");
-    fs::remove_file(&lock).unwrap();
-    assert!(matches!(
-        update(&second(), &home.place).unwrap(),
-        Updated::Updated { .. }
-    ));
-    assert!(!lock.exists());
+mod windows_lock {
+    use std::os::windows::fs::{OpenOptionsExt, symlink_dir, symlink_file};
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn lock_of(home: &Home) -> PathBuf {
+        home.dir().with_file_name(".preman-skill.lock")
+    }
+
+    fn assert_updates(home: &Home) {
+        assert!(matches!(
+            update(&second(), &home.place).unwrap(),
+            Updated::Updated { .. }
+        ));
+    }
+
+    #[test]
+    fn given_a_lock_left_by_a_power_cut_when_installing_then_it_works_and_the_lock_goes() {
+        let home = home();
+        fs::create_dir_all(home.dir().parent().unwrap()).unwrap();
+        fs::write(lock_of(&home), "").unwrap();
+        home.install(&first());
+        assert_eq!(home.read("SKILL.md"), "one\n");
+        home.assert_no_leftovers();
+    }
+
+    #[test]
+    fn given_a_link_named_like_the_lock_when_updating_then_it_and_its_target_stay() {
+        for text in ["", "mine\n"] {
+            let home = home();
+            home.install(&first());
+            let target = home.root.path().join("mine");
+            fs::write(&target, text).unwrap();
+            symlink_file(&target, lock_of(&home)).unwrap();
+            assert_updates(&home);
+            assert_eq!(fs::read_to_string(&target).unwrap(), text);
+            assert_eq!(fs::read_link(lock_of(&home)).unwrap(), target);
+        }
+    }
+
+    #[test]
+    fn given_a_dangling_link_named_like_the_lock_when_updating_then_no_target_is_made() {
+        let home = home();
+        home.install(&first());
+        let target = home.root.path().join("absent");
+        symlink_file(&target, lock_of(&home)).unwrap();
+        assert_updates(&home);
+        assert!(!target.exists());
+        assert_eq!(fs::read_link(lock_of(&home)).unwrap(), target);
+    }
+
+    #[test]
+    fn given_a_persons_file_named_like_the_lock_when_updating_then_it_stays() {
+        let home = home();
+        home.install(&first());
+        fs::write(lock_of(&home), "mine\n").unwrap();
+        assert_updates(&home);
+        assert_eq!(fs::read_to_string(lock_of(&home)).unwrap(), "mine\n");
+    }
+
+    #[test]
+    fn given_a_folder_named_like_the_lock_when_updating_then_it_is_named_and_stays() {
+        let home = home();
+        home.install(&first());
+        let target = home.root.path().join("folder");
+        for linked in [false, true] {
+            fs::create_dir_all(&target).unwrap();
+            fs::write(target.join("mine.md"), "mine\n").unwrap();
+            if linked {
+                symlink_dir(&target, lock_of(&home)).unwrap();
+            } else {
+                fs::rename(&target, lock_of(&home)).unwrap();
+            }
+            let error = update(&second(), &home.place).unwrap_err();
+            let details = error.details.join("\n");
+            assert!(details.contains(".preman-skill.lock"), "{details}");
+            assert!(details.ends_with("nothing in it was changed"), "{details}");
+            let mine = lock_of(&home).join("mine.md");
+            assert_eq!(fs::read_to_string(mine).unwrap(), "mine\n");
+            assert_eq!(home.read("SKILL.md"), "one\n");
+            if !linked {
+                fs::remove_dir_all(lock_of(&home)).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn given_a_held_lock_when_updating_then_the_error_says_who_and_nothing_changes() {
+        for text in ["", "mine\n"] {
+            let home = home();
+            home.install(&first());
+            fs::write(lock_of(&home), text).unwrap();
+            let held = fs::File::options()
+                .write(true)
+                .share_mode(0)
+                .open(lock_of(&home))
+                .unwrap();
+            let error = update(&second(), &home.place).unwrap_err();
+            let details = error.details.join("\n");
+            assert!(
+                details.contains("another preman is changing it"),
+                "{details}"
+            );
+            assert!(details.ends_with("nothing in it was changed"), "{details}");
+            assert_eq!(home.read("SKILL.md"), "one\n");
+            drop(held);
+            assert_updates(&home);
+        }
+    }
 }
 
 #[cfg(unix)]

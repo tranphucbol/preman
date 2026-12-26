@@ -31,8 +31,9 @@ it as the CLI does.
   new folder as well. Otherwise the change stops and names the folder and the files.
 - **One preman at a time changes a folder.** To a second one, a swap under way looks like a crash to clean up
   after. A lock the system releases when its holder ends keeps them apart: on the `skills` folder itself, and on
-  Windows, which locks no folders, on a file that is gone when it is closed. That file is always a new one, because
-  closing it deletes it. After three seconds of waiting it is an error.
+  Windows, which locks no folders, on a file that is gone when it is closed. One that a power cut left is empty
+  and is used again. A link or a person's file of that name is held as it is, never followed and never deleted.
+  After three seconds of waiting it is an error.
 - **A second call only updates.** The desktop app updates an untouched older copy by itself when it starts, and
   `update` is for that: it never installs where nothing was, never forces, and in every state but an older
   copy it leaves the skill as it is. `install` would bring back a skill the person removed.
@@ -75,7 +76,6 @@ Rejected:
 - A change to the request files or to a command has to change the skill in the same pull request. The test
   catches an example that stops working and a command that is gone. It cannot catch a wrong sentence, or a new
   feature the skill does not mention.
-- After a power cut on Windows the lock's file can stay behind. The error names it, and a person deletes it.
 - A file the person saves into the skill folder during the swap itself, a few milliseconds, can be lost.
 - Codex, Cursor and OpenCode cannot be told apart once installed. Removing the skill for one removes it for all
   three, and the output names them.
