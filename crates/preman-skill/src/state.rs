@@ -1,4 +1,7 @@
 //! What is at an agent's skill folder now.
+//!
+//! Whether a file of the skill is there is asked of the disk, path by path, and never of a list of
+//! names: to many disks `skill.md` is `SKILL.md`, and the two spellings differ in a list.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, FileType};
@@ -40,7 +43,8 @@ pub enum State {
         /// without that, there is nothing to offer the person who changed it.
         update: bool,
     },
-    /// preman did not write the folder, and `files` in it differ from the skill's.
+    /// preman did not write the folder, and `files` in it are not the skill's. The manifest is one
+    /// of them when something else is in its place.
     Foreign {
         files: Vec<String>,
     },
@@ -65,7 +69,7 @@ pub(crate) struct Manifest {
 /// What a folder holds, read once.
 pub(crate) struct Folder {
     pub manifest: Option<Manifest>,
-    /// Every file and symlink, by its `/` path; not the manifest.
+    /// Every file and symlink, by its `/` path as the disk lists it.
     pub entries: BTreeMap<String, Entry>,
 }
 
@@ -95,10 +99,12 @@ impl Folder {
         if let Some(manifest) = &self.manifest {
             managed.extend(manifest.files.keys().cloned());
         }
+        managed.insert(MANIFEST_FILE.to_owned());
         managed
     }
 
-    /// The files the person added.
+    /// The files that are not preman's by name. One may still be a file of preman's under another
+    /// spelling, which only the disk can say.
     pub fn added(&self, skill: &Skill) -> Vec<String> {
         let managed = self.managed(skill);
         self.entries
@@ -109,7 +115,7 @@ impl Folder {
     }
 }
 
-fn is_litter(path: &str) -> bool {
+pub(crate) fn is_litter(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     LITTER.contains(&name)
 }
@@ -123,8 +129,7 @@ pub fn inspect(skill: &Skill, place: &Place) -> Result<State, PremanError> {
         None => Ok(State::NotInstalled),
         Some(kind) if kind.is_symlink() => Ok(State::Linked {
             to: fs::read_link(&place.dir).map_err(|error| cannot_read(&place.dir, &error))?,
-            // A link that leads nowhere is not current, and is no error either.
-            current: place.dir.is_dir() && inspect_folder(skill, &place.dir)? == State::Installed,
+            current: holds(skill, &place.dir),
         }),
         Some(kind) if kind.is_dir() => inspect_folder(skill, &place.dir),
         Some(_) => Ok(State::Blocked {
@@ -134,25 +139,47 @@ pub fn inspect(skill: &Skill, place: &Place) -> Result<State, PremanError> {
     }
 }
 
+/// Whether every file of the skill is behind a link. Only those are read: the rest may be large, or
+/// closed to preman, and is nobody's question.
+fn holds(skill: &Skill, dir: &Path) -> bool {
+    skill.hashes().iter().all(|(path, expected)| {
+        matches!(entry_at(dir, path), Ok(Some(Entry::File)))
+            && hash_file(&dir.join(path)).is_ok_and(|found| found == *expected)
+    })
+}
+
 fn inspect_folder(skill: &Skill, dir: &Path) -> Result<State, PremanError> {
     if let Some(blocked) = blocked_inside(skill, dir)? {
         return Ok(blocked);
     }
     let folder = read_folder(dir)?;
     let shipped = skill.hashes();
+    // By path, what is there: a file's hash, or `None` for a link and the like.
     let mut on_disk = BTreeMap::new();
     for path in folder.managed(skill) {
-        if folder.entries.get(&path) == Some(&Entry::File) {
-            on_disk.insert(path.clone(), hash_file(&dir.join(&path))?);
-        }
+        let found = match entry_at(dir, &path)? {
+            None => continue,
+            Some(Entry::File) => Some(hash_file(&dir.join(&path))?),
+            Some(Entry::Link | Entry::Other) => None,
+        };
+        on_disk.insert(path, found);
     }
-    let differs = |path: &String, expected: &String| on_disk.get(path) != Some(expected);
-    let present = |path: &String| folder.entries.contains_key(path);
+    let holds = |path: &String, expected: Option<&String>| {
+        expected.is_some() && on_disk.get(path).and_then(Option::as_ref) == expected
+    };
+    let differs = |path: &String, expected: &String| !holds(path, Some(expected));
+    let present = |path: &String| on_disk.contains_key(path);
     // In the way of a file this build ships, and not what it ships.
     let in_the_way = |path: &String| present(path) && differs(path, &shipped[path]);
 
     let Some(manifest) = &folder.manifest else {
-        let files: Vec<String> = shipped.keys().filter(|p| in_the_way(p)).cloned().collect();
+        let manifest = MANIFEST_FILE.to_owned();
+        let files: Vec<String> = shipped
+            .keys()
+            .filter(|path| in_the_way(path))
+            .chain(Some(&manifest).filter(|path| present(path)))
+            .cloned()
+            .collect();
         return Ok(if !files.is_empty() {
             State::Foreign { files }
         } else if shipped.keys().all(present) {
@@ -161,8 +188,7 @@ fn inspect_folder(skill: &Skill, dir: &Path) -> Result<State, PremanError> {
             State::NotInstalled
         });
     };
-    let matches_shipped =
-        |path: &String| on_disk.contains_key(path) && on_disk.get(path) == shipped.get(path);
+    let matches_shipped = |path: &String| holds(path, shipped.get(path));
     let left_over = |path: &String| !shipped.contains_key(path) && present(path);
     if shipped.keys().all(matches_shipped) && !manifest.files.keys().any(left_over) {
         return Ok(State::Installed);
@@ -271,7 +297,7 @@ fn blocked_inside(skill: &Skill, dir: &Path) -> Result<Option<State>, PremanErro
 pub(crate) fn read_folder(dir: &Path) -> Result<Folder, PremanError> {
     let mut entries = BTreeMap::new();
     collect(dir, "", &mut entries)?;
-    let manifest = match entries.remove(MANIFEST_FILE) {
+    let manifest = match entry_at(dir, MANIFEST_FILE)? {
         Some(Entry::File) => {
             let file = dir.join(MANIFEST_FILE);
             read_manifest(&fs::read(&file).map_err(|error| cannot_read(&file, &error))?)
@@ -300,8 +326,8 @@ fn collect(
     Ok(())
 }
 
-/// A manifest that does not parse, or names a file outside its folder, is none: nothing it says is
-/// ever used to delete.
+/// A manifest that does not parse, or names a file outside its folder, is none, but some other file
+/// in its place.
 fn read_manifest(bytes: &[u8]) -> Option<Manifest> {
     let manifest: Manifest = serde_json::from_slice(bytes).ok()?;
     let inside = |path: &String| {
@@ -314,10 +340,24 @@ fn read_manifest(bytes: &[u8]) -> Option<Manifest> {
     manifest.files.keys().all(inside).then_some(manifest)
 }
 
-fn hash_file(file: &Path) -> Result<String, PremanError> {
+pub(crate) fn hash_file(file: &Path) -> Result<String, PremanError> {
     Ok(hash(
         &fs::read(file).map_err(|error| cannot_read(file, &error))?,
     ))
+}
+
+/// What the disk has at `path` in `dir`, under whatever spelling. No link is followed on the way,
+/// and a folder is not a file of anybody's.
+pub(crate) fn entry_at(dir: &Path, path: &str) -> Result<Option<Entry>, PremanError> {
+    let file = dir.join(path);
+    for folder in file.ancestors().skip(1).take_while(|folder| *folder != dir) {
+        if !kind_of(folder)?.is_some_and(|kind| kind.is_dir()) {
+            return Ok(None);
+        }
+    }
+    Ok(kind_of(&file)?
+        .filter(|kind| !kind.is_dir())
+        .map(Entry::from))
 }
 
 /// What is at `path` itself, a link not followed.

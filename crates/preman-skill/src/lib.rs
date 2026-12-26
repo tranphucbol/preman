@@ -2,9 +2,9 @@
 //!
 //! A front end asks three things: which agents this machine has ([`Machine::found`]), what is at
 //! the folder each of them reads ([`places`], [`inspect`]), and to change it ([`install`],
-//! [`remove`], and [`update`] for a front end that does it unasked). A folder that holds anything a person could lose is an [`Installed::Refused`] or a
-//! [`Removed::Refused`] carrying the [`State`], and the front end words it; only a disk that says
-//! no is an error.
+//! [`remove`], and [`update`] for a front end that does it unasked). A folder that holds anything a
+//! person could lose is an [`Installed::Refused`] or a [`Removed::Refused`] carrying the [`State`],
+//! and the front end words it; only a disk that says no is an error.
 
 mod agent;
 mod change;

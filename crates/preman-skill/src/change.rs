@@ -6,12 +6,15 @@
 //! [`Beside::old`], and the next install or removal puts it back first. A folder on its way out is
 //! under [`Beside::gone`] instead, because half of a deleted folder must never come back.
 //!
+//! Every file is written as a new one, in a folder this process just made. So nothing that was there
+//! is written over, by whatever spelling the disk takes for the same name, and no link is followed.
+//!
 //! One process at a time does this to a folder: to a second one, a swap that is under way looks
 //! like one that was killed. A look before the lock is taken may meet such a swap, so only its
 //! clear answers count; everything else is looked at again under the lock.
 
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use preman_errors::PremanError;
@@ -20,7 +23,8 @@ use crate::agent::Place;
 use crate::lock::Lock;
 use crate::skill::Skill;
 use crate::state::{
-    Entry, Folder, MANIFEST_FILE, Manifest, State, inspect, is_absent, kind_of, read_folder,
+    Entry, Folder, MANIFEST_FILE, Manifest, State, entry_at, hash_file, inspect, is_absent,
+    is_litter, kind_of, read_folder,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +67,7 @@ pub fn install(skill: &Skill, place: &Place, force: bool) -> Result<Installed, P
     if let Ok(state @ State::Blocked { .. }) = inspect(skill, place) {
         return Ok(Installed::Refused(state));
     }
-    let _lock = beside.begin()?;
+    let _lock = beside.begin(skill)?;
     let state = inspect(skill, place)?;
     let replace = || beside.replace(skill, Some(skill));
     Ok(match state {
@@ -100,7 +104,7 @@ pub fn update(skill: &Skill, place: &Place) -> Result<Updated, PremanError> {
         Ok(state) if !beside.unfinished() => return Ok(Updated::Left(state)),
         _ => {}
     }
-    let _lock = beside.begin()?;
+    let _lock = beside.begin(skill)?;
     Ok(match inspect(skill, place)? {
         State::Older { version } => Updated::Updated {
             from: version,
@@ -119,7 +123,7 @@ pub fn remove(skill: &Skill, place: &Place, force: bool) -> Result<Removed, Prem
         Ok(State::NotInstalled) if !beside.unfinished() => return Ok(Removed::NotInstalled),
         _ => {}
     }
-    let _lock = beside.begin()?;
+    let _lock = beside.begin(skill)?;
     let state = inspect(skill, place)?;
     match state {
         State::NotInstalled => Ok(Removed::NotInstalled),
@@ -173,27 +177,81 @@ impl<'a> Beside<'a> {
 
     /// Waits for its turn, and finishes what a killed process left. The folder is this process's
     /// until the lock is dropped.
-    fn begin(&self) -> Result<Lock, PremanError> {
-        let begun = || {
+    fn begin(&self, skill: &Skill) -> Result<Lock, PremanError> {
+        let locked = || {
             fs::create_dir_all(self.parent)?;
-            let lock = Lock::take(self.parent)?;
-            self.recover()?;
-            Ok(lock)
+            Lock::take(self.parent)
         };
-        begun().map_err(|error| self.failed(&error))
+        let lock = locked().map_err(|error| self.failed([error.to_string()]))?;
+        self.recover(skill)?;
+        Ok(lock)
     }
 
-    /// The old folder goes back, unless a new one is in place.
-    fn recover(&self) -> io::Result<()> {
-        delete(&self.gone)?;
-        delete(&self.new)?;
-        if fs::symlink_metadata(self.dir).is_ok() {
-            return delete(&self.old);
+    /// The old folder goes back, unless another one is in place. Then it goes for good, but not with
+    /// a file that is nowhere else: the folder in place may be another tool's.
+    fn recover(&self, skill: &Skill) -> Result<(), PremanError> {
+        self.clear(&self.gone)?;
+        self.clear(&self.new)?;
+        if kind_of(&self.old)?.is_none() {
+            return Ok(());
         }
-        match fs::rename(&self.old, self.dir) {
-            Err(error) if is_absent(&error) => Ok(()),
-            done => done,
+        let done = if kind_of(self.dir)?.is_none() {
+            fs::rename(&self.old, self.dir)
+        } else {
+            let only_there = self.only_in_old(skill)?;
+            if !only_there.is_empty() {
+                return Err(self.failed([
+                    format!(
+                        "{} is from a change that was cut short, and only it has: {}",
+                        self.old.display(),
+                        only_there.join(", ")
+                    ),
+                    "move what you need out of it and delete it, then try again".into(),
+                ]));
+            }
+            fs::rename(&self.old, &self.gone)
+        };
+        done.map_err(|error| self.failed([error.to_string()]))?;
+        self.clear(&self.gone)
+    }
+
+    /// The files in the saved old folder that preman did not write and the folder in place does not
+    /// have as well.
+    fn only_in_old(&self, skill: &Skill) -> Result<Vec<String>, PremanError> {
+        if !kind_of(&self.old)?.is_some_and(|kind| kind.is_dir()) {
+            return Ok(vec!["what it is itself".into()]);
         }
+        let folder = read_folder(&self.old)?;
+        let shipped = skill.hashes();
+        let written = |path: &String, hash: &String| {
+            let listed = folder.manifest.as_ref().and_then(|m| m.files.get(path));
+            listed == Some(hash) || shipped.get(path) == Some(hash)
+        };
+        let mut only = Vec::new();
+        for (path, entry) in &folder.entries {
+            if is_litter(path) || (path == MANIFEST_FILE && folder.manifest.is_some()) {
+                continue;
+            }
+            let (old, new) = (self.old.join(path), self.dir.join(path));
+            let same_kind = entry_at(self.dir, path)? == Some(*entry);
+            let safe = match entry {
+                Entry::File => {
+                    let hash = hash_file(&old)?;
+                    written(path, &hash) || same_kind && hash_file(&new)? == hash
+                }
+                Entry::Link => same_kind && fs::read_link(old).ok() == fs::read_link(new).ok(),
+                Entry::Other => false,
+            };
+            if !safe {
+                only.push(path.clone());
+            }
+        }
+        Ok(only)
+    }
+
+    fn clear(&self, path: &Path) -> Result<(), PremanError> {
+        delete(path)
+            .map_err(|error| self.failed([format!("cannot delete {}: {error}", path.display())]))
     }
 
     /// Swaps the folder for one that holds `next` and the files the person added, or for nothing
@@ -204,92 +262,145 @@ impl<'a> Beside<'a> {
             Some(kind) if kind.is_dir() => Some(read_folder(self.dir)?),
             _ => None,
         };
-        let kept = current
-            .as_ref()
-            .map(|folder| folder.added(skill))
-            .unwrap_or_default();
         let swapped = self
-            .build(next, current.as_ref(), &kept)
-            .and_then(|()| self.swap(kind.is_some(), next.is_some() || !kept.is_empty()));
+            .build(skill, next, current.as_ref())
+            .map_err(|error| self.failed([error.to_string()]))
+            .and_then(|kept| {
+                self.swap(kind.is_some(), next.is_some() || !kept.is_empty())?;
+                Ok(kept)
+            });
         if swapped.is_err() {
             // The failure is already the news; what is left has a dot name no agent reads.
             let _ = delete(&self.new);
         }
-        swapped.map_err(|error| self.failed(&error))?;
-        Ok(kept)
+        swapped
     }
 
+    /// Fills the new folder. What preman writes comes first, so that a file of the current folder
+    /// whose name is then taken is known for what it is: that same file, spelled another way. The
+    /// person's own file is only there when `force` was given, because [`inspect`] names it.
     fn build(
         &self,
+        skill: &Skill,
         next: Option<&Skill>,
         current: Option<&Folder>,
-        kept: &[String],
-    ) -> io::Result<()> {
+    ) -> io::Result<Vec<String>> {
         fs::create_dir(&self.new)?;
-        for path in kept {
-            let target = self.target(path)?;
-            match current.and_then(|folder| folder.entries.get(path)) {
-                Some(Entry::Link) => copy_link(&self.dir.join(path), &target)?,
-                Some(Entry::File) => {
-                    fs::copy(self.dir.join(path), target)?;
+        if let Some(next) = next {
+            for (path, text) in next.files() {
+                write_new(&self.target(path)?, text)?;
+            }
+            let manifest = Manifest {
+                version: next.version.clone(),
+                files: next.hashes(),
+            };
+            let text = serde_json::to_string_pretty(&manifest)?;
+            write_new(&self.new.join(MANIFEST_FILE), &format!("{text}\n"))?;
+        }
+        let Some(current) = current else {
+            return Ok(Vec::new());
+        };
+
+        // A name that goes is held by an empty file meanwhile, for the same reason.
+        let mut held = Vec::new();
+        for path in current.managed(skill) {
+            let respelled = !current.entries.contains_key(&path)
+                && entry_at(self.dir, &path).is_ok_and(|entry| entry.is_some());
+            if respelled {
+                let target = self.target(&path)?;
+                if fs::symlink_metadata(&target).is_err() {
+                    write_new(&target, "")?;
+                    held.push(target);
                 }
+            }
+        }
+        let mut kept = Vec::new();
+        for path in current.added(skill) {
+            let target = self.target(&path)?;
+            if fs::symlink_metadata(&target).is_ok() {
+                continue;
+            }
+            match current.entries.get(&path) {
+                Some(Entry::Link) => copy_link(&self.dir.join(&path), &target)?,
+                Some(Entry::File) => drop(fs::copy(self.dir.join(&path), target)?),
                 _ => {
                     return Err(io::Error::other(format!(
                         "{path} is not a file preman can keep"
                     )));
                 }
             }
+            kept.push(path);
         }
-        let Some(next) = next else { return Ok(()) };
-        for (path, text) in next.files() {
-            fs::write(self.target(path)?, text)?;
+        for file in held {
+            fs::remove_file(&file)?;
+            // A folder made for it goes too; one that holds anything else does not.
+            for folder in file.ancestors().skip(1).take_while(|dir| *dir != self.new) {
+                if fs::remove_dir(folder).is_err() {
+                    break;
+                }
+            }
         }
-        let manifest = Manifest {
-            version: next.version.clone(),
-            files: next.hashes(),
-        };
-        let mut text = serde_json::to_string_pretty(&manifest)?;
-        text.push('\n');
-        fs::write(self.new.join(MANIFEST_FILE), text)
+        Ok(kept)
     }
 
-    /// Where `path` goes in the new folder, its own folder made.
+    /// Where `path` goes in the new folder, its own folder made and none of it a link.
     fn target(&self, path: &str) -> io::Result<PathBuf> {
         let target = self.new.join(path);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
+        let mut folders: Vec<&Path> = target
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| *dir != self.new)
+            .collect();
+        while let Some(folder) = folders.pop() {
+            match fs::create_dir(folder) {
+                Err(_) if fs::symlink_metadata(folder).is_ok_and(|found| found.is_dir()) => {}
+                made => made?,
+            }
         }
         Ok(target)
     }
 
-    fn swap(&self, present: bool, keep_new: bool) -> io::Result<()> {
+    fn swap(&self, present: bool, keep_new: bool) -> Result<(), PremanError> {
+        let failed = |error: io::Error| self.failed([error.to_string()]);
         if !keep_new {
-            fs::remove_dir(&self.new)?;
-            fs::rename(self.dir, &self.gone)?;
-            // A leftover is hidden, and the next run deletes it.
-            let _ = delete(&self.gone);
-            return Ok(());
-        }
-        if present {
-            fs::rename(self.dir, &self.old)?;
-        }
-        if let Err(error) = fs::rename(&self.new, self.dir) {
-            if present && fs::rename(&self.old, self.dir).is_err() {
-                return Err(io::Error::other(format!(
-                    "{error}; the skill is in {} until the next install",
-                    self.old.display()
-                )));
+            fs::remove_dir(&self.new).map_err(failed)?;
+            fs::rename(self.dir, &self.gone).map_err(failed)?;
+        } else {
+            if present {
+                fs::rename(self.dir, &self.old).map_err(failed)?;
             }
-            return Err(error);
+            if let Err(error) = fs::rename(&self.new, self.dir) {
+                if present && fs::rename(&self.old, self.dir).is_err() {
+                    return Err(self.cannot_change().with_details([
+                        error.to_string(),
+                        format!("what was in it is in {} now", self.old.display()),
+                        "the next install puts it back".into(),
+                    ]));
+                }
+                return Err(failed(error));
+            }
+            let _ = fs::rename(&self.old, &self.gone);
         }
-        let _ = delete(&self.old);
+        // A leftover is hidden, and the next run deletes it.
+        let _ = delete(&self.gone);
         Ok(())
     }
 
-    fn failed(&self, error: &io::Error) -> PremanError {
+    fn cannot_change(&self) -> PremanError {
         PremanError::new(format!("cannot change {}", self.dir.display()))
-            .with_details([error.to_string(), "nothing in it was changed".into()])
     }
+
+    /// An error that came before anything in the folder was touched, or after it was put back.
+    fn failed<const N: usize>(&self, why: [String; N]) -> PremanError {
+        let unchanged = "nothing in it was changed".to_owned();
+        self.cannot_change()
+            .with_details(why.into_iter().chain([unchanged]))
+    }
+}
+
+/// Writes a file that must not be there yet, not even as a link that leads nowhere.
+fn write_new(file: &Path, text: &str) -> io::Result<()> {
+    File::create_new(file)?.write_all(text.as_bytes())
 }
 
 /// Deletes a folder, a file or a link; a link's target is not touched. An absent path is fine.
@@ -300,11 +411,36 @@ fn delete(path: &Path) -> io::Result<()> {
         Err(error) => return Err(error),
     };
     if kind.is_dir() {
-        fs::remove_dir_all(path)
+        fs::remove_dir_all(path).or_else(|_| {
+            open_folders(path)?;
+            fs::remove_dir_all(path)
+        })
     } else {
         // Windows removes a link to a folder as a folder.
         fs::remove_file(path).or_else(|error| fs::remove_dir(path).map_err(|_| error))
     }
+}
+
+/// A read-only folder keeps its files from being deleted. It is a copy preman is done with.
+#[cfg(unix)]
+fn open_folders(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    const OWNER_ALL: u32 = 0o700;
+    let mode = fs::symlink_metadata(dir)?.permissions().mode();
+    fs::set_permissions(dir, fs::Permissions::from_mode(mode | OWNER_ALL))?;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            open_folders(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn open_folders(_: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 #[cfg(unix)]

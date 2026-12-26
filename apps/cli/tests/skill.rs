@@ -220,7 +220,12 @@ fn given_a_repository_when_installed_with_project_then_its_root_is_written_and_h
     assert!(!home.path(CLAUDE).exists());
     assert!(stdout(&home.run(&["list"])).contains("not installed"));
 
+    // `..` is the folder above, which is in no repository, and not the one it is written after.
     let repo = home.path("repo");
+    let above = home.run_in(&repo, &["install", "--project", "--force", "--dir", ".."]);
+    assert_eq!(code(&above), 1);
+    assert!(stderr(&above).contains("is not in a git repository"));
+
     let removed = home.run(&["remove", "--project", "--dir", repo.to_str().unwrap()]);
     assert_eq!(code(&removed), 0);
     assert!(!home.path("repo").join(CLAUDE).exists());

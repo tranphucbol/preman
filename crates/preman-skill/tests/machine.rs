@@ -189,6 +189,23 @@ fn given_a_folder_in_a_clone_or_a_worktree_when_asked_then_the_root_is_the_neare
 }
 
 #[test]
+fn given_a_path_that_goes_up_when_its_repository_is_asked_for_then_the_one_left_is_not_it() {
+    let root = tempfile::tempdir().unwrap();
+    let inner = root.path().join("outer/inner");
+    fs::create_dir_all(inner.join(".git")).unwrap();
+    let up = inner.join("..");
+    let error = project_root(&up).unwrap_err();
+    assert!(error.message.ends_with("is not in a git repository"));
+
+    fs::create_dir(root.path().join("outer/.git")).unwrap();
+    assert_eq!(
+        fs::canonicalize(project_root(&up).unwrap()).unwrap(),
+        fs::canonicalize(root.path().join("outer")).unwrap()
+    );
+    assert!(project_root(&root.path().join("nowhere/..")).is_err());
+}
+
+#[test]
 fn given_an_agent_id_when_parsed_then_it_reads_back_and_another_word_does_not() {
     for agent in Agent::ALL {
         assert_eq!(Agent::from_id(agent.id()), Some(agent));

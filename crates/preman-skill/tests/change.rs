@@ -312,8 +312,11 @@ fn given_a_manifest_that_names_a_file_outside_when_removed_then_it_is_not_believ
         .read(MANIFEST_FILE)
         .replace("references/gone.md", "../../../precious");
     home.write(MANIFEST_FILE, &manifest);
-    // Without a manifest it is a folder that happens to hold the same files.
-    assert_eq!(home.state(&first()), State::Installed);
+    // It is no manifest of preman's then, but a file in the place of one.
+    let foreign = State::Foreign {
+        files: vec![MANIFEST_FILE.into()],
+    };
+    assert_eq!(home.install(&first()), Installed::Refused(foreign));
     assert_eq!(
         remove(&first(), &home.place, true).unwrap(),
         Removed::Removed { kept: vec![] }
@@ -547,6 +550,204 @@ fn given_many_at_once_when_they_change_one_folder_then_each_leaves_one_whole_ski
     );
 }
 
+/// Whether this disk takes the two names for one: another case does on most Macs and on Windows,
+/// another Unicode form on a Mac.
+fn is_one_name(home: &Home, name: &str, other: &str) -> bool {
+    let probe = home.root.path().join("probe");
+    let file = probe.join(name);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "").unwrap();
+    let one = probe.join(other).exists();
+    fs::remove_dir_all(probe).unwrap();
+    one
+}
+
+/// A later skill than `first`, with a file `name` unless that is one every skill has.
+fn shipping(name: &str) -> Skill {
+    let mut files = vec![("SKILL.md", "two\n")];
+    if !["SKILL.md", MANIFEST_FILE].contains(&name) {
+        files.push((name, "new\n"));
+    }
+    Skill::new("1.1.0", files)
+}
+
+/// A name preman writes, and another spelling of it that a person used.
+const SPELLINGS: [(&str, &str); 5] = [
+    ("SKILL.md", "skill.md"),
+    ("references/http.md", "references/HTTP.md"),
+    ("references/http.md", "References/http.md"),
+    ("caf\u{e9}.md", "cafe\u{301}.md"),
+    (MANIFEST_FILE, ".PREMAN-SKILL.json"),
+];
+
+fn files_of(state: &State) -> &[String] {
+    match state {
+        State::Changed { files, .. } | State::Foreign { files } => files,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn given_a_persons_file_under_another_spelling_when_not_forced_then_it_is_never_lost() {
+    for (ours, theirs) in SPELLINGS {
+        for (older, only_update) in [(false, false), (false, true), (true, false), (true, true)] {
+            let home = home();
+            let skill = shipping(ours);
+            let one = is_one_name(&home, ours, theirs);
+            if older {
+                home.install(&first());
+            }
+            home.write(theirs, "mine\n");
+            let context = format!("{theirs}, older: {older}, only update: {only_update}");
+            let left = if only_update {
+                match update(&skill, &home.place).unwrap() {
+                    Updated::Left(state) => Some(state),
+                    Updated::Updated { kept, .. } => {
+                        assert_eq!(kept, [theirs], "{context}");
+                        None
+                    }
+                }
+            } else {
+                match home.install(&skill) {
+                    Installed::Refused(state) => Some(state),
+                    Installed::New { kept } | Installed::Updated { kept, .. } => {
+                        assert_eq!(kept, [theirs], "{context}");
+                        None
+                    }
+                    other => panic!("{context}: {other:?}"),
+                }
+            };
+            assert_eq!(home.read(theirs), "mine\n", "{context}");
+            match left {
+                Some(State::NotInstalled) => assert!(!one && !older && only_update, "{context}"),
+                Some(state) => {
+                    assert!(one, "{context}: {state:?}");
+                    assert!(files_of(&state).contains(&ours.to_owned()), "{context}");
+                }
+                None => {
+                    assert!(!one, "{context}");
+                    assert_eq!(home.state(&skill), State::Installed, "{context}");
+                }
+            }
+            home.assert_no_leftovers();
+        }
+    }
+}
+
+#[test]
+fn given_a_persons_file_under_another_spelling_when_forced_then_it_gives_way_only_to_its_own_name()
+{
+    for (ours, theirs) in SPELLINGS {
+        let home = home();
+        let skill = shipping(ours);
+        let one = is_one_name(&home, ours, theirs);
+        let kept = if one { vec![] } else { vec![theirs.to_owned()] };
+        home.write(theirs, "mine\n");
+        match install(&skill, &home.place, true).unwrap() {
+            Installed::New { kept: found } | Installed::Replaced { kept: found, .. } => {
+                assert_eq!(found, kept, "{theirs}");
+            }
+            other => panic!("{theirs}: {other:?}"),
+        }
+        assert_eq!(home.state(&skill), State::Installed, "{theirs}");
+        assert_eq!(home.read("SKILL.md"), "two\n", "{theirs}");
+        assert_eq!(home.read(theirs) == "mine\n", !one, "{theirs}");
+
+        home.write(theirs, "mine\n");
+        assert_eq!(
+            remove(&skill, &home.place, true).unwrap(),
+            Removed::Removed { kept },
+            "{theirs}"
+        );
+        assert_eq!(home.dir().exists(), !one, "{theirs}");
+        home.assert_no_leftovers();
+    }
+}
+
+#[test]
+fn given_a_copy_whose_file_got_another_case_when_removed_then_nothing_of_it_is_left_behind() {
+    let home = home();
+    if !is_one_name(&home, "SKILL.md", "skill.md") {
+        return;
+    }
+    for name in ["skill.md", "References"] {
+        home.install(&first());
+        let from = first().files().keys().find_map(|path| {
+            let part = path.split('/').next()?;
+            part.eq_ignore_ascii_case(name).then(|| part.to_owned())
+        });
+        fs::rename(home.dir().join(from.unwrap()), home.dir().join(name)).unwrap();
+        assert_eq!(home.state(&first()), State::Installed);
+        assert_eq!(
+            remove(&first(), &home.place, false).unwrap(),
+            Removed::Removed { kept: vec![] }
+        );
+        assert!(!home.dir().exists());
+    }
+}
+
+/// A saved old folder, and another tool put a skill folder in its place meanwhile.
+fn saved_beside_another(home: &Home, path: &str, text: &str) -> std::path::PathBuf {
+    home.install(&first());
+    home.write(path, text);
+    let old = home.dir().with_file_name(".preman-collection.preman-old");
+    fs::rename(home.dir(), &old).unwrap();
+    for (path, text) in first().files() {
+        home.write(path, text);
+    }
+    old
+}
+
+#[test]
+fn given_a_saved_old_folder_with_the_persons_files_when_anything_runs_then_it_stays_and_is_named() {
+    for (path, text) in [("mine.md", "mine\n"), ("SKILL.md", "my own words\n")] {
+        let home = home();
+        let old = saved_beside_another(&home, path, text);
+        let errors = [
+            install(&second(), &home.place, true).unwrap_err(),
+            update(&second(), &home.place).unwrap_err(),
+            remove(&first(), &home.place, true).unwrap_err(),
+        ];
+        for error in errors {
+            let details = error.details.join("\n");
+            assert!(details.contains(&old.display().to_string()), "{details}");
+            assert!(details.contains(path), "{details}");
+            assert!(details.ends_with("nothing in it was changed"), "{details}");
+        }
+        assert_eq!(fs::read_to_string(old.join(path)).unwrap(), text);
+        assert_eq!(home.read("SKILL.md"), "one\n");
+    }
+}
+
+#[test]
+fn given_a_saved_old_folder_whose_files_are_all_in_place_when_anything_runs_then_it_goes() {
+    let home = home();
+    saved_beside_another(&home, "mine.md", "mine\n");
+    home.write("mine.md", "mine\n");
+    assert_eq!(home.install(&first()), Installed::Unchanged);
+    assert_eq!(home.read("mine.md"), "mine\n");
+    home.assert_no_leftovers();
+}
+
+#[cfg(windows)]
+#[test]
+fn given_a_file_named_like_the_lock_when_anything_runs_then_it_is_named_and_stays() {
+    let home = home();
+    home.install(&first());
+    let lock = home.dir().with_file_name(".preman-skill.lock");
+    fs::write(&lock, "mine\n").unwrap();
+    let error = update(&second(), &home.place).unwrap_err();
+    let details = error.details.join("\n");
+    assert!(details.contains(".preman-skill.lock"), "{details}");
+    assert_eq!(fs::read_to_string(&lock).unwrap(), "mine\n");
+    fs::remove_file(&lock).unwrap();
+    assert!(matches!(
+        update(&second(), &home.place).unwrap(),
+        Updated::Updated { .. }
+    ));
+    assert!(!lock.exists());
+}
+
 #[cfg(unix)]
 mod links_and_failures {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -773,5 +974,99 @@ mod links_and_failures {
         assert!(install(&first(), &home.place, false).is_err());
         set_mode(&skills, 0o755);
         assert_eq!(fs::read_dir(&skills).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn given_a_link_named_like_a_file_of_ours_when_anything_runs_then_nothing_goes_through_it() {
+        const TEXT: &str = "precious\n";
+        let names = SPELLINGS.into_iter().flat_map(|(o, t)| [(o, o), (o, t)]);
+        for (ours, theirs) in names {
+            for (older, dangling) in [(false, false), (false, true), (true, false), (true, true)] {
+                let home = home();
+                let skill = shipping(ours);
+                let one = ours == theirs || is_one_name(&home, ours, theirs);
+                let context = format!("{theirs}, older: {older}, dangling: {dangling}");
+                let outside = home.root.path().join("precious");
+                if !dangling {
+                    fs::write(&outside, TEXT).unwrap();
+                }
+                if older {
+                    home.install(&first());
+                }
+                let link = home.dir().join(theirs);
+                fs::create_dir_all(link.parent().unwrap()).unwrap();
+                let _ = fs::remove_file(&link);
+                symlink(&outside, &link).unwrap();
+                let assert_outside = |step: &str| {
+                    let found = fs::read_to_string(&outside).ok();
+                    let expected = (!dangling).then(|| TEXT.to_owned());
+                    assert_eq!(found, expected, "{context}: {step}");
+                };
+
+                let updated = update(&skill, &home.place).unwrap();
+                assert_outside("update");
+                assert_eq!(fs::read_link(&link).unwrap(), outside, "{context}");
+                assert!(!one || matches!(updated, Updated::Left(_)), "{context}");
+                let installed = home.install(&skill);
+                assert_outside("install");
+                assert_eq!(fs::read_link(&link).unwrap(), outside, "{context}");
+                if one {
+                    let Installed::Refused(state) = &installed else {
+                        panic!("{context}: {installed:?}");
+                    };
+                    assert!(files_of(state).contains(&ours.to_owned()), "{context}");
+                }
+
+                install(&skill, &home.place, true).unwrap();
+                assert_outside("install --force");
+                assert_eq!(home.state(&skill), State::Installed, "{context}");
+                assert_eq!(link.is_symlink(), !one, "{context}");
+                remove(&skill, &home.place, true).unwrap();
+                assert_outside("remove --force");
+                // Without its manifest, what the older copy had is not known to be preman's.
+                let unknown = older && ours == MANIFEST_FILE && one;
+                assert_eq!(home.dir().exists(), !one || unknown, "{context}");
+                home.assert_no_leftovers();
+            }
+        }
+    }
+
+    #[test]
+    fn given_a_link_where_the_old_folder_is_saved_when_anything_runs_then_it_stays() {
+        let home = home();
+        home.install(&first());
+        let old = home.dir().with_file_name(".preman-collection.preman-old");
+        symlink(home.root.path(), &old).unwrap();
+        assert!(update(&second(), &home.place).is_err());
+        assert!(old.is_symlink());
+        assert_eq!(home.state(&first()), State::Installed);
+    }
+
+    #[test]
+    fn given_an_added_folder_that_is_read_only_when_updated_then_no_old_copy_stays_behind() {
+        let home = home();
+        home.install(&first());
+        home.write("notes/mine.md", "mine\n");
+        set_mode(&home.dir().join("notes"), 0o555);
+        assert!(matches!(home.install(&second()), Installed::Updated { .. }));
+        assert_eq!(home.read("notes/mine.md"), "mine\n");
+        home.assert_no_leftovers();
+    }
+
+    #[test]
+    fn given_a_link_to_a_folder_with_an_unreadable_part_when_inspected_then_it_is_a_link() {
+        let home = home();
+        let target = linked(&home, "in my dotfiles\n");
+        fs::create_dir(target.join("locked")).unwrap();
+        set_mode(&target.join("locked"), 0o000);
+        let state = inspect(&first(), &home.place);
+        set_mode(&target.join("locked"), 0o755);
+        assert_eq!(
+            state.unwrap(),
+            State::Linked {
+                to: target,
+                current: false
+            }
+        );
     }
 }

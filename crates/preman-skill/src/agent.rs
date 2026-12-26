@@ -1,7 +1,8 @@
 //! The coding agents preman installs for, where each reads skills, and which are on this machine.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 
 use preman_errors::PremanError;
 
@@ -252,7 +253,16 @@ fn skill_dir(machine: &Machine, scope: &Scope, agent: Agent) -> PathBuf {
 /// The repository `dir` is in: the nearest folder up that holds `.git`, a folder in a clone and a
 /// file in a worktree. Every agent reads a project's skills up to there.
 pub fn project_root(dir: &Path) -> Result<PathBuf, PremanError> {
-    dir.ancestors()
+    // The folder above `repo/..` is not `repo`, which is what the text of the path says.
+    let real = if dir.components().any(|part| part == Component::ParentDir) {
+        fs::canonicalize(dir).map_err(|error| {
+            PremanError::new(format!("cannot read {}", dir.display()))
+                .with_details([error.to_string()])
+        })?
+    } else {
+        dir.to_path_buf()
+    };
+    real.ancestors()
         .find(|ancestor| ancestor.join(GIT_DIR).exists())
         .map(Path::to_path_buf)
         .ok_or_else(|| PremanError::new(format!("{} is not in a git repository", dir.display())))
