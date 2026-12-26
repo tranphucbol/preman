@@ -47,7 +47,8 @@ it as the CLI does.
   tries it again, so the line goes once the cause is gone.
 - **A yes counts only for what was asked.** The app sends the state its question described back with the answer, and
   `install_over` and `remove_over` refuse when another one is in place. `force` alone would let a yes to removing a
-  link delete the folder that took its place meanwhile.
+  link delete the folder that took its place meanwhile. The state names the changed files, not what is in them, so
+  one more edit to a file already named is not noticed.
 
 The skill's examples are tested. `apps/cli/tests/skill_examples.rs` writes every YAML and proto block to one
 throwaway workspace and runs `preman list`, `preman lint --strict` and `preman protos --check` over it. It then runs
