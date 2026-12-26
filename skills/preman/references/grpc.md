@@ -3,6 +3,13 @@
 One request per method, of any kind: unary, server-streaming, client-streaming and bidirectional.
 The kind comes from the proto; the request file looks the same.
 
+1. [Declare the proto](#declare-the-proto)
+2. [Unary](#unary)
+3. [Streams](#streams)
+4. [Without a proto](#without-a-proto)
+5. [Folder](#folder)
+6. [Refused calls](#refused-calls)
+
 The examples on this page use this proto:
 
 ```proto

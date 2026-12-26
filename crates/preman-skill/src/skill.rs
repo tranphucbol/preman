@@ -17,9 +17,16 @@ macro_rules! embedded {
 const EMBEDDED: &[(&str, &str)] = embedded![
     "SKILL.md",
     "references/connections.md",
+    "references/flows.md",
     "references/grpc.md",
     "references/http.md",
+    "references/kafka.md",
+    "references/mcp.md",
+    "references/mock.md",
+    "references/redis.md",
+    "references/running.md",
     "references/scripts.md",
+    "references/sql.md",
     "references/variables-and-secrets.md",
     "references/workflow.md",
 ];

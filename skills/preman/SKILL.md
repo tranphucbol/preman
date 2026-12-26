@@ -1,55 +1,72 @@
 ---
 name: preman
-description: Create or update preman requests, which are Postman collections kept as YAML files under postman/ in a repository, for HTTP, gRPC (unary and streaming), SQL, Kafka and Redis. Use when asked to create, add or sync requests for an API, service, proto, topic, table or cache; to write or fix a .request.yaml, definition.yaml, environment or .postman/connections.yaml file; to add tests or signing scripts to a request; or to check requests with preman list, preman lint or preman protos. Reads the contract from specs, protos and source, proposes a plan, writes the files after confirmation and verifies them, keeping what people wrote by hand.
+description: Write, check and run preman workspaces, which keep API requests as Postman YAML files under postman/ in a repository. Covers HTTP, gRPC, SQL (MySQL, MariaDB, TiDB, Postgres, SQLite), Kafka and Redis requests, saved connections, test and signing scripts, flows that chain requests, and a local mock server. Use when asked to create, add or sync requests for an API, service, proto, topic, table or cache; to chain requests into a .flow; to mock an API or write example responses; to write or fix a .request.yaml, .example.yaml, definition.yaml, environment or .postman/connections.yaml file; to run or check requests with the preman command; or to turn a curl or grpcurl command into a request or back. Reads the contract from the source, shows a plan before it writes, and sends nothing without approval.
 license: GPL-3.0-or-later
 ---
 
-# preman collection
+# preman
 
 preman runs requests that live as files: Postman's Local View YAML under `postman/`, with
-preman's own settings under `.postman/`. This skill writes and updates those files from what the
-repository says about its API. It creates and updates; it does not restore deleted folders.
+preman's own settings under `.postman/`. Write and update those files from what the repository
+says about its API, and check them with the `preman` command.
 
-## Read what the work needs
+## Read only what the work needs
 
-- Always: [references/workflow.md](references/workflow.md), for discovery, the plan, who owns which
-  field, and verification; and [references/variables-and-secrets.md](references/variables-and-secrets.md).
-- HTTP: [references/http.md](references/http.md)
-- gRPC: [references/grpc.md](references/grpc.md)
-- SQL, Kafka, Redis and saved connections: [references/connections.md](references/connections.md)
-- Any pre-request script or test: [references/scripts.md](references/scripts.md)
+To write or change any file, read [workflow.md](references/workflow.md) first: the plan, who owns
+which field, and how to verify. Then read the row of the work.
 
-`preman --help` lists every command of the version installed here. When it and this skill disagree,
-the command is right.
+| Work                           | File                   | Read                                                            | Check, sending nothing  |
+| ------------------------------ | ---------------------- | --------------------------------------------------------------- | ----------------------- |
+| HTTP, GraphQL, event streams   | `<Name>.request.yaml`  | [http.md](references/http.md)                                   | `preman lint --strict`  |
+| gRPC, unary and streaming      | `<Name>.request.yaml`  | [grpc.md](references/grpc.md)                                   | `preman protos --check` |
+| MySQL, TiDB, Postgres, SQLite  | `<Name>.request.yaml`  | [sql.md](references/sql.md)                                     | `preman lint --strict`  |
+| Kafka, publish and read        | `<Name>.request.yaml`  | [kafka.md](references/kafka.md)                                 | `preman lint --strict`  |
+| Redis                          | `<Name>.request.yaml`  | [redis.md](references/redis.md)                                 | `preman lint --strict`  |
+| Saved connections              | `connections.yaml`     | [connections.md](references/connections.md)                     | `preman connections`    |
+| A `{{variable}}` or a secret   | `*.environment.yaml`   | [variables-and-secrets.md](references/variables-and-secrets.md) | compare names by hand   |
+| Tests and pre-request scripts  | inside the request     | [scripts.md](references/scripts.md)                             | `preman lint --strict`  |
+| Requests chained in a flow     | `postman/flows/*.flow` | [flows.md](references/flows.md)                                 | `preman flow lint`      |
+| Mock server, example responses | `<Name>.example.yaml`  | [mock.md](references/mock.md)                                   | `preman mock routes`    |
+| Run, data rows, reports, curl  | none                   | [running.md](references/running.md)                             | `preman list`           |
+| preman's MCP tools are offered | drafts in the app      | [mcp.md](references/mcp.md)                                     | `lint_flow`, `read_tab` |
+
+`preman --help`, `preman flow --help`, `preman mock --help` and `preman connections --help` describe
+the version installed here. When one of them and this skill disagree, the command is right.
+
+## What a command does to the world
+
+| Command                                                                                 | Effect                                                                 |
+| --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `preman list`, `preman lint`, `preman protos`, `preman flow lint`, `preman mock routes` | Reads files. Run it whenever it helps                                  |
+| `preman run`, `preman flow run`, `preman connections test`                              | A live call, unless all of it goes to your own mock. Ask first         |
+| `preman mock`                                                                           | Listens on this machine until stopped. Run it in the background        |
+| `preman env show`, `preman copy`                                                        | Prints values as they are, secrets too. Not for a personal environment |
+| `preman import`, `preman env set`, `preman connections add`                             | Changes files. Part of the plan                                        |
+
+A flow is written as a file by hand: no command creates one. The canvas, and MCP, need the desktop
+app open. SQL, Kafka and Redis have no mock: without a server, only their files can be checked.
 
 ## Rules
 
-1. **Look first, then ask.** Read `postman/collections/` to tell a create from an update, and ask
-   only when it stays unclear. Present the plan (endpoints, exclusions, file tree, variables,
-   scripts, exact file operations) and wait for a yes before writing or deleting anything.
-2. **Every field has a source.** Take each path, field and type from an OpenAPI document, a proto or
-   the code, and cite `file:line` in the plan. A proto outranks everything else for gRPC; a spec or
-   the code outranks examples for HTTP. Sample traffic, logs and tests help choose example values.
-   They are evidence of use, never the contract.
-3. **Keep what people wrote.** On an update, sync the fields the source owns and leave descriptions,
-   examples, disabled flags, order, scripts and environment values alone. Report a conflict and ask.
-4. **No secrets or personal data in committed files.** Everything under `postman/` and `.postman/`
-   is normally committed. Tokens, passwords, keys and real people's data stay out of requests,
-   descriptions, scripts, saved examples and shared environments. Write a `{{variable}}` and keep
-   its value where [variables-and-secrets.md](references/variables-and-secrets.md) says. Do not
-   repeat a secret you came across in chat, plans or commands.
-5. **Never send without approval.** `preman run` and a script's `pm.sendRequest` are live calls. Ask
-   for each request, and say whether it changes data or whether that is unknown.
-   `preman list`, `preman lint` and `preman protos --check` send nothing.
-6. **Write the YAML directly.** No generator, no manifest, no classic collection JSON. When the
-   repository has a `*.postman_collection.json`, offer to move it over; do not do it unasked.
-   Never write Postman cloud mappings.
+1. **Look first, then ask.** Read `postman/collections/` to tell a create from an update. Show the
+   plan (what, where from, file tree, variables, scripts) and wait for a yes before writing.
+2. **Every field has a source.** Take paths, fields and types from an OpenAPI document, a proto or
+   the code, and cite `file:line` in the plan. Traffic and logs give example values, never the
+   contract.
+3. **Keep what people wrote.** Sync the fields the source owns. Leave descriptions, examples,
+   disabled flags, order, scripts and environment values alone; report a conflict and ask.
+4. **No secrets or personal data in committed files.** Write a `{{variable}}` and keep its value
+   where [variables-and-secrets.md](references/variables-and-secrets.md) says. Do not repeat a secret
+   in chat, plans or commands.
+5. **Never send without approval.** Say of each request whether it changes data, or that this is
+   unknown. `--commit` and `mutationsEnabled` each need their own yes. A request sent to a mock you
+   started is no live call, unless a script calls `pm.sendRequest`.
+6. **Write the files directly.** No generator, no classic collection JSON, no Postman cloud mapping.
 7. **Few variables.** A value is a literal unless it changes per environment, is secret, is set by a
-   script, or must stay the same across requests.
-8. **Assert only what the source proves.** HTTP 200 can carry a business failure, so a bare status
-   test may prove nothing.
-9. **Verify, then stop.** Run the checks in [workflow.md](references/workflow.md#verify), report what
-   ran and what did not, and leave the commit to the user.
+   script, or is shared by several requests.
+8. **Assert only what the source proves.** HTTP 200 can carry a business failure.
+9. **Verify, then stop.** Run the row's check, report what ran and what did not, and leave the
+   commit to the user.
 
 ## Where files go
 
@@ -59,8 +76,10 @@ the command is right.
 .postman/preman.yaml                                  preman's own settings; only when one is needed
 postman/environments/LOCAL.environment.yaml           shared values, committed
 postman/collections/<Collection>/.resources/definition.yaml
-postman/collections/<Collection>/<Folder>/.resources/definition.yaml
 postman/collections/<Collection>/<Folder>/<Name>.request.yaml
+postman/collections/<Collection>/<Folder>/.resources/<Name>.resources/examples/<Example>.example.yaml
+postman/flows/<Name>.flow
+postman/mocks/<mock>/config.yaml                      a mock written in JavaScript, beside default.js
 ```
 
 preman finds the workspace by walking up from the current directory; `-d <path>` names another one.

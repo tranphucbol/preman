@@ -8,6 +8,11 @@ use preman_skill::{SKILL_NAME, Skill};
 
 /// Codex and OpenCode refuse a longer description, by the shared skill format.
 const MAX_DESCRIPTION: usize = 1024;
+/// `SKILL.md` is read for every task, and a page whole when its task comes up: about 2,000 tokens.
+const MAX_FILE_BYTES: usize = 8 * 1024;
+/// A longer page starts with a list of its sections, so that an agent that reads its head knows
+/// what else there is.
+const MAX_LINES_WITHOUT_CONTENTS: usize = 100;
 
 fn read(dir: &Path, prefix: &str, files: &mut BTreeMap<String, String>) {
     for entry in fs::read_dir(dir).unwrap() {
@@ -88,5 +93,36 @@ fn given_a_link_in_the_skill_when_followed_then_the_file_and_the_heading_are_the
                 "{path} links to {target}"
             );
         }
+    }
+}
+
+#[test]
+fn given_every_page_of_the_skill_when_looked_for_then_skill_md_links_to_it() {
+    let skill = Skill::embedded("1.0.0");
+    let entry = &skill.files()["SKILL.md"];
+    for path in skill.files().keys().filter(|path| *path != "SKILL.md") {
+        assert!(
+            entry.contains(&format!("]({path})")),
+            "no agent would find {path}: link it from SKILL.md"
+        );
+    }
+}
+
+#[test]
+fn given_every_file_of_the_skill_when_measured_then_it_is_small_enough_to_read_whole() {
+    let skill = Skill::embedded("1.0.0");
+    for (path, text) in skill.files() {
+        assert!(
+            text.len() <= MAX_FILE_BYTES,
+            "{path} has {} bytes, and {MAX_FILE_BYTES} is the most: cut it or split it",
+            text.len()
+        );
+        let has_contents = text.contains("\n1. [");
+        assert!(
+            path == "SKILL.md"
+                || text.lines().count() <= MAX_LINES_WITHOUT_CONTENTS
+                || has_contents,
+            "{path} is long and has no list of its sections"
+        );
     }
 }

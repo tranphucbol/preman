@@ -1,5 +1,10 @@
 # HTTP requests
 
+1. [Collection and folder](#collection-and-folder)
+2. [A read](#a-read)
+3. [A JSON body](#a-json-body)
+4. [Other bodies](#other-bodies)
+
 ## Collection and folder
 
 Both use the same file. `variables` counts in a collection only.
@@ -92,7 +97,7 @@ order: 2000
 
 A comment in a `json` body is sent with it, and lint warns.
 
-## Forms, files and GraphQL
+## Other bodies
 
 Members of a urlencoded form have no `type`; Postman refuses one. Members of a multipart form have
 one.
