@@ -1,6 +1,6 @@
 # 147: The skill for coding agents ships inside preman
 
-Status: Accepted
+Status: Accepted, amended by 148
 
 ## Decision
 
