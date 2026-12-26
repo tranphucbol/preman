@@ -5,6 +5,10 @@ ${pc.bold("usage")}
   preman lint [--strict]              report authored fields preman will not honour
   preman run [<collection/request>]   run one request
   preman run <collection|folder>      run every request in it, in order
+  preman flow run <file or name>      run a flow; also list, lint, kinds, runs, log
+                                      (preman flow --help)
+  preman mock [<request or folder>]   answer HTTP calls with saved examples; also routes, calls,
+                                      list, endpoints, state (preman mock --help)
   preman env show
   preman env set <key> <value>
   preman connections                  the saved connections of every kind; also show, test, add,

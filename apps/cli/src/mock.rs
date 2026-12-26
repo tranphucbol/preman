@@ -52,7 +52,7 @@ const FORBIDDEN: u16 = 403;
 /// `HH:MM:SS` of an ISO time.
 const CLOCK: std::ops::Range<usize> = 11..19;
 
-/// `preman mock --help`. Kept apart from the global help, whose text is recorded.
+/// `preman mock --help`. The global help only names the command.
 pub fn help() -> String {
     "preman mock — answer calls with the workspace's saved examples
 (postman/collections/**/.resources/<Request>.resources/examples/*.example.yaml)

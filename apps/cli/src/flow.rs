@@ -60,7 +60,7 @@ const RUN_ID_MARK: char = '#';
 const OUTPUT_CHARS: usize = 120;
 const SUBCOMMANDS: &str = "expected `run`, `list`, `lint`, `kinds`, `runs` or `log`";
 
-/// `preman flow --help`. Kept apart from the global help, whose text is recorded.
+/// `preman flow --help`. The global help only names the command.
 pub fn help() -> String {
     let defaults = FlowRunArgs::default();
     format!(
