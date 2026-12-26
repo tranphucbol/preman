@@ -113,9 +113,9 @@ calls `pm.sendRequest`:
 preman run "Orders/gRPC/Watch Order" -e LOCAL --url localhost:1 --plaintext --timeout-request 1000 --no-save -v
 ```
 
-The expected result is `UNAVAILABLE` and exit code `2`. It shows that every variable has a value and
-the pre-request scripts run. A message with a wrong field gives the same result, so do not report the
-message as checked.
+The expected result is `UNAVAILABLE` and exit code `2`. It shows that every variable is
+defined and the pre-request scripts run. An empty variable and a message with a wrong field give the
+same result, so report neither the values nor the message as checked.
 
 After the user approves a real call, run that one request and report its exit code: `0` ok, `1` usage
 or configuration, `2` transport, `3` a business failure, `4` a failed test. `--no-save` keeps script
