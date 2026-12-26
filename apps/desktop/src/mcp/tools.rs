@@ -2031,4 +2031,24 @@ mod tests {
         assert_eq!(budget(Some(2)).ok(), Some(Some(2000)));
         assert_eq!(budget(None).ok(), Some(None));
     }
+
+    /// A tool renamed or taken away here would leave an agent calling one that is gone.
+    #[test]
+    fn given_the_tools_the_skill_names_when_looked_up_then_the_server_has_each() {
+        let router =
+            Server::tool_router() + Server::window_router() + Server::mock_router() + Server::connection_router();
+        let tools: Vec<String> = router.list_all().iter().map(|tool| tool.name.to_string()).collect();
+        let skill = preman_skill::Skill::embedded("0.0.0");
+        let page = &skill.files()["references/mcp.md"];
+        let named: Vec<&str> = page
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|code| code.contains('_') && code.chars().all(|c| c == '_' || c.is_ascii_lowercase()))
+            .collect();
+        assert!(named.len() > 20, "{named:?}");
+        for name in named {
+            assert!(tools.iter().any(|tool| tool == name), "there is no tool {name}");
+        }
+    }
 }
