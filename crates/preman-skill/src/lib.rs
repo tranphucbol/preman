@@ -13,6 +13,6 @@ mod skill;
 mod state;
 
 pub use agent::{Agent, Machine, Place, Platform, Scope, places, project_root};
-pub use change::{Installed, Removed, Updated, install, remove, update};
+pub use change::{Installed, Removed, Updated, install, install_over, remove, remove_over, update};
 pub use skill::{SKILL_NAME, Skill};
 pub use state::{MANIFEST_FILE, State, inspect};

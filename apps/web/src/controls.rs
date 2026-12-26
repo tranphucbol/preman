@@ -75,6 +75,9 @@ pub fn Button(
     #[props(default)] disabled: bool,
     #[props(default)] id: Option<String>,
     #[props(default)] class: String,
+    /// When the words on it do not say what it acts on.
+    #[props(default)]
+    aria_label: Option<String>,
     onclick: EventHandler<MouseEvent>,
     children: Element,
 ) -> Element {
@@ -82,6 +85,7 @@ pub fn Button(
         button {
             r#type: "button",
             id,
+            aria_label,
             class: "{button_class(variant, tier)} {class}",
             disabled,
             onclick: move |event| onclick.call(event),
@@ -664,7 +668,7 @@ fn path_segments(text: &str) -> Vec<&str> {
 }
 
 /// `text` with a `<wbr>` after each `/`, as [`path_segments`] cuts it.
-fn path_breaks(text: &str) -> Element {
+pub fn path_breaks(text: &str) -> Element {
     let segments = path_segments(text);
     rsx! {
         for segment in segments {

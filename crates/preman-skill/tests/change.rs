@@ -5,7 +5,7 @@ use std::path::Path;
 
 use preman_skill::{
     Agent, Installed, MANIFEST_FILE, Machine, Place, Platform, Removed, Scope, Skill, State,
-    Updated, inspect, install, places, remove, update,
+    Updated, inspect, install, install_over, places, remove, remove_over, update,
 };
 use tempfile::TempDir;
 
@@ -178,6 +178,65 @@ fn given_a_changed_copy_when_installed_then_it_is_refused_until_forced() {
     assert_eq!(home.read("SKILL.md"), "two\n");
     assert_eq!(home.read("mine.md"), "mine\n");
     assert_eq!(home.state(&second()), State::Installed);
+}
+
+#[test]
+fn given_a_yes_when_the_same_state_is_there_then_it_counts_and_otherwise_nothing_is_written() {
+    let home = home();
+    home.install(&first());
+    home.write("SKILL.md", "mine\n");
+    let seen = home.state(&second());
+
+    // The person changed one more file after the question.
+    home.write("references/a.md", "mine too\n");
+    let now = home.state(&second());
+    assert_ne!(seen, now);
+    assert_eq!(
+        install_over(&second(), &home.place, &seen).unwrap(),
+        Installed::Refused(now.clone())
+    );
+    assert_eq!(
+        remove_over(&second(), &home.place, &seen).unwrap(),
+        Removed::Refused(now.clone())
+    );
+    assert_eq!(home.read("SKILL.md"), "mine\n");
+    assert_eq!(home.read("references/a.md"), "mine too\n");
+
+    assert_eq!(
+        install_over(&second(), &home.place, &now).unwrap(),
+        Installed::Replaced {
+            was: now,
+            kept: vec![]
+        }
+    );
+    assert_eq!(home.state(&second()), State::Installed);
+}
+
+#[test]
+fn given_a_yes_about_a_changed_copy_when_an_untouched_one_is_there_then_it_is_refused_too() {
+    let home = home();
+    home.install(&first());
+    home.write("SKILL.md", "mine\n");
+    let seen = home.state(&first());
+    fs::remove_dir_all(home.dir()).unwrap();
+    home.install(&second());
+
+    let now = home.state(&first());
+    assert_eq!(
+        now,
+        State::Newer {
+            version: "1.1.0".into()
+        }
+    );
+    assert_eq!(
+        install_over(&first(), &home.place, &seen).unwrap(),
+        Installed::Refused(now.clone())
+    );
+    assert_eq!(
+        remove_over(&first(), &home.place, &seen).unwrap(),
+        Removed::Refused(now)
+    );
+    assert_eq!(home.read("SKILL.md"), "two\n");
 }
 
 #[test]
@@ -890,6 +949,25 @@ mod links_and_failures {
             "in my dotfiles\n"
         );
         home.assert_no_leftovers();
+    }
+
+    #[test]
+    fn given_a_yes_about_a_link_when_a_folder_is_there_then_the_folder_stays() {
+        let home = home();
+        linked(&home, "in my dotfiles\n");
+        let seen = home.state(&first());
+        fs::remove_file(home.dir()).unwrap();
+        home.write("SKILL.md", "mine\n");
+
+        assert!(matches!(
+            remove_over(&first(), &home.place, &seen).unwrap(),
+            Removed::Refused(State::Foreign { .. })
+        ));
+        assert!(matches!(
+            install_over(&first(), &home.place, &seen).unwrap(),
+            Installed::Refused(State::Foreign { .. })
+        ));
+        assert_eq!(home.read("SKILL.md"), "mine\n");
     }
 
     #[test]

@@ -35,6 +35,7 @@ pub mod run;
 pub mod sample;
 pub mod scratch;
 pub mod session;
+pub mod skill;
 pub mod specs;
 pub mod update;
 pub mod window;

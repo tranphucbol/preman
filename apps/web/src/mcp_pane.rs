@@ -11,12 +11,13 @@ use crate::controls::{
     Button, CopyButton, CopyRead, Segment, Segmented, Switch, TabTrigger, Variant as ButtonVariant, tone_tag,
 };
 use crate::history_pane::{HistoryFeed, stamp};
-use crate::hooks::use_effect;
+use crate::hooks::{use_effect, use_future};
 use crate::model::history::{agent_name, outcome_tag, workspace_name};
 use crate::model::mcp::{Client, Transport, snippet};
 use crate::model::response::format_duration;
 use crate::session::{Ask, SessionStore};
 use crate::settings::{PANEL, Saved, SettingRow, ViewFailure};
+use crate::skill_row::{SkillRow, SkillStore};
 
 const PORT_FIELD: &str =
     "h-control-lg w-28 rounded-sm border border-line-strong bg-control px-2 font-mono text-2xs text-ink";
@@ -66,7 +67,10 @@ pub fn McpSection() -> Element {
     let saved = use_context::<Saved>();
     let failed = use_context::<ViewFailure>();
     let mut status = use_signal(|| None::<McpStatus>);
-    let mut chosen_client = use_signal(|| Client::ClaudeCode);
+    let skills = use_context::<SkillStore>();
+    // Settings loaded it for the side list; a `preman skill` in a terminal may have changed it since.
+    use_future(move || skills.load());
+    let mut chosen_client = use_signal(|| None::<Client>);
     let mut chosen_transport = use_signal(|| Transport::Http);
     let mut copied = use_signal(|| 0_u32);
     let feed = use_context::<HistoryFeed>();
@@ -157,7 +161,10 @@ pub fn McpSection() -> Element {
             async move { Some(token) }.boxed_local()
         })
     };
-    let client = chosen_client();
+    // Until a tab is picked, the agent whose skill waits for the reader is the one to see.
+    let client = chosen_client()
+        .or_else(|| skills.waiting())
+        .unwrap_or(Client::ClaudeCode);
     let transport = chosen_transport();
     let copy_label = match (copied() > 0, transport.carries_token()) {
         (true, _) => COPIED_LABEL,
@@ -292,7 +299,7 @@ pub fn McpSection() -> Element {
                             group: CLIENT_TABS,
                             label: each.label(),
                             active: each == client,
-                            onclick: move |_| chosen_client.set(each),
+                            onclick: move |_| chosen_client.set(Some(each)),
                         }
                     }
                 }
@@ -315,6 +322,7 @@ pub fn McpSection() -> Element {
                     Button { id: "mcp-copy-snippet", variant: ButtonVariant::Primary, onclick: copy_snippet, "{copy_label}" }
                     span { id: "mcp-client-hint", class: "min-w-0 text-2xs text-ink-faint", {client.hint()} }
                 }
+                SkillRow { client, on_act: move |()| chosen_client.set(Some(client)) }
             }
         }
         SettingRow { title: "Recent activity", hint: ACTIVITY_HINT,

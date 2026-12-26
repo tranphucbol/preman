@@ -159,12 +159,13 @@ const FRAME_TIMEOUT_MS = 250;
  * Brings every animation on the page to its end and waits for that end to be painted, so a
  * screenshot shows the page at rest. A popover's fade-in and a button's change of colour are CSS
  * transitions, which record 078's hold does not catch; a shot taken the moment an assertion passes
- * catches them midway, half transparent or between two colours.
+ * catches them midway, half transparent or between two colours. `page` is for a spec that starts
+ * apps of its own.
  */
-export async function atRest(): Promise<void> {
-  await browser.waitUntil(
+export async function atRest(page: WebdriverIO.Browser = browser): Promise<void> {
+  await page.waitUntil(
     () =>
-      browser.execute(() => {
+      page.execute(() => {
         // An endless animation (a spinner) has no end, and is not what a shot is about.
         const finite = document
           .getAnimations()
@@ -174,7 +175,7 @@ export async function atRest(): Promise<void> {
       }),
     { timeoutMsg: "the page never came to rest" },
   );
-  await browser.executeAsync((timeout: number, done: () => void) => {
+  await page.executeAsync((timeout: number, done: () => void) => {
     const timer = setTimeout(done, timeout);
     // The second frame's callback runs after the first frame, the one drawing the end, is painted.
     requestAnimationFrame(() =>
