@@ -109,10 +109,27 @@ if [ "$entries" -eq 0 ]; then
   exit 1
 fi
 
+# The install table links each file directly, because "take it from Assets" sends a reader through
+# some twenty-five files, manifests and signatures included, to find the one that fits. The file names
+# carry the version without the `v` (the workflow's `version` output), and the tag is what the
+# download URL is under, release candidates included. A placeholder this script does not know is
+# a typo in the install file, and a link to `@vesion@` on a published page is worse than a failed
+# release, so it stops here, before anything is created.
+version=${tag#v}
+download="https://github.com/$repo/releases/download/$tag"
+install=$(cat "$here/release-notes-install.md")
+install=${install//@version@/$version}
+install=${install//@download@/$download}
+placeholder='@[a-z]+@'
+if [[ $install =~ $placeholder ]]; then
+  echo "::error::release-notes-install.md still holds ${BASH_REMATCH[0]} after the version and download are filled in; the script knows @version@ and @download@" >&2
+  exit 1
+fi
+
 if [ -n "$highlights" ]; then
   printf '## Highlights\n\n%s\n\n' "$highlights"
 fi
-cat "$here/release-notes-install.md"
+printf '%s\n' "$install"
 printf '\n## What'\''s Changed\n'
 [ -z "$features" ] || printf '### Features\n%s' "$features"
 [ -z "$fixes" ] || printf '### Fixes\n%s' "$fixes"
