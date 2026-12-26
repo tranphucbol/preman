@@ -129,10 +129,9 @@ tests/fixtures/ws/               a real Postman workspace + .proto used by every
 tests/fixtures/http-ws/          the HTTP workspace; `Legacy Http` in `ws/` is a skipped websocket
 tests/fixtures/ssl/              committed certificates; regenerate with `generate.sh`
 tests/support/big-workspace.ts   generates an N-request workspace in a temp dir; never committed
-skills/preman/                   the skill `preman skill install` writes; its YAML and commands are
-                                 tested by apps/cli/tests/skill_examples.rs. When preman's request
-                                 files or commands change, change it too. Not .agents/skills/, which
-                                 is for working on preman
+skills/preman/                   the skill `preman skill install` writes, for people who use preman.
+                                 Its examples and commands are tested. Not .agents/skills/, which is
+                                 for working on preman
 npm/                             the one npm package the CLI ships in: all five binaries + launcher
 docs/decisions/                  the decision records
 docs/migration/                  the port's archived paperwork
@@ -149,6 +148,10 @@ docs/migration/                  the port's archived paperwork
   next-numbered file from `TEMPLATE.md`, listed in the index, stating what it cost and not only what
   was chosen. Numbers are never reused; a reversal keeps its file and changes its status.
   `docs/migration/DECISIONS.md` numbers its ADRs separately; write them as `ADR-NNN`.
+- A change that adds or alters what a user or an agent can do updates `skills/preman/` in the same
+  pull request: a request kind or field, a command or option, a flow block, the mock server, an MCP
+  tool, a lint rule, an exit code. `docs/process/updating-the-skill.md` says how. When the skill
+  needs no change, the pull request says why in one line.
 - `docs/design-system.md` says which token to reach for. Read it before adding a control, a
   toolbar or a list row. Tokens are configurable: `preman-appearance` owns the value and
   `apps/web/src/style.rs` writes it, so a height a virtualizer needs is read from the density

@@ -17,7 +17,8 @@ scripts, flows, the mock server, running and reporting, and when to use the app'
 - **Tests hold the coverage.** `crates/preman-skill/tests/embedded.rs` checks that `SKILL.md` links every page, and
   the size of both. `apps/cli/tests/skill_examples.rs` lints every example, also flows, example responses and code
   mocks, and runs the example flow against `preman mock`. `skill_coverage.rs` beside it fails when a command, a
-  request kind or a page of the guide is neither in the skill nor in a list of exceptions that says why.
+  request kind or a page of the guide is neither in the skill nor in a list of exceptions that says why. A test of
+  the MCP server checks that the tools the skill names exist.
 - **A change to a feature updates the skill in the same pull request.** `AGENTS.md` has the rule, and
   `docs/process/updating-the-skill.md` says how.
 
@@ -42,10 +43,12 @@ Rejected:
 
 ## Consequences
 
-- `SKILL.md` is about 3 KB larger, and so is the description every session loads by some 160 characters. A task in
-  one feature reads about as much as before.
-- The binary grows by about 30 KB more.
+- `SKILL.md` grows by about 3 KB, and the description every session loads by some 160 characters. A task in one
+  feature reads about as much as before.
+- The binary grows by about 40 KB more.
 - Someone who built `main` and installed `preman-collection` has to delete that folder by hand.
+- Whether an agent works better with the skill has not been measured. The tests prove only that its examples and
+  commands are valid.
 - The tests see that a command is named, not that what is said about it is right. A command that keeps its name and
   changes its meaning is for the rule in `AGENTS.md`, and for the reviewer.
 - The format of a flow was worked out from samples (record 104). The skill teaches an agent to write what preman
