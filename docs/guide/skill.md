@@ -14,7 +14,10 @@ installed preman-collection 0.33.0 for Claude Code in ~/.claude/skills/preman-co
 installed preman-collection 0.33.0 for Codex, Cursor and OpenCode in ~/.agents/skills/preman-collection
 ```
 
-The skill is part of the `preman` binary, so this needs no network, and what it teaches is what your
+In the desktop app, open **Settings → MCP**, pick your agent under **Connect an agent** and press
+**Install skill**. The server can stay off.
+
+The skill is part of preman, so this needs no network, and what it teaches is what your
 version does. [Decision 147](../decisions/147-the-skill-ships-inside-preman.md) explains why it is
 built this way.
 
@@ -28,7 +31,8 @@ A running agent may need a restart, or a new session, before it lists the skill.
 | Codex, Cursor, OpenCode | `~/.agents/skills` | `.agents/skills`                 |
 
 On Windows `~` is your user folder, `%USERPROFILE%`. When `CLAUDE_CONFIG_DIR` is set, Claude Code reads
-that folder instead of `~/.claude`, and so does preman.
+that folder instead of `~/.claude`, and so does preman. The app sees the variable only when it is set for
+the whole system, not in a shell's profile.
 
 Without `--agent`, preman installs for the agents it finds: one whose settings folder exists, or whose
 command is on your `PATH`. When it finds none, it says so and lists the choices. Name an agent to skip
@@ -60,6 +64,11 @@ preman skill
 After you update preman, run `preman skill install` again. A copy from an older version is replaced,
 as long as nobody changed it.
 
+The desktop app does this for you. Each time it starts, it brings a copy in your home folder up to its
+own version, as long as nobody changed it. It never installs a skill you did not ask for, and it leaves
+a repository's copy alone. If the update fails, the agent's tab in **Settings → MCP** says why. Opening
+Settings tries it again.
+
 ## A copy you changed
 
 preman keeps a list of what it wrote in `.preman-skill.json`, beside the skill. A copy that no longer
@@ -81,6 +90,9 @@ folder always stay. `preman skill` says when this preman has a newer skill than 
 When the skill's folder is a symbolic link, preman writes nothing through it and deletes nothing behind
 it. `--force` then replaces or removes the link, and what it points at stays as it was.
 
+The app asks before it replaces or removes such a copy. When it has a later skill than the one you
+changed, **MCP** in the list of settings is marked `new` and the agent's tab has **Update skill…**.
+
 ## Removing it
 
 ```sh
@@ -88,6 +100,8 @@ preman skill remove                    # every copy in your home folder
 preman skill remove --agent claude
 preman skill remove --project
 ```
+
+In the app, **Remove** in the agent's tab does the same for your home folder.
 
 `preman skill --help` lists every option, and [the reference](../reference.md#skill) has the exit codes.
 

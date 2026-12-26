@@ -21,6 +21,7 @@ use protocol::mcp::{McpLive, McpSettings, McpStatus, McpUiAnswer};
 use protocol::mock::MockSettings;
 use protocol::scratch::ScratchList;
 use protocol::session::{CreateWorkspaceResult, DiagnosticsInfo, SessionSnapshot, SharedProtoRoot, WorkspaceHandle};
+use protocol::skill::SkillView;
 use protocol::update::UpdateView;
 use protocol::{
     BodyMatch, BodyWindow, Catalog, CloudWorkspaceList, DialogAnswer, DialogAsk, EngineCall, EngineError,
@@ -267,6 +268,17 @@ fn unreachable(message: String) -> EngineError {
     }
 }
 
+/// A command that failed: its own [`EngineError`], with its details, or the text it gave.
+fn refused(error: JsValue) -> EngineError {
+    if error.is_object()
+        && let Ok(text) = json_text(&error)
+        && let Ok(known) = serde_json::from_str(&text)
+    {
+        return known;
+    }
+    unreachable(describe(error))
+}
+
 async fn invoke_json<T: DeserializeOwned>(command: &str, args: JsValue) -> Result<T, EngineError> {
     decode::answer(&invoke_data(command, args).await?)
 }
@@ -281,9 +293,7 @@ async fn invoke_text(command: &str, args: JsValue) -> Result<String, EngineError
 
 /// The command's answer as the JSON text of an engine's answer that holds it.
 async fn invoke_data(command: &str, args: JsValue) -> Result<String, EngineError> {
-    let value = tauri_invoke(command, args)
-        .await
-        .map_err(|error| unreachable(describe(error)))?;
+    let value = tauri_invoke(command, args).await.map_err(refused)?;
     data_text(&value)
 }
 
@@ -340,6 +350,34 @@ pub async fn cli_view() -> Result<CliView, EngineError> {
 /// `install_cli` or `uninstall_cli`: both answer the view as it stands after the change.
 pub async fn cli_command(command: &str) -> Result<CliView, EngineError> {
     invoke_json(command, JsValue::UNDEFINED).await
+}
+
+/// Each copy of the skill for coding agents, once the start's update of it has ended.
+pub async fn skill_view() -> Result<SkillView, EngineError> {
+    invoke_json("skill_view", JsValue::UNDEFINED).await
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkillChange {
+    /// Also an update.
+    Install,
+    Remove,
+}
+
+#[derive(Serialize)]
+struct ChangeSkill<'a> {
+    agent: &'a str,
+    force: bool,
+}
+
+/// The view as it stands after the change. `force`: the reader said yes to losing what they changed.
+pub async fn change_skill(change: SkillChange, agent: &str, force: bool) -> Result<SkillView, EngineError> {
+    let command = match change {
+        SkillChange::Install => "install_skill",
+        SkillChange::Remove => "remove_skill",
+    };
+    let args = to_js(&ChangeSkill { agent, force }).map_err(unreachable)?;
+    invoke_json(command, args).await
 }
 
 /// One of the updater's commands that take nothing and answer nothing; the result arrives as an

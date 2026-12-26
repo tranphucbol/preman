@@ -41,6 +41,9 @@ preman-report.workspace = true
 preman-workspace.workspace = true
 # `{{$random…}}` values for the variables preview, from the same faker the runner will use.
 preman-scripts.workspace = true
+# The skill for coding agents, as `preman skill` installs it (`src/skill.rs`, record 147).
+preman-skill.workspace = true
+preman-errors.workspace = true
 # A command aside's raw-YAML draft, parsed as the host parses it before `copySelection`.
 preman-yaml.workspace = true
 preman-appearance = { workspace = true, features = ["serde"] }

@@ -33,6 +33,7 @@ mod resources;
 mod run_live;
 mod runs;
 mod scratch;
+mod skill;
 mod store;
 mod system_mode;
 #[cfg(target_os = "macos")]
@@ -1900,6 +1901,9 @@ fn main() {
             cli::cli_view,
             cli::install_cli,
             cli::uninstall_cli,
+            skill::skill_view,
+            skill::install_skill,
+            skill::remove_skill,
             e2e_answer_dialog,
             system_mode::e2e_system_mode,
             e2e_messages,
@@ -1985,7 +1989,10 @@ fn main() {
         updates::open_update_notes,
         cli::cli_view,
         cli::install_cli,
-        cli::uninstall_cli
+        cli::uninstall_cli,
+        skill::skill_view,
+        skill::install_skill,
+        skill::remove_skill
     ]);
     #[cfg(target_os = "macos")]
     let builder = builder
@@ -2054,6 +2061,9 @@ fn main() {
             let shell = app.state::<Shell>();
             app.manage(updates::create(app.handle(), &shell.diagnostics));
             cli::refresh_in_background(Arc::clone(&shell.diagnostics));
+            let skills = Arc::new(skill::Skills::here(&app.package_info().version.to_string()));
+            app.manage(Arc::clone(&skills));
+            skill::update_in_background(skills, Arc::clone(&shell.diagnostics));
             updates::sweep_in_background(Arc::clone(&shell.diagnostics));
             let token = shell.store.mcp_token().unwrap_or_else(|| {
                 let token = mcp::new_token();

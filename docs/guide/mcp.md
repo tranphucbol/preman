@@ -5,7 +5,8 @@ agent on the same machine (Claude Code, Cursor, Codex, OpenCode and the like) ca
 edit requests and flows in the workspaces the app knows. The agent's runs show in the window like
 your own.
 [Decision 092](../decisions/092-the-app-serves-agents-over-mcp.md) explains why it is built this way.
-To teach an agent how to write request files well, also install [preman's skill](skill.md).
+To teach an agent how to write request files well, also install [preman's skill](skill.md): **Install skill** is
+the last line of the agent's tab, below.
 
 ## Turning it on
 
@@ -36,6 +37,11 @@ forward** raises the app when a tab opens in front; it is off by default.
 3. Click **Copy with token** (or **Copy** for stdio) and paste where the line under it says.
 
 The window shows the snippet with the token masked; only the copy carries it.
+
+The last line of the tab is [preman's skill](skill.md), which teaches the agent to write and update
+requests. **Install skill** puts it in your home folder, and works with the server off. OpenCode, Cursor
+and Codex share one copy. The app keeps the skill up to date by itself, and asks before it touches a
+copy you changed.
 
 | Agent       | Where the snippet goes                                     |
 | ----------- | ---------------------------------------------------------- |

@@ -77,6 +77,7 @@ mod sidebar;
 mod sidebar_connections;
 mod sidebar_flows;
 mod sidebar_sections;
+mod skill_row;
 mod sql_editor;
 mod sql_view;
 mod stream_viewer;

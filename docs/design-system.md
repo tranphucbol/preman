@@ -264,7 +264,9 @@ right, grouped in `PANEL` when there is more than one and bare at `min-h-control
 one value. A table is a group too: it goes in a `PANEL`, so its rules stop at the frame. `on_top` puts the title on the controls' top edge when they open on a drawing, as cards
 do. Add a setting as a row in the view it belongs to; a new view is an entry in
 `model/settings.rs`'s `GROUPS`. An action is a labelled `Button`, not an `IconButton`: the reader came
-to this pane to act. The last row of a view is where an action that cannot be undone goes, with a
+to this pane to act. Something that waits for the reader in a view they have not opened is the `new`
+tag on its entry in the side list (Updates, and MCP when a changed skill has an update). The last row
+of a view is where an action that cannot be undone goes, with a
 `Danger` button and a confirmation; the row's title stays in ink. A typed value committed on blur
 calls `Saved::mark`, so the heading says `Saved` for a moment.
 

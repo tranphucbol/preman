@@ -865,6 +865,7 @@ the shell lies over them, and they work while the page hangs.
 starts the new version and only then quits, so a step that fails is undone and said.
 
 147 embeds a skill for coding agents in the binary, so what it teaches is what this preman does. preman
-keeps a hash of each file it wrote, and leaves a copy somebody changed alone.
+keeps a hash of each file it wrote, and leaves a copy somebody changed alone. The app brings an untouched
+copy up to date when it starts.
 
 `TEMPLATE.md` is the shape of a new one.

@@ -24,7 +24,7 @@ use crate::controls::{
     Variant as ButtonVariant, tone_tag,
 };
 use crate::diagnostics_pane::{DiagnosticsSection, ResourcesSection};
-use crate::hooks::use_effect;
+use crate::hooks::{use_effect, use_future};
 use crate::icons::{self, ICON_SIZE, MARK_SIZE, glyph};
 use crate::method::{SQL_CLASS, SQL_LABEL};
 use crate::model::response::Tone;
@@ -33,6 +33,7 @@ use crate::model::settings::{
 };
 use crate::session::{Failure, SessionStore};
 use crate::shell::AppearanceStore;
+use crate::skill_row::SkillStore;
 use crate::style::is_font_available;
 use crate::update::UpdateStore;
 use crate::variables_pane::use_escape;
@@ -101,6 +102,8 @@ pub fn SettingsPane(on_dismiss: EventHandler<()>) -> Element {
         session,
     })
     .shown;
+    let skills = use_context_provider(SkillStore::new);
+    use_future(move || skills.load());
     let mut saved_shown = use_signal(|| false);
     // Here, not where the commit happened: a view switched away from would drop the timer.
     use_effect(move || {
@@ -248,19 +251,23 @@ pub fn SettingsPane(on_dismiss: EventHandler<()>) -> Element {
     }
 }
 
-/// One entry of the side list. Updates carries a word when there is something to act on, so a
-/// new version is seen without opening the view.
+/// One entry of the side list. Updates carries a word when there is something to act on, and MCP
+/// when a skill the reader changed has an update, so either is seen without opening the view.
 #[component]
 fn NavItem(view: SettingsView, active: bool, on_pick: EventHandler<SettingsView>) -> Element {
     let updates = use_context::<UpdateStore>();
-    let waiting = view == SettingsView::Updates
-        && matches!(
+    let skills = use_context::<SkillStore>();
+    let waiting = match view {
+        SettingsView::Updates => matches!(
             *updates.status.read(),
             UpdateStatus::Available { .. }
                 | UpdateStatus::Released { .. }
                 | UpdateStatus::Ready { .. }
                 | UpdateStatus::NotInstalled { .. }
-        );
+        ),
+        SettingsView::Mcp => skills.waiting().is_some(),
+        _ => false,
+    };
     rsx! {
         button {
             r#type: "button",

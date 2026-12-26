@@ -39,6 +39,12 @@ it as the CLI does.
   copy it leaves the skill as it is. `install` would bring back a skill the person removed.
 - **A changed copy says whether there is anything to offer**: only when this build's skill is another one than the
   copy started from, and not an earlier one. Most releases leave the skill as it is.
+- **The app keeps a copy up to date.** Settings → MCP installs, updates and removes the skill in the home folder,
+  in the tab of the agent it is for. Every start calls `update` for both folders, on a thread of its own, so the
+  window never waits for it. A repository's copy is left alone. A changed copy with something to offer waits for
+  the person: MCP is marked `new` in the list of settings, and replacing or removing the copy asks first. An
+  update that fails is a warning in the log and a line in the agent's tab that says why. Opening the settings
+  tries it again, so the line goes once the cause is gone.
 
 The skill's examples are tested. `apps/cli/tests/skill_examples.rs` writes every YAML and proto block to one
 throwaway workspace and runs `preman list`, `preman lint --strict` and `preman protos --check` over it. It then runs
@@ -65,10 +71,14 @@ Rejected:
 - **A folder for each agent.** Cursor and OpenCode have folders of their own, but they read the shared one too.
   The same skill in both would only be one more copy to keep up to date.
 - **Updating the skill whenever the CLI runs.** A command that sends a request should not write to an
-  agent's settings.
+  agent's settings. The app may, as it does with its copy of the command (record 102): the person asked it for the
+  skill once, and its settings show what is there.
+- **Asking before every update in the app.** The question has one sensible answer when nobody changed the copy, and
+  until it is given the agent works from an older skill.
 
 ## Consequences
 
+- The app writes to an agent's folder without asking each time. Its log names every folder it updated.
 - The binary grows by the size of the skill, about 35 KB.
 - A correction to the skill reaches people with the next release, when they start the app, or
   run `preman skill install` again. The CLI does not remind them; `preman skill` shows an older copy as `older`.
