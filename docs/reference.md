@@ -45,6 +45,7 @@ preman connections [list]
 preman connections show|test|duplicate|delete <name>
 preman connections add|edit <name> <fields>
 preman connections rename <name> <new name>
+preman skill [list | install | remove] [--agent <name>] [--project] [--force]
 ```
 
 | Option                           | Behavior                                                                                                                                                             |
@@ -125,6 +126,21 @@ take the fields of the connection's kind, and a field of another kind is an erro
 | `--registry <url>`      | kafka      | The schema registry. An empty one drops it.                                 |
 
 `--dir`, `--env` and `--json` apply to every form, and the `--ssl-*` options and `-k` to `test`.
+
+### Skill
+
+`preman skill` shows, installs, updates and removes [preman's skill for coding agents](guide/skill.md).
+It needs no workspace. Without a subcommand it lists what each agent has.
+
+| Option           | Behavior                                                                                                                                                |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--agent <name>` | `claude`, `codex`, `cursor` or `opencode`. Repeatable. By default `install` takes the agents found here, `remove` every copy, and `list` all four.      |
+| `--project`      | The git repository that holds the current directory, instead of your home folder.                                                                       |
+| `--force`        | Also replace or remove a copy that was changed or that preman did not write, or a symbolic link itself. `install` also replaces a newer version's copy. |
+| `--dir <path>`   | With `--project`, the directory to start from.                                                                                                          |
+| `--json`         | Print the result as JSON.                                                                                                                               |
+
+When one folder is refused, the others are still done, and the error names the refused ones.
 
 ## Reporters
 
@@ -1036,6 +1052,9 @@ use only `0` and `1`; deleting a key the session does not keep is `1`.
 
 `connections` uses `0`, `1` and `2`: `2` when `connections test` could not connect. A schema registry
 that does not answer keeps `0`, because the cluster did.
+
+`skill` uses only `0` and `1`. A copy it left alone, an unknown agent, no agent found on the machine and
+`--project` outside a git repository are all `1`. Removing a skill that is not there is `0`.
 
 `migrate` uses only `0`, `1`, and `2`. Postman Desktop not running, a missing or ambiguous
 `--workspace`, a missing `--out`, a destination that is not empty, and a name no filesystem accepts

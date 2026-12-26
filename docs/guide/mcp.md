@@ -5,6 +5,7 @@ agent on the same machine (Claude Code, Cursor, Codex, OpenCode and the like) ca
 edit requests and flows in the workspaces the app knows. The agent's runs show in the window like
 your own.
 [Decision 092](../decisions/092-the-app-serves-agents-over-mcp.md) explains why it is built this way.
+To teach an agent how to write request files well, also install [preman's skill](skill.md).
 
 ## Turning it on
 
