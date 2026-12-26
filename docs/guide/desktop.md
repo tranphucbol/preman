@@ -146,7 +146,8 @@ A SQL request shows **SQL** where an HTTP request shows its method, or the datab
 points at in the active environment, with its logo, the connection's name with the workspace's
 connections a click away, and **Run**. **Query** holds the statement and **Format**, **Settings**
 the row limit, the timeout and **Allow writes**. **Rows** shows the result as a grid; a write that is allowed waits for **Commit** or
-**Roll back**, and rolls back by itself after 60 seconds. See [Querying a database](sql.md).
+**Roll back**, and rolls back by itself after 60 seconds. On MySQL, MariaDB and TiDB that
+[does not undo a `DROP` and its like](sql.md#what-a-rollback-does-not-undo). See [Querying a database](sql.md).
 
 The sidebar's **Connections** section lists databases, Kafka clusters and Redis servers. It opens each in a tab to
 edit its fields, **Test** it and see the requests that use it

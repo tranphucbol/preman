@@ -153,12 +153,22 @@ applies.
 
 With it on, the statement runs in a transaction, and what happens next depends on who ran it:
 
-- in the app, **Run** shows the rows changed with **Commit** and **Roll back**; nothing is kept
-  until you commit, and the transaction rolls back by itself after 60 seconds;
+- in the app, **Run** shows the rows changed with **Commit** and **Roll back**; a change to rows is
+  kept only when you commit, and the transaction rolls back by itself after 60 seconds;
 - `preman run` rolls back and says so, unless you pass `--commit`;
-- a [flow](flows.md) rolls back;
+- a [flow](flows.md) rolls back, and cannot commit;
 - an agent's `run`, `send_tab` and `run_flow` over [MCP](mcp.md) run read-only, whatever the request
   says.
+
+### What a rollback does not undo
+
+On MySQL, MariaDB and TiDB, `CREATE`, `ALTER`, `DROP`, `RENAME` and `TRUNCATE` take effect at once, as
+do the other statements the server commits by itself. **Roll back**, a `preman run` without
+`--commit` and a flow undo none of them, although preman says that the transaction rolled back and
+that nothing changed. So do not try such a statement out on a database you want to keep as it is.
+
+This was tried with `preman run` and a flow on MySQL 8.4 and TiDB 8.5. MariaDB documents the same rule.
+Postgres rolls these statements back.
 
 ## In the app
 

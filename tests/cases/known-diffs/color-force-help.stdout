@@ -75,7 +75,9 @@
                         reflection) instead of reading the request's; nothing
                         is written
       --commit          SQL only: commit what a request with mutationsEnabled
-                        changes; without it the transaction rolls back
+                        changes; without it the transaction rolls back, which
+                        undoes no CREATE, ALTER, DROP or TRUNCATE on MySQL,
+                        MariaDB and TiDB
       --bail            in a collection run, stop at the first request that fails
   -r, --reporter <name> reporter to use; repeat or comma-separate (cli, json, junit)
       --reporter-json-export <path>
