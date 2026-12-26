@@ -86,6 +86,8 @@ crates/                          the engine; no crate here depends on preman-pro
   preman-api/                    what a front end calls: catalog, edits, mutations, inspect, lint,
                                  specs, select (the only ambiguity escape), watch, git, grep
   preman-postman/, preman-import/  Postman cloud migration; pasted curl and grpcurl commands
+  preman-skill/                  the skill for coding agents: skills/ embedded, where each agent looks,
+                                 what is there now, install, update and remove (record 147)
   preman-appearance/             themes, density, fonts; palettes/ are vendored upstream (NOTICE)
                                  and the generate-themes binary turns them into themes
   preman-history/                what preman sent, from the app, MCP or the CLI: types, and with
@@ -126,6 +128,10 @@ tests/fixtures/ws/               a real Postman workspace + .proto used by every
 tests/fixtures/http-ws/          the HTTP workspace; `Legacy Http` in `ws/` is a skipped websocket
 tests/fixtures/ssl/              committed certificates; regenerate with `generate.sh`
 tests/support/big-workspace.ts   generates an N-request workspace in a temp dir; never committed
+skills/preman-collection/        the skill `preman skill install` writes; its YAML and commands are
+                                 tested by apps/cli/tests/skill_examples.rs. When preman's request
+                                 files or commands change, change it too. Not .agents/skills/, which
+                                 is for working on preman
 npm/                             the one npm package the CLI ships in: all five binaries + launcher
 docs/decisions/                  the decision records
 docs/migration/                  the port's archived paperwork

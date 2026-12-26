@@ -158,6 +158,7 @@ code, each naming the ADRs it came from.
 | [142](142-the-response-stands-below-or-beside-the-request.md)              | The response stands below or beside the request                                            |
 | [143](143-one-bar-on-windows.md)                                           | One bar on Windows, with Windows' own buttons                                              |
 | [146](146-preman-replaces-itself-in-place-on-windows.md)                   | preman replaces itself in place on Windows                                                 |
+| [147](147-the-skill-ships-inside-preman.md)                                | The skill for coding agents ships inside preman                                            |
 
 001-015 were taken before implementation began. 016-019 were taken during it, and 017 in particular
 exists because measuring the budget in 016 disproved the first way it was phrased. 020-022 came with
@@ -862,5 +863,8 @@ the shell lies over them, and they work while the page hangs.
 
 146 ends the PowerShell script of the Windows update, which never ran. The running preman swaps the file,
 starts the new version and only then quits, so a step that fails is undone and said.
+
+147 embeds a skill for coding agents in the binary, so what it teaches is what this preman does. preman
+keeps a hash of each file it wrote, and leaves a copy somebody changed alone.
 
 `TEMPLATE.md` is the shape of a new one.

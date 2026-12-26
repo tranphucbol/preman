@@ -48,6 +48,8 @@ does the rest: history, branches and review. There is nothing to host and nothin
 - [Import a pasted `curl` or `grpcurl`](docs/guide/import-and-copy.md), or copy a request as one
 - [History](docs/guide/history.md) of every request sent, from the app, the CLI or an agent
 - [MCP](docs/guide/mcp.md), so a coding agent can list, run and edit your requests
+- [A skill for coding agents](docs/guide/skill.md) that teaches them to write those requests:
+  `preman skill install`
 
 <img src="docs/media/flow.gif" alt="Running a flow on the canvas, reading the Login block's output and the run log" width="900">
 
@@ -130,6 +132,7 @@ changes only the value you touched, so comments and formatting in the YAML stay 
 - [Saved connections](docs/guide/connections.md): databases, Kafka clusters and Redis servers, and testing them.
 - [Querying a database](docs/guide/sql.md): connections, SQL requests and transactions.
 - [Sending a Redis command](docs/guide/redis.md): one command, its reply, and allowing writes.
+- [The skill for coding agents](docs/guide/skill.md): teaching Claude Code, Codex, Cursor or OpenCode to write requests.
 
 **The desktop app**
 

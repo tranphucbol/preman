@@ -19,6 +19,8 @@ ${pc.bold("usage")}
   preman migrate --list               list the cloud workspaces Postman can see
   preman migrate --workspace <id|name> --out <dir> [--dry-run]
                                       copy a Postman cloud workspace to disk
+  preman skill                        preman's skill for coding agents: list, install or remove it
+                                      (preman skill --help)
   preman open [<dir>]                 open the workspace in the desktop app (macOS)
 
 ${pc.bold("options")}
