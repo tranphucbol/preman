@@ -8,8 +8,8 @@ use preman_skill::{Agent, Machine, Place, Platform, Scope, Skill, install, place
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-const CLAUDE: &str = ".claude/skills/preman-collection";
-const SHARED: &str = ".agents/skills/preman-collection";
+const CLAUDE: &str = ".claude/skills/preman";
+const SHARED: &str = ".agents/skills/preman";
 
 struct Home {
     dir: TempDir,
@@ -170,7 +170,7 @@ fn given_an_older_and_a_changed_copy_when_installed_then_one_is_updated_and_one_
 
     let output = home.run(&["install"]);
     assert_eq!(code(&output), 1);
-    assert!(stdout(&output).starts_with("updated preman-collection"));
+    assert!(stdout(&output).starts_with("updated preman "));
     assert!(!home.path(SHARED).join("old.md").exists());
     let error = stderr(&output);
     assert!(
@@ -314,6 +314,6 @@ fn given_an_app_that_updates_while_the_cli_installs_when_both_end_then_one_whole
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect();
-        assert_eq!(names, ["preman-collection"]);
+        assert_eq!(names, ["preman"]);
     }
 }

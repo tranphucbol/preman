@@ -27,7 +27,7 @@ import { prepare } from "../wdio.conf.js";
 // of what is tested.
 const HOME_ENV = "PREMAN_SKILL_HOME";
 const LOCALHOST = "127.0.0.1";
-const SKILL = "preman-collection";
+const SKILL = "preman";
 const SKILL_FILE = "SKILL.md";
 const MANIFEST = ".preman-skill.json";
 /** Before every version an app can have. */

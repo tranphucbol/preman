@@ -129,7 +129,7 @@ tests/fixtures/ws/               a real Postman workspace + .proto used by every
 tests/fixtures/http-ws/          the HTTP workspace; `Legacy Http` in `ws/` is a skipped websocket
 tests/fixtures/ssl/              committed certificates; regenerate with `generate.sh`
 tests/support/big-workspace.ts   generates an N-request workspace in a temp dir; never committed
-skills/preman-collection/        the skill `preman skill install` writes; its YAML and commands are
+skills/preman/                   the skill `preman skill install` writes; its YAML and commands are
                                  tested by apps/cli/tests/skill_examples.rs. When preman's request
                                  files or commands change, change it too. Not .agents/skills/, which
                                  is for working on preman

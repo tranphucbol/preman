@@ -1,5 +1,5 @@
 ---
-name: preman-collection
+name: preman
 description: Create or update preman requests, which are Postman collections kept as YAML files under postman/ in a repository, for HTTP, gRPC (unary and streaming), SQL, Kafka and Redis. Use when asked to create, add or sync requests for an API, service, proto, topic, table or cache; to write or fix a .request.yaml, definition.yaml, environment or .postman/connections.yaml file; to add tests or signing scripts to a request; or to check requests with preman list, preman lint or preman protos. Reads the contract from specs, protos and source, proposes a plan, writes the files after confirmation and verifies them, keeping what people wrote by hand.
 license: GPL-3.0-or-later
 ---

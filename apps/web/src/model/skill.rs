@@ -203,8 +203,8 @@ mod tests {
     use super::*;
     use protocol::skill::SkillAgent;
 
-    const CLAUDE_FOLDER: &str = "~/.claude/skills/preman-collection";
-    const SHARED_FOLDER: &str = "~/.agents/skills/preman-collection";
+    const CLAUDE_FOLDER: &str = "~/.claude/skills/preman";
+    const SHARED_FOLDER: &str = "~/.agents/skills/preman";
 
     fn agent(id: &str) -> SkillAgent {
         SkillAgent {
