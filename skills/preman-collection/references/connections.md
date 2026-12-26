@@ -28,7 +28,7 @@ An entry with no `kind` is a database: `mysql://`, `mariadb://`, `tidb://`, `pos
 ```bash
 preman connections                       # list them; passwords are masked
 preman connections show orders_db
-preman connections add order_cache --url redis://localhost:6379/0
+preman connections add session_cache --url redis://localhost:6379/1
 preman connections test orders_db        # connects once: a live call, so ask first
 ```
 

@@ -121,7 +121,7 @@ order: 1000
 
 - `methodPath` is `package.Service.Method`, with dots.
 - `schema.location` is relative to the request file. Name the proto that defines the service.
-- `metadata` is a list, with lowercase keys. A map is refused. Inherited `auth` becomes metadata, so do
+- Write `metadata` as a list, with lowercase keys, which is Postman's form. preman reads a map too. Inherited `auth` becomes metadata, so do
   not also write `authorization`.
 - Leave `methodDescriptor` out of a new request, and unchanged in an old one. It is Postman's
   snapshot of the schema, used only when the proto cannot be loaded.
@@ -218,5 +218,6 @@ order: 6000
 
 ## Refused calls
 
-A status other than `OK` exits `2` and skips `onMessage` and `afterResponse`, so a test there never sees
-`NOT_FOUND`. Write an expected refusal in the description instead.
+A status other than `OK` exits `2` and skips `afterResponse`, so a test there never sees `NOT_FOUND`.
+Write an expected refusal in the description instead. A stream that fails halfway has already run
+`onMessage` for each message that came before.

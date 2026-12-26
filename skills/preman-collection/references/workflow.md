@@ -98,18 +98,24 @@ preman env show -e LOCAL   # the variables the requests name exist
 ```
 
 `preman lint` does not say whether a `{{token}}` has a value: compare the tokens with the environment
-and the collection's variables yourself. When a warning is deliberate, for example
+and the collection's variables yourself. `preman env show` prints every value as it is, so run it only
+for the shared environment, never for a personal one. When a warning is deliberate, for example
 `grpc-schema-reflection`, say so in the report.
 
-To exercise variables, scripts and message encoding without reaching the service, point a gRPC
-request at a port nothing listens on. This is safe only when no script calls `pm.sendRequest`:
+Lint does not read a gRPC message against its proto either. Compare each field name, type and enum
+value with the proto by hand.
+
+To try variables and pre-request scripts without reaching the service, point a gRPC request at a port
+nothing listens on. This is safe only when no script of the request, its folders or its collection
+calls `pm.sendRequest`:
 
 ```bash
-preman run "Orders/Watch Order" -e LOCAL --url localhost:1 --plaintext --timeout-request 1000 --no-save -v
+preman run "Orders/gRPC/Watch Order" -e LOCAL --url localhost:1 --plaintext --timeout-request 1000 --no-save -v
 ```
 
-The expected result is `UNAVAILABLE` and exit code `2`. It proves the request can be prepared,
-nothing more.
+The expected result is `UNAVAILABLE` and exit code `2`. It shows that every variable has a value and
+the pre-request scripts run. A message with a wrong field gives the same result, so do not report the
+message as checked.
 
 After the user approves a real call, run that one request and report its exit code: `0` ok, `1` usage
 or configuration, `2` transport, `3` a business failure, `4` a failed test. `--no-save` keeps script

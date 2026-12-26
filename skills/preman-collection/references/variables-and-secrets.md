@@ -64,7 +64,8 @@ empty secrets and let the user type them in. Do not ask for a secret in chat. Th
 preman run "Orders/Get Order" -e LOCAL-mine
 ```
 
-**For one run, or in CI**, pass it from the shell or the CI secret store, never written out:
+**For one run, or in CI**, pass it from the shell or the CI secret store. The command names
+the shell's variable, not the value:
 
 ```bash
 preman run "Orders/Get Order" -e LOCAL --var "access_token=$ORDERS_TOKEN"
@@ -80,7 +81,12 @@ personal environment. See [connections.md](connections.md).
   with `--no-save`.
 - `--save-example` stores the real response in the workspace, tokens and personal data included. Clean it
   before it is committed.
-- `-v` prints headers and bodies, and `preman env show` prints every value. Do not paste that output into a commit, an issue or a chat.
+- **preman's history keeps what was sent.** Every `preman run` stores the request as it went out, tokens and
+  passwords in clear, in `history.sqlite` in preman's own folder of the user, outside the repository. That
+  goes for a personal environment and for `--var` too. `PREMAN_HISTORY=off` before the command keeps a run
+  out of it; set it in CI. Tell the user when a real secret was sent.
+- `-v` prints headers and bodies, and `preman env show` prints every value. Do not run `env show` for a
+  personal environment, and do not paste such output into a commit, an issue or a chat.
 - A url can hold a login: `mysql://app:password@host`. Use a variable for the password.
 
 When a committed file already holds a secret, say which file and key, not the value. Offer to replace it

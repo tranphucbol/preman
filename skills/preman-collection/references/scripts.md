@@ -7,7 +7,7 @@ A request's scripts are a list, each with `type`, `language: text/javascript` an
 | HTTP       | `beforeRequest`                  |             | `afterResponse`                |
 | gRPC       | `beforeInvoke`                   | `onMessage` | `afterResponse`                |
 | Kafka      | `beforeProduce`, `beforeConsume` |             | `afterProduce`, `afterConsume` |
-| SQL, Redis |                                  |             | `afterResponse`                |
+| SQL, Redis | `beforeRequest`                  |             | `afterResponse`                |
 
 On a collection or folder every type carries its protocol, and one without a prefix is skipped with
 a warning:
