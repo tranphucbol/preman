@@ -72,7 +72,9 @@ error: the skill was not installed
   --force overwrites or removes these files; files you added stay
 ```
 
-`--force` replaces or removes that copy. The same goes for a folder of that name preman did not write.
+`--force` replaces or removes that copy. The same goes for a folder of that name preman did not write,
+and for a file of yours in the place of one of the skill's. On most Macs and on Windows that includes a
+name that differs only in upper and lower case, such as `skill.md`.
 `install` also leaves a copy from a newer preman alone unless you pass `--force`. Files you added to the
 folder always stay. `preman skill` says when this preman has a newer skill than the one you changed.
 

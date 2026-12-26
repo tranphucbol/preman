@@ -17,15 +17,22 @@ it as the CLI does.
   a SHA-256 of each file, computed with line endings evened out. A folder that still matches may be
   updated or removed. One that does not is the person's, and needs `--force`.
 - **Files a person added stay**, on an update, with `--force` and on removal.
+- **The disk says what is there, not a list of names.** On most Macs and on Windows `skill.md` is `SKILL.md`, and on
+  a Mac two Unicode forms of a name are one file. So preman looks up each path it ships, the manifest's too, and
+  anything there that it did not write is in the way and needs `--force`. A link with such a name is too.
+- **Every file is written as a new one**, in a folder preman just made. Writing fails when the name is taken, by a
+  file or by a link, so nothing is written over and nothing is written through a link a repository carries.
 - **Nothing goes through a link to the skill.** When the skill folder is a symbolic link, preman leaves it
   alone, and `--force` replaces or removes the link only. A linked `skills` folder in the home folder is
   followed, because people keep their settings that way. In a repository it is refused when it leads out of it.
 - **A whole folder is swapped.** The new one is built beside the old one, then two renames put it in place. A step
-  that fails puts the old one back. After a crash between the renames, the next change does.
+  that fails puts the old one back. After a crash between the renames, the next change does. When another tool has
+  made a new folder there meanwhile, the saved one is deleted only if every file in it is preman's or is in the
+  new folder as well. Otherwise the change stops and names the folder and the files.
 - **One preman at a time changes a folder.** To a second one, a swap under way looks like a crash to clean up
   after. A lock the system releases when its holder ends keeps them apart: on the `skills` folder itself, and on
-  Windows, which locks no folders, on a file that is gone when it is closed. After three seconds of waiting it
-  is an error.
+  Windows, which locks no folders, on a file that is gone when it is closed. That file is always a new one, because
+  closing it deletes it. After three seconds of waiting it is an error.
 - **A second call only updates.** The desktop app updates an untouched older copy by itself when it starts, and
   `update` is for that: it never installs where nothing was, never forces, and in every state but an older
   copy it leaves the skill as it is. `install` would bring back a skill the person removed.
@@ -33,8 +40,9 @@ it as the CLI does.
   copy started from, and not an earlier one. Most releases leave the skill as it is.
 
 The skill's examples are tested. `apps/cli/tests/skill_examples.rs` writes every YAML and proto block to one
-throwaway workspace and runs `preman list`, `preman lint --strict` and `preman protos --check` over it. It also
-checks that each `preman` command and option the skill names exists.
+throwaway workspace and runs `preman list`, `preman lint --strict` and `preman protos --check` over it. It then runs
+every command line of the skill on that workspace. Lines that need a server are not run: for a `preman run` the test
+checks that the request exists, and for the rest that the help has the command and its options.
 
 ## Rationale
 
@@ -65,8 +73,10 @@ Rejected:
   run `preman skill install` again. The CLI does not remind them; `preman skill` shows an older copy as `older`.
 - A network disk that has no locks is used without one.
 - A change to the request files or to a command has to change the skill in the same pull request. The test
-  catches an example that stops working and a command that is gone. It cannot catch a new feature the
-  skill does not mention.
+  catches an example that stops working and a command that is gone. It cannot catch a wrong sentence, or a new
+  feature the skill does not mention.
+- After a power cut on Windows the lock's file can stay behind. The error names it, and a person deletes it.
+- A file the person saves into the skill folder during the swap itself, a few milliseconds, can be lost.
 - Codex, Cursor and OpenCode cannot be told apart once installed. Removing the skill for one removes it for all
   three, and the output names them.
 - The folders are other programs' conventions and may move. They are in one file, `src/agent.rs`.
