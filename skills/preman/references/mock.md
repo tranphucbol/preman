@@ -56,8 +56,9 @@ order: 1000
   too, one file each.
 - A query parameter in the example's url or in its `queryParams` is one the call must have.
 - `preman lint` does not read example files. `preman mock routes` does, and exits `1` on one it cannot read.
-- `preman run "Orders/Get Order" --save-example Found` keeps a real answer as an example. That is a live call, and
-  the file holds what came back: take tokens and personal data out of it.
+- `preman run "Orders/Get Order" --save-example "Found live"` keeps a real answer as an example. That is a live call.
+  Take a new name: one the request already has is refused, and only after the call. The file holds what came back, so
+  take tokens and personal data out of it.
 
 ## Run it
 

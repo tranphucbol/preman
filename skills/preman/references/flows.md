@@ -1,9 +1,8 @@
 # Flows
 
 A flow chains saved requests: one block's answer feeds the next. It is one JSON file, `postman/flows/<Name>.flow`.
-**No command creates or edits a flow: write the file.** The canvas needs the desktop app, as do the MCP tools
-`create_flow` and `edit_flow` ([mcp.md](mcp.md)). When only an order is needed, a
-[folder run](running.md#a-folder-or-a-collection) is simpler: scripts pass variables on.
+**No command creates or edits a flow: write the file.** The canvas and the [MCP tools](mcp.md) need the desktop app.
+When only the order matters, a [folder run](running.md#a-folder-or-a-collection) is simpler.
 
 1. [A whole flow](#a-whole-flow)
 2. [Blocks and wires](#blocks-and-wires)
@@ -14,7 +13,7 @@ A flow chains saved requests: one block's answer feeds the next. It is one JSON 
 
 ## A whole flow
 
-This creates an order, takes `id` out of the answer's body and reads the order back. Both requests exist as files:
+This creates an order and reads it back by the `id` in the answer. Both requests exist as files:
 
 ```json postman/flows/Create then read.flow
 {
@@ -100,33 +99,33 @@ This creates an order, takes `id` out of the answer's body and reads the order b
 - **Request**, `task/http-request@2`, runs a saved request of any kind. `element` names it by file path; only HTTP has a
   `method`. Each `{{variable}}` of the request is an input. List only the ones you wire: the others keep their value
   from `--var` and the environment. The input `@` only makes the block wait.
-- `success` carries `{ status, statusText, headers, body }`, and `value` is a path in that: `body.id`,
-  `body.items[0].sku`. An empty `value` takes the whole packet. `body` is the message
-  for gRPC (a list for a stream), a list of rows for SQL, of records for Kafka, and the reply for Redis.
+- `success` carries `{ status, statusText, headers, body, time, tests }`, and `value` is a path in that: `body.id`,
+  `body.items[0].sku`. An empty `value` takes the whole packet. `body` is the message for gRPC (a list for a stream),
+  a list of rows for SQL, of records for Kafka, and the reply for Redis.
 - `failure` carries the same and `error`, when the call fails or its status is not 2xx. Unwired, that ends the run
-  with exit `2` or `3`. A failed `pm.test` always ends it, with exit `4`.
+  with exit `2` or `3`. A failed `pm.test` ends it with exit `4`, unless the block has `ignoreTestResults: true`.
 - `scriptsModifyEnvVars: false` keeps what a script sets with `pm.environment.set` out of the environment file, and
   away from the next block too. Pass the value over a wire.
 
 ## Other blocks
 
-| Block                           | `config`                                              | In                | Out                           |
-| ------------------------------- | ----------------------------------------------------- | ----------------- | ----------------------------- |
-| Evaluate, `logic/manipulate@1`  | `language: "ts"`, `tscript`, `variables`              | `variables\|<id>` | `out`                         |
-| If, `preman/if@1`               | `language: "ts"`, `expression`, `variables`           | `data`, variables | `then`, `else`                |
-| Condition, `preman/condition@1` | as If, with `conditions`: `{ id, title, expression }` | `data`, variables | `conditions\|<id>`, `default` |
-| Validate, `preman/validate@1`   | `schema`, a JSON Schema                               | `data`            | `pass`, `fail`                |
-| Delay, `preman/delay@1`         | `ms`                                                  | `in`              | `out`                         |
-| OR, `preman/or@1`               |                                                       | `a`, `b`          | `out`, the first to come      |
-| For, `preman/for@1`             |                                                       | `list`            | `item`, once per item         |
-| Collect, `preman/collect@1`     |                                                       | `item`            | `list`, in loop order         |
-| Module, `system/module@1`       | `flowId`, another flow's path                         | `inputs\|<id>`    | `outputs\|<id>`               |
+| Block                           | `config`                                            | In                | Out                           |
+| ------------------------------- | --------------------------------------------------- | ----------------- | ----------------------------- |
+| Evaluate, `logic/manipulate@1`  | `language: "ts"`, `tscript`, `variables`            | `variables\|<id>` | `out`                         |
+| If, `preman/if@1`               | `language: "ts"`, `expression`, `variables`         | `data`, variables | `then`, `else`                |
+| Condition, `preman/condition@1` | If's, and `conditions`: `{ id, title, expression }` | `data`, variables | `conditions\|<id>`, `default` |
+| Validate, `preman/validate@1`   | `schema`, a JSON Schema                             | `data`            | `pass`, `fail`                |
+| Delay, `preman/delay@1`         | `ms`                                                | `in`              | `out`                         |
+| OR, `preman/or@1`               |                                                     | `a`, `b`          | `out`, the first to come      |
+| For, `preman/for@1`             |                                                     | `list`            | `item`, once per item         |
+| Collect, `preman/collect@1`     |                                                     | `item`            | `list`, in loop order         |
+| Module, `system/module@1`       | `flowId`, a path from this file's folder            | `inputs\|<id>`    | `outputs\|<id>`               |
 
 - A script reads each entry of `variables` by its `key`; the entry looks like one of `requestVariables`. The last
   statement of `tscript` is the result. An `expression` also reads `data`, and may use `pm.test`.
-- **A branch that is not taken skips every block it leads to, also one that another branch feeds.** So give each branch
-  its own Output, or join the branches with OR first.
-- Postman may not open a flow with a `preman/…` block: those ids are preman's own.
+- **A branch not taken skips every block it leads to, also one that another branch feeds.** Give each branch its own
+  Output, or join them with OR.
+- Postman may not open a flow with a `preman/…` block.
 
 For any other block, ask for that one; the whole list is 32 KB:
 
@@ -162,21 +161,24 @@ preman flow list                             # every flow, its inputs and scenar
 preman flow lint "Create then read"          # wires it without running it
 ```
 
-Lint finds a port or a request that does not exist. **It accepts a block kind that does not exist, and a path the answer
-does not have**, such as `body.order_id`: compare kinds with `preman flow kinds`, and run the flow. `preman lint`
-does not read flows at all.
+Lint finds a port or a request that does not exist. **It accepts an unknown block kind, and a path the answer does not
+have**, such as `body.order_id`: compare kinds with `preman flow kinds`, and run the flow. `preman lint` does not read
+flows.
 
 ## Run it
 
-Start the [mock](mock.md#run-it) first, with an example for each HTTP request of the flow. A flow has no `--url`: set the
+Start the [mock](mock.md#run-it) first, with an example for each HTTP request. A flow has no `--url`: set the
 variable its requests take the origin from.
 
 ```bash
 preman flow run "Create then read" -e LOCAL --var http_url=http://127.0.0.1:4010 --no-save
-preman flow runs                             # kept runs, newest first
+preman flow runs                             # kept runs
 preman flow log last                         # one run again, block by block; --node picks a block
 ```
 
-The run prints a line per block and ends with `Completed in …` or the reason it stopped. Only blocks that ran are
-listed: look for the Output. gRPC, SQL, Kafka and Redis requests in a flow go to their real servers, mock or not, and
-a write of a SQL request is always rolled back. Exit codes are those of [running.md](running.md#exit-codes).
+The run prints a line per block and ends with `Completed in …` or why it stopped. Only blocks that ran are
+listed: look for the Output. [Exit codes](running.md#exit-codes) are those of any run.
+
+**A flow run is a live call, so ask first**, unless every request goes to your mock. gRPC, SQL, Kafka and Redis requests
+go to their real servers. What Kafka publishes and Redis writes stays. A SQL write is rolled back, but
+[on MySQL, MariaDB and TiDB not a `DROP` or its like](sql.md#reading-and-writing).

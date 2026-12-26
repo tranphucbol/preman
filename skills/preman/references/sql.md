@@ -57,10 +57,15 @@ On MySQL, MariaDB and TiDB a query with a `{{token}}` cannot also hold a bare `?
 A statement that changes data needs all three, and each is a decision of the user's:
 
 1. `settings.mutationsEnabled: true`, or it is refused with exit `3`.
-2. An approved run. It happens in a transaction, which `preman run` rolls back and says so.
+2. An approved run. It happens in a transaction, which `preman run` rolls back.
 3. `--commit` on that run, to keep the change.
 
-A flow always rolls back, and preman's MCP tools only read.
+A flow rolls back too and cannot commit. preman's MCP tools only read.
+
+**On MySQL, MariaDB and TiDB no rollback undoes `CREATE`, `ALTER`, `DROP`, `RENAME` or `TRUNCATE`.** They take effect at
+once, in `preman run` without `--commit` and in a flow alike, **although preman then says that the transaction rolled
+back and nothing changed**. Never run one there as a trial: tell the user it is final, and ask for that. Postgres does
+roll them back.
 
 ## Scripts
 

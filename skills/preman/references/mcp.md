@@ -40,7 +40,8 @@ A tool that is missing is switched off in Settings → MCP: tell the user which 
 - `create_flow`, `edit_flow` and the connection tools write at once; they have no draft. Put them in the plan.
 - `edit_tab` takes the `revision` that `read_tab` gave, and is refused when the text changed since.
 - `run`, `send_tab` and `run_flow` use SQL and Redis read-only, whatever the request allows. A write needs
-  `preman run`, and a SQL write `--commit` too.
+  `preman run`, and a SQL write `--commit` too. **Nothing else is held back**: a Kafka producer publishes, and an HTTP or
+  gRPC call does what it does.
 - `run` uses the environment chosen in the window. Pass `environment` to be sure, and `purpose` to say why.
 - `run` answers the first 32 KiB of a body; `read_body` reads on, and `wait_run` picks up a run that takes longer.
 - `workspace` can be left out when the window shows the right one. `list_workspaces` shows which ones there are.

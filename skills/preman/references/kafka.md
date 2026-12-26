@@ -86,8 +86,9 @@ order: 2000
 | `type: beginning`, `type: end`                | the oldest record kept, or only what comes from now on  |
 | `type: timestamp`, `timestamp: 1767225600000` | the first record at or after that time, in milliseconds |
 
-A topic entry may also have `partitions: [0, 1]`, and `startOffset` and `endOffset`, written as text (`"120"`). A name is a plain topic name: a
-pattern that starts with `^` is refused.
+A topic entry may also have `partitions: [0, 1]`, and `startOffset` and `endOffset`, written as text (`"120"`). The
+record at `endOffset` is read too, and once every partition is past its own, the read ends. A name is a plain topic
+name: a pattern that starts with `^` is refused.
 
 **Always bound a read with `stopAfter`.** Reaching the newest record does not end it. It ends at `maxRecords` (1000 by
 default), after `maxDurationMs` (30000) or after `idleMs` without a new record, whichever comes first. When it kept
