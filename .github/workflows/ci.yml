@@ -160,8 +160,9 @@ jobs:
 
   # Windows builds what `release.yml` builds there, so a tag is never the first Windows compile:
   # v0.10.0's release failed on Windows alone. The goldens and the cases were recorded on macOS
-  # (ADR-047), so the one thing tested here is what only Windows can: preman replacing a running
-  # `preman.exe` (record 146). Not in the release profile, which took 13 minutes for it.
+  # (ADR-047), so two things are tested here: preman replacing a running `preman.exe` (record 146),
+  # and the skill's folders, whose paths and renames are Windows' own (record 147). Not in the
+  # release profile, which took 13 minutes for the first.
   windows:
     runs-on: windows-latest
     defaults:
@@ -184,5 +185,8 @@ jobs:
       - run: cargo xtask dist --target x86_64-pc-windows-msvc --out "$RUNNER_TEMP/dist"
       - run: cargo xtask desktop package --target x86_64-pc-windows-msvc
       - run: "cargo test -p preman-desktop update::"
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+      - run: cargo test -p preman-skill
         env:
           CARGO_PROFILE_DEV_DEBUG: 0

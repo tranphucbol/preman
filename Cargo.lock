@@ -5146,6 +5146,7 @@ dependencies = [
  "preman-report",
  "preman-runner",
  "preman-scripts",
+ "preman-skill",
  "preman-tls",
  "preman-workspace",
  "regex",
@@ -5655,6 +5656,18 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "preman-skill"
+version = "0.1.0"
+dependencies = [
+ "preman-errors",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

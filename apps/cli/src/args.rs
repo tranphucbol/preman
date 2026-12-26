@@ -183,6 +183,17 @@ const CONNECTIONS_SHARED: &[&str] = &[
 pub const FLOW_COMMAND: &str = "flow";
 pub const MOCK_COMMAND: &str = "mock";
 pub const CONNECTIONS_COMMAND: &str = "connections";
+pub const SKILL_COMMAND: &str = "skill";
+
+/// `preman skill`'s own options (record 147).
+const SKILL_ONLY: &[OptionSpec] = &[
+    many("agent", None),
+    flag("project", None),
+    flag("force", None),
+];
+
+/// The options of [`OPTIONS`] a skill command reads.
+const SKILL_SHARED: &[&str] = &["dir", "json", "help", "version"];
 
 /// The options one command line is read against.
 #[derive(Clone, Copy)]
@@ -195,9 +206,9 @@ struct Table {
 /// Every option of every command: only to find which command a line names.
 const ANY: Table = Table {
     shared: None,
-    extra: &[FLOW_ONLY, MOCK_ONLY, CONNECTIONS_ONLY],
+    extra: &[FLOW_ONLY, MOCK_ONLY, CONNECTIONS_ONLY, SKILL_ONLY],
 };
-/// Every command but `flow`, `mock` and `connections`: `main.ts`'s table as it was.
+/// Every command but `flow`, `mock`, `connections` and `skill`: `main.ts`'s table as it was.
 const COMMANDS: Table = Table {
     shared: None,
     extra: &[],
@@ -213,6 +224,10 @@ const MOCK: Table = Table {
 const CONNECTIONS: Table = Table {
     shared: Some(CONNECTIONS_SHARED),
     extra: &[CONNECTIONS_ONLY],
+};
+const SKILL: Table = Table {
+    shared: Some(SKILL_SHARED),
+    extra: &[SKILL_ONLY],
 };
 
 impl Table {
@@ -442,6 +457,8 @@ fn table_for(args: &[String]) -> Table {
         MOCK
     } else if names(CONNECTIONS_COMMAND) {
         CONNECTIONS
+    } else if names(SKILL_COMMAND) {
+        SKILL
     } else {
         COMMANDS
     }

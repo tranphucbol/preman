@@ -40,6 +40,7 @@ preman-redis-fake = { path = "crates/preman-redis-fake" }
 preman-report = { path = "crates/preman-report" }
 preman-runner = { path = "crates/preman-runner" }
 preman-scripts = { path = "crates/preman-scripts" }
+preman-skill = { path = "crates/preman-skill" }
 preman-sql = { path = "crates/preman-sql" }
 preman-sql-url = { path = "crates/preman-sql-url" }
 preman-tls = { path = "crates/preman-tls" }
@@ -62,8 +63,10 @@ prost-reflect = "0.16"
 regex = "1"
 rustls = { version = "0.23", default-features = false }
 rustls-pki-types = "1"
+semver = "1"
 serde = "1"
 serde_json = "1"
+sha2 = "0.10"
 tempfile = "3"
 tokio = "1"
 tokio-rustls = { version = "0.26", default-features = false }

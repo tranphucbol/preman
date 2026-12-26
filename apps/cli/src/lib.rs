@@ -19,6 +19,7 @@ pub mod progress;
 pub mod prompt;
 pub mod render;
 pub mod reporters;
+pub mod skill;
 pub mod stream;
 pub mod text;
 

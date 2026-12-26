@@ -21,6 +21,7 @@ preman open [<dir>]                 open the workspace in the desktop app (macOS
 preman flow run <flow>              run a Postman flow; see Flows below
 preman mock [<request or folder>]   answer calls with saved examples (mock.md)
 preman mock calls [<id>]            the calls the mock server kept
+preman skill [install|remove]       preman's skill for coding agents (skill.md)
 preman --version                    print the version
 ```
 
