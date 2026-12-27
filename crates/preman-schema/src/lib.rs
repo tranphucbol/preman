@@ -16,7 +16,7 @@ use preman_workspace::schemas::{
 };
 use preman_yaml::check::Schema;
 
-const REQUEST_PATH: &str = "postman/collections/**/*.request.yaml";
+const REQUEST_PATH: &str = "postman/collections/*/**/*.request.yaml";
 
 /// One type of file.
 #[derive(Debug)]
@@ -25,7 +25,8 @@ pub struct FileType {
     pub name: &'static str,
     /// What the file holds, in a few words.
     pub about: &'static str,
-    /// Where such a file is, from the workspace root.
+    /// Where such a file is, from the workspace root: a glob an editor can use too. `**` may be
+    /// no folder at all, and preman finds the file in every place that fits.
     pub path: &'static str,
     pub shape: Shape,
     /// A whole file, small enough to read at a glance.
@@ -119,14 +120,14 @@ pub static FILE_TYPES: [FileType; 12] = [
     FileType {
         name: "collection",
         about: "a collection or folder",
-        path: "postman/collections/**/.resources/definition.yaml",
+        path: "postman/collections/*/**/.resources/definition.yaml",
         shape: Shape::One(&GROUP_DEFINITION),
         example: examples::COLLECTION,
     },
     FileType {
         name: "example",
-        about: "a saved response, which a mock can answer with",
-        path: "postman/collections/**/*.example.yaml",
+        about: "a saved response of the request its .resources folder is named after; a mock can answer with it",
+        path: "postman/collections/*/**/.resources/*.resources/examples/*.example.yaml",
         shape: Shape::One(&HTTP_EXAMPLE),
         example: examples::EXAMPLE,
     },

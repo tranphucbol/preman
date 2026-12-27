@@ -33,9 +33,13 @@ pub fn of_known(field: &Field) -> Value {
     headed("", described(field))
 }
 
-/// The schema of one tree a [`Pick`] chooses from.
-pub fn of_tree(title: &str, schema: &Schema) -> Value {
-    headed(title, node(schema))
+/// The schema of the tree `pick` chooses for `case`. Alone it takes no other case.
+pub fn of_case(title: &str, pick: &Pick, case: &str, schema: &Schema) -> Value {
+    let mut body = node(schema);
+    let kind = &mut body["properties"][pick.key];
+    let about = kind["description"].take();
+    *kind = json!({ "const": case, "description": about });
+    headed(title, body)
 }
 
 fn headed(title: &str, body: Value) -> Value {

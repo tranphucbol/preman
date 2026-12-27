@@ -5657,6 +5657,7 @@ dependencies = [
 name = "preman-schema"
 version = "0.1.0"
 dependencies = [
+ "glob",
  "jsonschema",
  "preman-api",
  "preman-auth",

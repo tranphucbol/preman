@@ -58,6 +58,22 @@ pub fn is_map_or_rows(field: &Field) -> bool {
     )
 }
 
+/// Whether any name may stand under a field, beside the rows it can also be written as.
+pub fn takes_any_name(field: &Field) -> bool {
+    match field.schema {
+        Schema::Union(options) => options.iter().any(|one| matches!(one, Schema::Record(_))),
+        _ => false,
+    }
+}
+
+/// Whether the fields under a field are those of each entry of its list or map.
+pub fn has_entries(field: &Field) -> bool {
+    matches!(
+        field.schema,
+        Schema::Array(Schema::Object(_)) | Schema::Record(Schema::Object(_))
+    )
+}
+
 /// What a field holds: `text`, `list of maps`, `producer | consumer`.
 pub fn holds(schema: &Schema) -> String {
     match schema {
