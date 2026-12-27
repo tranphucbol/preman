@@ -31,24 +31,24 @@ use crate::scripts::{ScriptSink, ThrowPolicy};
 use crate::wire::{FailureStage, SseFrame, Status};
 
 /// The most received messages a stream's body keeps, newest last (decision 5).
-const STREAM_BODY_MESSAGES: usize = 10_000;
+pub(crate) const STREAM_BODY_MESSAGES: usize = 10_000;
 /// The most bytes of compact JSON a stream's body keeps.
-const STREAM_BODY_BYTES: usize = 10 * 1024 * 1024;
-const LEFT_OUT_WARNING: &str = "earlier messages were left out of the response";
+pub(crate) const STREAM_BODY_BYTES: usize = 10 * 1024 * 1024;
+pub(crate) const LEFT_OUT_WARNING: &str = "earlier messages were left out of the response";
 const CANCELLED_WARNING: &str = "the stream was cancelled after";
-const SENT_EVENT: &str = "sent";
-const RECEIVED_EVENT: &str = "received";
-const HEADERS_TIMING: &str = "headersMs";
+pub(crate) const SENT_EVENT: &str = "sent";
+pub(crate) const RECEIVED_EVENT: &str = "received";
+pub(crate) const HEADERS_TIMING: &str = "headersMs";
 const DURATION_TIMING: &str = "durationMs";
 /// The status a stream shows between its headers and its end.
 const OPEN_STATUS: &str = "OK";
 const OPEN_CODE: i64 = 0;
 const CANCELLED_NAME: &str = "CANCELLED";
 /// How a stream's body is rendered for the body store.
-const BODY_CONTENT_TYPE: &str = "application/json";
-const BODY_INDENT: usize = 2;
-/// A gRPC frame has no SSE id.
-const NO_FRAME_ID: &str = "";
+pub(crate) const BODY_CONTENT_TYPE: &str = "application/json";
+pub(crate) const BODY_INDENT: usize = 2;
+/// A message has no SSE id.
+pub(crate) const NO_FRAME_ID: &str = "";
 /// A frame's `at` when the clock is before 1970, which no frame list sorts on.
 const NO_TIME: f64 = 0.0;
 /// Messages sent by hand that may wait for the socket; past it a send is refused, not queued.
@@ -131,7 +131,7 @@ pub(crate) fn stream_warnings(stream: &GrpcStreamOutcome) -> Vec<String> {
     warnings
 }
 
-fn now_ms() -> f64 {
+pub(crate) fn now_ms() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(NO_TIME, |since| since.as_secs_f64() * 1000.0)
@@ -213,6 +213,7 @@ impl Receiver<'_> {
                 event: event.to_owned(),
                 data,
                 id: NO_FRAME_ID.to_owned(),
+                base64: false,
             };
             events.frames(vec![frame], self.frame_bytes);
         }

@@ -25,7 +25,14 @@ const LONGEST_SENTENCE: usize = 130;
 const UNREAD_WORDS: [&str; 3] = ["not read", "No run reads", "does not"];
 /// The findings that name a key the file should not have.
 const UNKNOWN_KEY_RULE: &str = "redis-unknown-key";
-const LINTED: [&str; 5] = ["ws", "http-ws", "kafka-ws", "sql-ws", "redis-ws"];
+const LINTED: [&str; 6] = [
+    "ws",
+    "http-ws",
+    "kafka-ws",
+    "sql-ws",
+    "redis-ws",
+    "websocket-ws",
+];
 
 #[test]
 fn given_every_field_when_described_then_it_has_a_sentence() {
@@ -103,13 +110,29 @@ fn same(path: &str, known: impl IntoIterator<Item = &'static str>) {
 fn events(protocol: Protocol) -> Vec<&'static str> {
     known_script_types_for(protocol)
         .into_iter()
-        .filter(|event| protocol == Protocol::Grpc || !MESSAGE_SCRIPT_TYPES.contains(event))
+        .filter(|event| {
+            matches!(protocol, Protocol::Grpc | Protocol::WebSocket)
+                || !MESSAGE_SCRIPT_TYPES.contains(event)
+        })
         .collect()
 }
 
 #[test]
+fn given_the_formats_of_a_message_when_compared_then_they_are_the_ones_a_run_encodes() {
+    let fields = every_field();
+    let format = fields
+        .iter()
+        .find(|described| described.path == "websocket-message contentType")
+        .expect("the field");
+    assert!(matches!(
+        format.field.schema,
+        Schema::Enum(formats) if formats == preman_websocket::content::CONTENT_TYPES
+    ));
+}
+
+#[test]
 fn given_open_values_when_compared_then_they_are_the_readers_own() {
-    for kind in ["http", "grpc"] {
+    for kind in ["http", "grpc", "websocket"] {
         same(&format!("{kind} auth.type"), SUPPORTED_AUTH_TYPES);
     }
     same(
@@ -161,6 +184,7 @@ fn given_open_values_when_compared_then_they_are_the_readers_own() {
     same("kafka scripts.type", events(Protocol::Kafka));
     same("sql scripts.type", events(Protocol::Sql));
     same("redis scripts.type", events(Protocol::Redis));
+    same("websocket scripts.type", events(Protocol::WebSocket));
     for value in values_of("collection scripts.type") {
         let (protocol, event) = value.split_once(':').expect("a protocol and an event");
         let protocol = [
@@ -169,6 +193,7 @@ fn given_open_values_when_compared_then_they_are_the_readers_own() {
             ("kafka", Protocol::Kafka),
             ("sql", Protocol::Sql),
             ("redis", Protocol::Redis),
+            ("websocket", Protocol::WebSocket),
         ]
         .into_iter()
         .find_map(|(name, known)| (name == protocol).then_some(known))
@@ -181,7 +206,7 @@ fn given_open_values_when_compared_then_they_are_the_readers_own() {
 }
 
 /// Requests with a fault for each place lint can name.
-const FAULTY: [&str; 13] = [
+const FAULTY: [&str; 15] = [
     "$kind: http-request\nurl: x\nauth: {type: digest}\nheaders: {Authorization: a}\n",
     "$kind: http-request\nurl: x\nauth: {type: bearer, credentials: {token: t}}\nheaders: {Authorization: a}\n",
     "$kind: http-request\nurl: x\nbody: {type: json, content: '{bad'}\n",
@@ -193,12 +218,14 @@ const FAULTY: [&str; 13] = [
     "$kind: grpc-request\nname: g\nmethodPath: a.B/C\nmessage: {content: '{bad'}\nschema: {source: file, location: ./none.proto}\n",
     "$kind: sql-request\nname: s\nconnection: none\nquery: select {{a}}; select 2\nsettings: {rowLimit: 1.5, queryTimeoutMs: -1}\n",
     "$kind: redis-request\nname: r\nconnection: none\ncommand: GET 'a\nsettings: {timeoutMs: 0.5}\n",
+    "$kind: websocket-request\nname: w\nurl: ftp://x\nauth: {type: digest}\nscripts: [{type: onMessage, code: 'const ='}]\nheaders: [{key: Upgrade, value: a}]\nmessages: ./none\npreman: {send: [a], stopAfter: {maxMessages: 0, idleMs: -1, maxDurationMs: 0.5}}\nsettings: {handshakeTimeout: -1, maxPayload: -1, retryCount: 1}\n",
+    "$kind: websocket-request\nname: o\nurl: x\nmessages: ../../../..\n",
     "$kind: kafka-request\nname: p\nmode: producer\nauth: {type: basic}\nmessages: [{topic: t, value: {contentType: json, content: '{bad'}, headers: [{key: a}, {key: a}], preman: {value: {format: avro}}}]\n",
     "$kind: kafka-request\nname: c\nmode: consumer\ntopics: [{name: ^t}]\npreman: {stopAfter: never}\n",
 ];
 /// The places in [`FAULTY`] and the fixtures a finding is about, so that a lint that stopped
 /// looking is noticed.
-const FEWEST_PLACES: usize = 18;
+const FEWEST_PLACES: usize = 29;
 
 fn faulty_workspace() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir");

@@ -113,7 +113,9 @@ pub enum CatalogProtocol {
     Kafka,
     Sql,
     Redis,
-    /// A request kind preman does not run, such as a websocket; listed so the tree is complete.
+    #[serde(rename = "websocket")]
+    WebSocket,
+    /// A request kind preman does not run, such as Socket.IO; listed so the tree is complete.
     Unsupported,
 }
 
@@ -135,7 +137,7 @@ pub struct CatalogNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<CatalogProtocol>,
     /// The HTTP method, the gRPC method's last segment, a Kafka request's `PRODUCE` or
-    /// `CONSUME`, `SQL`, or `REDIS`.
+    /// `CONSUME`, `SQL`, `REDIS`, or `WS`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     /// The declared `auth.type`, trimmed and lowercased; absent when the file declares none.

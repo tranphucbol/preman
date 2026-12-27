@@ -25,12 +25,16 @@ use crate::render::redis::{
 use crate::render::sql::{
     sql_header_lines, sql_label, sql_request_lines, sql_response_lines, sql_status_label,
 };
+use crate::render::websocket::{
+    websocket_header_lines, websocket_heading, websocket_label, websocket_request_lines,
+    websocket_response_lines, websocket_status_label,
+};
 use crate::text::{js_sorted, pad_end, slice_utf16, utf16_len};
 
 /// Header values worth hiding: a verbose run is the thing people paste into a ticket.
 const REDACTED_HEADERS: [&str; 4] = ["authorization", "cookie", "set-cookie", "x-csrf-token"];
 const REDACT_KEEP: usize = 8;
-const NO_RESPONSE_LABEL: &str = "no response";
+pub(super) const NO_RESPONSE_LABEL: &str = "no response";
 const MESSAGE_NOUN: &str = "message";
 const MESSAGES_NOUN: &str = "messages";
 const JSON_INDENT: usize = 2;
@@ -101,7 +105,7 @@ pub fn colorize_json(value: Option<&Value>) -> String {
 }
 
 /// `None` when the text is not JSON, so an error page renders as-is.
-fn parse_json(text: &str) -> Option<Value> {
+pub(super) fn parse_json(text: &str) -> Option<Value> {
     if js_trim(text).is_empty() {
         return None;
     }
@@ -184,6 +188,7 @@ fn duration_of(outcome: &RunOutcome) -> f64 {
         RunOutcome::Kafka(kafka) => kafka.duration_ms,
         RunOutcome::Sql(sql) => sql.duration_ms,
         RunOutcome::Redis(redis) => redis.duration_ms,
+        RunOutcome::WebSocket(socket) => socket.duration_ms,
     }
 }
 
@@ -231,6 +236,7 @@ fn status_label(outcome: &RunOutcome) -> String {
         RunOutcome::Kafka(kafka) => kafka_status_label(kafka, outcome.exit_code(), &ms),
         RunOutcome::Sql(sql) => sql_status_label(sql, outcome.exit_code(), &ms),
         RunOutcome::Redis(redis) => redis_status_label(redis, outcome.exit_code(), &ms),
+        RunOutcome::WebSocket(socket) => websocket_status_label(socket, outcome.exit_code(), &ms),
     }
 }
 
@@ -274,7 +280,7 @@ fn header_values(value: &HeaderValue) -> Vec<&str> {
     }
 }
 
-fn render_entries<'a>(
+pub(super) fn render_entries<'a>(
     label: &str,
     entries: impl IntoIterator<Item = (&'a String, Vec<&'a str>)>,
     out: &mut Vec<String>,
@@ -294,7 +300,7 @@ fn string_entries(map: &IndexMap<String, String>) -> impl Iterator<Item = (&Stri
     map.iter().map(|(k, v)| (k, vec![v.as_str()]))
 }
 
-fn header_entries(
+pub(super) fn header_entries(
     map: &IndexMap<String, HeaderValue>,
 ) -> impl Iterator<Item = (&String, Vec<&str>)> {
     map.iter().map(|(k, v)| (k, header_values(v)))
@@ -484,7 +490,7 @@ fn http_response_lines(outcome: &HttpRunOutcome, verbose: bool, out: &mut Vec<St
 }
 
 /// `new URL(url)`'s `pathname + search`.
-fn path_and_search(raw: &str) -> String {
+pub(super) fn path_and_search(raw: &str) -> String {
     match url::Url::parse(raw) {
         Ok(url) => {
             let search = url
@@ -547,6 +553,7 @@ fn header_lines(outcome: &RunOutcome) -> Vec<String> {
         }
         RunOutcome::Sql(sql) => sql_header_lines(path, sql),
         RunOutcome::Redis(redis) => redis_header_lines(path, redis),
+        RunOutcome::WebSocket(socket) => websocket_header_lines(&websocket_heading(path, socket)),
         RunOutcome::Http(http) => {
             let tls = if http.target.tls { "tls" } else { "plaintext" };
             let call = format!(
@@ -583,7 +590,11 @@ pub fn render_outcome(outcome: &RunOutcome, verbose: bool) -> String {
 /// its messages (`StreamPrinter`, which stands in front of every human reporter), so it is not
 /// printed again below them.
 pub fn render_run_outcome(outcome: &RunOutcome, verbose: bool) -> String {
-    let headed = matches!(outcome, RunOutcome::Grpc(grpc) if grpc.stream.is_some());
+    let headed = match outcome {
+        RunOutcome::Grpc(grpc) => grpc.stream.is_some(),
+        RunOutcome::WebSocket(socket) => socket.close.is_some(),
+        _ => false,
+    };
     let header = if headed {
         Vec::new()
     } else {
@@ -629,6 +640,7 @@ fn render_outcome_lines(outcome: &RunOutcome, verbose: bool, header: Vec<String>
             RunOutcome::Kafka(kafka) => kafka_request_lines(kafka, &mut lines),
             RunOutcome::Sql(sql) => sql_request_lines(sql, &mut lines),
             RunOutcome::Redis(redis) => redis_request_lines(redis, &mut lines),
+            RunOutcome::WebSocket(socket) => websocket_request_lines(socket, &mut lines),
         }
     }
 
@@ -640,6 +652,7 @@ fn render_outcome_lines(outcome: &RunOutcome, verbose: bool, header: Vec<String>
         RunOutcome::Kafka(kafka) => kafka_response_lines(kafka, &mut lines),
         RunOutcome::Sql(sql) => sql_response_lines(sql, &mut lines),
         RunOutcome::Redis(redis) => redis_response_lines(redis, &mut lines),
+        RunOutcome::WebSocket(socket) => websocket_response_lines(socket, verbose, &mut lines),
     }
     render_tests(&report.tests, &mut lines);
     lines.extend(saved_line(&report.saved_vars, report.saved_to.as_deref()));
@@ -689,6 +702,12 @@ fn item_status_text(outcome: &RunOutcome, status: ItemStatus) -> String {
                 return red(&redis_label(redis));
             }
             paint(&redis_label(redis))
+        }
+        RunOutcome::WebSocket(socket) => {
+            if outcome.exit_code() == Exit::Transport {
+                return red(&websocket_label(socket));
+            }
+            paint(&websocket_label(socket))
         }
     }
 }

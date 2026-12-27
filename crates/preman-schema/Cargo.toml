@@ -23,6 +23,7 @@ preman-kafka-fake.workspace = true
 preman-mock.workspace = true
 preman-runner.workspace = true
 preman-scripts.workspace = true
+preman-websocket.workspace = true
 tempfile.workspace = true
 # What the Validate block uses already.
 jsonschema = { version = "0.64", default-features = false }

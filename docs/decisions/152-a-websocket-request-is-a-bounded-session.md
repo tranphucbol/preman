@@ -31,6 +31,15 @@ the handshake, the limits and the codes are preman's, in the engine crate `prema
 - **A message over `settings.maxPayload` ends the session** with 1009, text that is not UTF-8 with 1007
   and a broken frame with 1002. The limit is 10 MB unless the file says otherwise, and 256 MB for `0`.
 
+- **The exit code says whose end it was.** A run that ends by its own limit is `0`, and so is a server's close
+  with 1000, 1001 or no code. `2` is no connection, a connection lost without a close frame, an ending
+  `error`, and a message not sent before the end. `3` is a refused handshake or any other close code, and `4` a
+  failed `pm.test`.
+- **Auth and scripts are those of an HTTP request**, inherited from the collection and its folders. A login set
+  there is sent to the WebSocket's host. Group scripts carry the prefix `websocket:`.
+- **A script reads and does not send.** `onMessage` runs once per message received, `afterResponse` once at the
+  end, as for a gRPC stream (record 128), and nothing is read while one runs.
+
 ## Rationale
 
 **Own handshake.** `tokio-tungstenite` can do it, with TLS of its own. The `--ssl-*` options, the extra
@@ -44,11 +53,25 @@ and no handshake.
 **A session that ends.** A run without a person needs an exit code. Reading until the server
 closes would hang on most servers, which never do.
 
+**A lost connection fails, and silence does not.** A WebSocket has a close frame, so a server that leaves it
+out is the fault people look for; an event stream has no such thing and passes (record 052). Silence is the
+normal end of a server that never closes. When messages were sent and nothing came back it may also be a
+broken server, so the output and the JSON report carry a warning.
+
+**A message not sent fails the run.** The file says it is sent. A run that passes without it would
+say something untrue.
+
 **Extensions are refused, not ignored.** With `permessage-deflate` agreed, every frame would be one
 preman cannot read.
 
 ## Consequences
 
+- A collection that held such a request went on past it as skipped. It now opens a connection, takes up to
+  30 seconds, and can fail.
+- The request timeout covers the handshake and the session. After the connection opens it only shortens the session,
+  which is then a normal end.
+- A saved message follows its request: a copy gets messages of its own, a move takes them along. A folder that two
+  requests name stays where it is.
 - A server that answers slower than `idleMs` looks like one that does not answer.
 - After preman ends a session for a fault it reads on for up to a second and throws that away. Closing
   the socket with bytes left to read would reset it, and the server would never see the code.

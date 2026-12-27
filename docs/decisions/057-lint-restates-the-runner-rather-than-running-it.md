@@ -56,7 +56,7 @@ not mirrored here makes the linter wrong, and the only thing catching that is a 
 reviewer who remembers this file exists.
 
 The grading is a judgement, not a derivation. `kind-unsupported` is a warning because one
-websocket request should not fail a workspace; `grpc-schema-descriptor-only` is a warning because
+websocket request should not fail a workspace (since 152 that kind runs, and the example is Socket.IO); `grpc-schema-descriptor-only` is a warning because
 `grpc/schema.ts` falls back to the embedded descriptor rather than throwing. Each of those is a
 separate decision about someone else's code, and each can be wrong on its own.
 

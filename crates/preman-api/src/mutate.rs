@@ -12,10 +12,12 @@ use preman_workspace::paths::{
     definition_path_for, environment_path_for, environments_dir_for, group_path_for, next_order,
     personal_environments_dir_for, request_path_for, sanitise_segment,
 };
-use preman_workspace::request_file::{GRPC_KIND, HTTP_KIND, KAFKA_KIND, REDIS_KIND, SQL_KIND};
+use preman_workspace::request_file::{
+    GRPC_KIND, HTTP_KIND, KAFKA_KIND, REDIS_KIND, SQL_KIND, WEBSOCKET_KIND,
+};
 use preman_workspace::schemas::{
     ENVIRONMENT, GROUP_DEFINITION, GRPC_REQUEST, HTTP_REQUEST, OTHER_REQUEST, REDIS_REQUEST,
-    SQL_REQUEST,
+    SQL_REQUEST, WEBSOCKET_REQUEST,
 };
 use preman_workspace::text::{exists, read_utf8, trim};
 use preman_yaml::check::{Schema, safe_parse};
@@ -59,6 +61,7 @@ pub enum RequestKind {
     KafkaConsumer,
     Sql,
     Redis,
+    WebSocket,
 }
 
 impl RequestKind {
@@ -70,6 +73,7 @@ impl RequestKind {
             RequestKind::KafkaProducer | RequestKind::KafkaConsumer => KAFKA_KIND,
             RequestKind::Sql => SQL_KIND,
             RequestKind::Redis => REDIS_KIND,
+            RequestKind::WebSocket => WEBSOCKET_KIND,
         }
     }
 }
@@ -112,6 +116,7 @@ fn validate_request(file: &str, text: &str) -> Result<(), PremanError> {
     let schema = match to_js(text).get("$kind").and_then(Value::as_str) {
         Some(GRPC_KIND) => &GRPC_REQUEST,
         Some(HTTP_KIND) => &HTTP_REQUEST,
+        Some(WEBSOCKET_KIND) => &WEBSOCKET_REQUEST,
         _ => &OTHER_REQUEST,
     };
     validate_against(file, text, schema)
@@ -291,6 +296,9 @@ fn skeleton_for(kind: RequestKind, name: &str, order: f64) -> String {
             map.insert(CONNECTION_KEY, Value::Str(String::new()));
             map.insert(REDIS_COMMAND_KEY, Value::Str(String::new()));
         }
+        RequestKind::WebSocket => {
+            map.insert("url", Value::Str(String::new()));
+        }
     }
     map.insert(ORDER_KEY, Value::Num(order));
     stringify(&Value::Map(map))
@@ -382,6 +390,7 @@ pub fn write_request_file(
         RequestKind::KafkaProducer | RequestKind::KafkaConsumer => &OTHER_REQUEST,
         RequestKind::Sql => &SQL_REQUEST,
         RequestKind::Redis => &REDIS_REQUEST,
+        RequestKind::WebSocket => &WEBSOCKET_REQUEST,
     };
     validate_against(&file, &text, schema)?;
     write_file_atomic(&file, &text)?;

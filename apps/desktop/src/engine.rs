@@ -436,6 +436,7 @@ impl Engine {
                 event: STREAM_EVENT.to_owned(),
                 data,
                 id: String::new(),
+                base64: false,
             });
             if seq % burst == 0 || seq == frames {
                 steps.push(Step {

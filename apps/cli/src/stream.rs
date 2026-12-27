@@ -1,19 +1,20 @@
-//! What `preman run` shows while a gRPC stream is open, and how it stops one (plan 037,
-//! decisions 10 and 11): each received message is printed as it arrives, sent ones under
+//! What `preman run` shows while a gRPC stream or a WebSocket is open, and how it stops one (plan
+//! 037, decisions 10 and 11; record 152): each received message is printed as it arrives, sent ones under
 //! `--verbose`, and the first Ctrl-C cancels the call in flight so the run still reports.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use preman_errors::Exit;
-use preman_runner::wire::SentRequest;
-use preman_runner::{AbortSignal, GrpcCallHeading, RunEvent, RunEventSink};
+use preman_runner::wire::{SentRequest, SseFrame};
+use preman_runner::{AbortSignal, GrpcCallHeading, RunEvent, RunEventSink, WebSocketHeading};
 use serde_json::Value;
 
 use crate::cli::{err, out};
 use crate::color::dim;
 use crate::interrupt::Interrupts;
 use crate::render::outcome::{colorize_json, grpc_header_lines};
+use crate::render::websocket::{websocket_header_lines, websocket_message};
 
 /// The run id when no history is listening: nothing outside this process reads it.
 const LOCAL_RUN_ID: &str = "cli";
@@ -23,13 +24,16 @@ const SENT_LABEL: &str = "↑ sent";
 const RECEIVED_LABEL: &str = "↓ received";
 const CANCELLING_LINE: &str = "cancelling the request; Ctrl-C again to quit at once";
 
-/// Prints a gRPC stream's frames, then hands every event on to the history, if there is one.
+/// How a message of a node is laid out.
+type Layout = fn(&SseFrame) -> String;
+
+/// Prints a stream's messages, then hands every event on to the history, if there is one.
 pub struct StreamPrinter {
     run_id: String,
     verbose: bool,
     next: Option<Arc<dyn RunEventSink>>,
-    /// The nodes whose frames are gRPC messages; an HTTP stream's are not printed.
-    grpc: Mutex<HashSet<String>>,
+    /// The nodes whose frames are messages; an HTTP stream's are not printed.
+    layouts: Mutex<HashMap<String, Layout>>,
 }
 
 impl StreamPrinter {
@@ -41,33 +45,35 @@ impl StreamPrinter {
                 .to_owned(),
             verbose,
             next,
-            grpc: Mutex::default(),
+            layouts: Mutex::default(),
         }
     }
 
     fn print(&self, event: &RunEvent) {
         match event {
-            RunEvent::RequestSent {
-                node_id,
-                sent: SentRequest::Grpc { .. },
-                ..
-            } => {
-                self.grpc
+            RunEvent::RequestSent { node_id, sent, .. } => {
+                let layout: Layout = match sent {
+                    SentRequest::Grpc { .. } => grpc_message,
+                    SentRequest::WebSocket { .. } => websocket_message,
+                    _ => return,
+                };
+                self.layouts
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .insert(node_id.clone());
+                    .insert(node_id.clone(), layout);
             }
             RunEvent::ResponseFrames {
                 node_id, frames, ..
             } => {
-                if !self
-                    .grpc
+                let Some(layout) = self
+                    .layouts
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .contains(node_id)
-                {
+                    .get(node_id)
+                    .copied()
+                else {
                     return;
-                }
+                };
                 for frame in frames {
                     let label = match frame.event.as_str() {
                         SENT_EVENT if self.verbose => SENT_LABEL,
@@ -75,13 +81,12 @@ impl StreamPrinter {
                         RECEIVED_EVENT => "",
                         _ => continue,
                     };
-                    let message = serde_json::from_str::<Value>(&frame.data).ok();
                     let mut text = String::new();
                     if !label.is_empty() {
                         text.push_str(&dim(label));
                         text.push('\n');
                     }
-                    text.push_str(&colorize_json(message.as_ref()));
+                    text.push_str(&layout(frame));
                     text.push('\n');
                     out(&text);
                 }
@@ -89,6 +94,10 @@ impl StreamPrinter {
             _ => {}
         }
     }
+}
+
+fn grpc_message(frame: &SseFrame) -> String {
+    colorize_json(serde_json::from_str::<Value>(&frame.data).ok().as_ref())
 }
 
 impl RunEventSink for StreamPrinter {
@@ -103,7 +112,7 @@ impl RunEventSink for StreamPrinter {
         }
     }
 
-    /// Printing gRPC messages must not change how an HTTP response is read: without a history
+    /// Printing messages must not change how an HTTP response is read: without a history
     /// the run had no sink, and `--timeout` stays the hard ceiling record 052 promises scripts.
     fn streams_http(&self) -> bool {
         self.next.as_ref().is_some_and(|next| next.streams_http())
@@ -114,6 +123,13 @@ impl RunEventSink for StreamPrinter {
         out(&format!("{}\n", grpc_header_lines(call).join("\n")));
         if let Some(next) = &self.next {
             next.grpc_stream_opening(node_id, call);
+        }
+    }
+
+    fn websocket_opened(&self, node_id: &str, heading: &WebSocketHeading) {
+        out(&format!("{}\n", websocket_header_lines(heading).join("\n")));
+        if let Some(next) = &self.next {
+            next.websocket_opened(node_id, heading);
         }
     }
 }

@@ -735,6 +735,9 @@ fn sent_text(sent: Option<&SentRequest>) -> String {
         SentRequest::Redis {
             connection, command, ..
         } => serde_json::json!({ "connection": connection, "command": command }),
+        SentRequest::WebSocket { url, headers } => {
+            serde_json::json!({ "url": url, "headers": pairs_value(headers) })
+        }
         SentRequest::Http {
             method,
             url,

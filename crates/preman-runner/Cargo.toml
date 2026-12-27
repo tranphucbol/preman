@@ -22,6 +22,8 @@ engine = [
     "dep:preman-errors",
     "dep:preman-grpc",
     "dep:preman-http",
+    "dep:base64",
+    "dep:preman-json",
     "dep:preman-kafka",
     "dep:preman-protobuf",
     "dep:preman-redis",
@@ -29,6 +31,7 @@ engine = [
     "dep:preman-sql",
     "dep:preman-tls",
     "dep:preman-vars",
+    "dep:preman-websocket",
     "dep:preman-workspace",
     "dep:preman-yaml",
     "dep:indexmap",
@@ -45,6 +48,8 @@ preman-data = { workspace = true, optional = true }
 preman-errors = { workspace = true, optional = true }
 preman-grpc = { workspace = true, optional = true }
 preman-http = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+preman-json = { workspace = true, optional = true }
 preman-kafka = { workspace = true, optional = true }
 preman-protobuf = { workspace = true, optional = true }
 preman-redis = { workspace = true, optional = true }
@@ -52,6 +57,7 @@ preman-scripts = { workspace = true, optional = true }
 preman-sql = { workspace = true, optional = true }
 preman-tls = { workspace = true, optional = true }
 preman-vars = { workspace = true, optional = true }
+preman-websocket = { workspace = true, optional = true }
 preman-workspace = { workspace = true, optional = true }
 preman-yaml = { workspace = true, optional = true }
 indexmap = { workspace = true, optional = true }
@@ -62,6 +68,7 @@ bytes.workspace = true
 preman-grpc-fake.workspace = true
 preman-kafka-fake.workspace = true
 preman-redis-fake.workspace = true
+preman-websocket-fake.workspace = true
 flate2.workspace = true
 regex.workspace = true
 tempfile.workspace = true

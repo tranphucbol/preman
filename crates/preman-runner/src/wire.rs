@@ -145,6 +145,9 @@ pub enum SentRequest {
         url: String,
         command: String,
     },
+    /// The handshake of a WebSocket request (record 152). Its messages follow as frames.
+    #[serde(rename = "websocket")]
+    WebSocket { url: String, headers: HeaderPairs },
 }
 
 /// `response-head` without its addressing and its `streaming` flag: what the pane keeps.
@@ -273,7 +276,8 @@ pub struct KafkaRows {
     pub dropped: u64,
 }
 
-/// One dispatched `text/event-stream` event.
+/// One dispatched `text/event-stream` event, or one message of a gRPC stream or a WebSocket: its
+/// `event` is then `sent` or `received`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SseFrame {
     /// 1-based, in dispatch order.
@@ -284,6 +288,9 @@ pub struct SseFrame {
     pub event: String,
     pub data: String,
     pub id: String,
+    /// `data` is a binary message in base64.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub base64: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

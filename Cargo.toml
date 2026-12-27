@@ -47,6 +47,7 @@ preman-sql = { path = "crates/preman-sql" }
 preman-sql-url = { path = "crates/preman-sql-url" }
 preman-tls = { path = "crates/preman-tls" }
 preman-vars = { path = "crates/preman-vars" }
+preman-websocket = { path = "crates/preman-websocket" }
 preman-websocket-fake = { path = "crates/preman-websocket-fake" }
 preman-workspace = { path = "crates/preman-workspace" }
 preman-yaml = { path = "crates/preman-yaml" }

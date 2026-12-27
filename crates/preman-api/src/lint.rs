@@ -46,6 +46,10 @@ use crate::spec_check::Compiled;
 use crate::specs::{SpecsView, describe_specs_in, linked_location};
 use crate::text_check::{TextKind, check_field};
 
+mod websocket;
+
+use websocket::lint_websocket;
+
 /// `LINT_RULES`: stable identifiers, so a finding can be grepped for and a report diffed.
 pub mod rules {
     pub const SHAPE: &str = "shape";
@@ -94,6 +98,14 @@ pub mod rules {
     pub const REDIS_STREAM_COMMAND: &str = "redis-stream-command";
     pub const REDIS_CONNECTION_UNKNOWN: &str = "redis-connection-unknown";
     pub const REDIS_UNKNOWN_KEY: &str = "redis-unknown-key";
+    pub const WEBSOCKET_URL_INVALID: &str = "websocket-url-invalid";
+    pub const WEBSOCKET_MESSAGES_FOLDER: &str = "websocket-messages-folder";
+    pub const WEBSOCKET_MESSAGE_INVALID: &str = "websocket-message-invalid";
+    pub const WEBSOCKET_MESSAGE_UNKNOWN: &str = "websocket-message-unknown";
+    pub const WEBSOCKET_LIMIT_INVALID: &str = "websocket-limit-invalid";
+    pub const WEBSOCKET_RETRY_IGNORED: &str = "websocket-retry-ignored";
+    pub const WEBSOCKET_HEADER_IGNORED: &str = "websocket-header-ignored";
+    pub const WEBSOCKET_POSTMAN_DROPS: &str = "websocket-postman-drops";
     pub const SETTING_NUMBER_INVALID: &str = "setting-number-invalid";
     pub const MOCK_LEGACY: &str = "mock-legacy";
     pub const MOCK_MANIFEST: &str = "mock-manifest";
@@ -954,6 +966,12 @@ fn lint_request(entry: &RequestEntry, root: &str, specs: &DeclaredSpecs) -> Vec<
         Protocol::Redis => {
             let mut findings = lint_redis(request, root);
             findings.extend(lint_scripts(request, chain::Protocol::Redis));
+            findings
+        }
+        Protocol::WebSocket => {
+            let mut findings = lint_auth(request.get("auth"), request.get("headers"));
+            findings.extend(lint_websocket(entry, request, root));
+            findings.extend(lint_scripts(request, chain::Protocol::WebSocket));
             findings
         }
     }

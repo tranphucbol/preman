@@ -410,6 +410,27 @@ impl RequestNode {
                 "time": redis.duration_ms,
                 "tests": tests,
             }),
+            // The body is the received messages, or what a server that refused answered. The status
+            // is the code the connection closed with, or the refusal's.
+            RunOutcome::WebSocket(socket) => {
+                let headers: Map<String, Value> = flatten_headers(&socket.handshake.headers)
+                    .into_iter()
+                    .map(|(name, value)| (name, Value::String(value)))
+                    .collect();
+                json!({
+                    "status": socket.close.as_ref().map_or(
+                        i64::from(socket.handshake.status_code),
+                        |close| i64::from(close.code),
+                    ),
+                    "headers": headers,
+                    "body": match &socket.close {
+                        Some(_) => socket.kept.iter().map(|m| m.data.clone()).collect(),
+                        None => self.body(&socket.handshake.body)?,
+                    },
+                    "time": socket.duration_ms,
+                    "tests": tests,
+                })
+            }
         })
     }
 }
@@ -443,6 +464,10 @@ fn failure_message(outcome: &RunOutcome) -> String {
             .as_ref()
             .map_or_else(String::new, |failure| failure.message.clone()),
         RunOutcome::Redis(redis) => redis
+            .failure
+            .as_ref()
+            .map_or_else(String::new, |failure| failure.message.clone()),
+        RunOutcome::WebSocket(socket) => socket
             .failure
             .as_ref()
             .map_or_else(String::new, |failure| failure.message.clone()),

@@ -574,6 +574,7 @@ mod tests {
                     event: String::new(),
                     data: seq.to_string(),
                     id: String::new(),
+                    base64: false,
                 })
                 .collect(),
             dropped: 0,

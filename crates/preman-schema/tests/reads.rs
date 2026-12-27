@@ -85,6 +85,14 @@ const FILES: &[(&str, &str)] = &[
         "$kind: redis-request\nname: redis\nconnection: cache\ncommand: PING\nsettings: {timeoutMs: 100, mutationsEnabled: false}\nscripts: [{type: beforeRequest, code: '1'}]\norder: 5\n",
     ),
     (
+        "postman/collections/c/websocket.request.yaml",
+        "$kind: websocket-request\nname: websocket\nurl: ws://127.0.0.1:1/\nheaders: [{key: a, value: b, disabled: false}]\nqueryParams: [{key: a, value: b, disabled: false}]\nsettings: {handshakeTimeout: 0, maxPayload: 1, strictSSL: true, retryCount: 0}\nmessages: ./saved\nauth: {type: basic, credentials: [{key: username, value: u}]}\nscripts: [{type: beforeRequest, code: '1'}, {type: onMessage, code: '1'}]\npreman: {send: [m], stopAfter: {maxMessages: 1, idleMs: 100, maxDurationMs: 100}}\norder: 6\n",
+    ),
+    (
+        "postman/collections/c/saved/m.message.yaml",
+        "$kind: websocket-message\nname: m\ncontentType: text\ncontent: a\norder: 1\n",
+    ),
+    (
         "shop.proto",
         "syntax = \"proto3\";\npackage shop.v1;\nmessage Order { string id = 1; }\nservice Orders { rpc Get(Order) returns (Order); }\n",
     ),
@@ -110,9 +118,23 @@ const READ_ELSEWHERE: &[(&str, &[&str])] = &[
             "redis $kind",
             "redis name",
             "redis order",
+            "websocket $kind",
+            "websocket name",
+            "websocket order",
         ],
     ),
-    ("preman-http/src/headers.rs", &["http headers."]),
+    (
+        "preman-http/src/headers.rs",
+        &[
+            "http headers.",
+            "websocket headers.",
+            "websocket queryParams.",
+        ],
+    ),
+    (
+        "preman-api/src/lint/websocket.rs",
+        &["websocket settings.retryCount"],
+    ),
     ("preman-http/src/body.rs", &["http body."]),
     ("preman-flow/src/nodes/request.rs", &["http pathVariables"]),
     (
@@ -120,11 +142,16 @@ const READ_ELSEWHERE: &[(&str, &[&str])] = &[
         &[
             "http auth.credentials.",
             "grpc auth.credentials.",
+            "websocket auth.credentials.",
             "kafka auth.credentials.",
             "collection auth.credentials.",
         ],
     ),
     ("preman-workspace/src/examples.rs", &["example $kind"]),
+    (
+        "preman-workspace/src/messages.rs",
+        &["websocket-message $kind"],
+    ),
     (
         "preman-mock/src/route.rs",
         &[

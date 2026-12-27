@@ -185,14 +185,14 @@ fn given_a_field_when_asked_for_json_then_it_is_the_schema_of_that_field() {
     let mechanism = json(&["kafka", "auth.credentials.mechanism"]);
     assert!(mechanism.get("type").is_none(), "{mechanism}");
     let request = json(&["request"]);
-    assert_eq!(request["allOf"].as_array().map(Vec::len), Some(6));
+    assert_eq!(request["allOf"].as_array().map(Vec::len), Some(7));
 }
 
 #[test]
 fn given_an_unknown_name_when_asked_for_then_the_error_lists_what_there_is() {
     assert_eq!(
         refused(&["htpp"]),
-        "error: unknown file type \"htpp\"\nexpected http, grpc, kafka, sql, redis, collection, example, environment, mock, resources, connections, preman or request\n"
+        "error: unknown file type \"htpp\"\nexpected http, grpc, kafka, sql, redis, websocket, websocket-message, collection, example, environment, mock, resources, connections, preman or request\n"
     );
     assert_eq!(
         refused(&["http", "body.contents"]),

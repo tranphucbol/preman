@@ -494,7 +494,10 @@ pub fn plan_command(args: PlanCommandArgs<'_>) -> Result<CommandPlan, PremanErro
     };
     if matches!(
         parsed.protocol,
-        RequestProtocol::Kafka | RequestProtocol::Sql | RequestProtocol::Redis
+        RequestProtocol::Kafka
+            | RequestProtocol::Sql
+            | RequestProtocol::Redis
+            | RequestProtocol::WebSocket
     ) {
         return Err(PremanError::new(format!(
             "\"{}\" is a {}-request, which has no curl or grpcurl form",

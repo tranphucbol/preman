@@ -59,6 +59,7 @@ const GRPC_METHOD: &str = "gRPC";
 const KAFKA_METHOD: &str = "PRODUCE";
 const SQL_METHOD: &str = "SQL";
 const REDIS_METHOD: &str = "REDIS";
+const WEBSOCKET_METHOD: &str = "WS";
 /// What a Kafka consumer's row shows there.
 const KAFKA_READ_METHOD: &str = "CONSUME";
 
@@ -640,6 +641,7 @@ fn finish(
         SentRequest::Kafka { read: None, .. } => KAFKA_METHOD.to_owned(),
         SentRequest::Sql { .. } => SQL_METHOD.to_owned(),
         SentRequest::Redis { .. } => REDIS_METHOD.to_owned(),
+        SentRequest::WebSocket { .. } => WEBSOCKET_METHOD.to_owned(),
     });
     let duration_ms = draft
         .head

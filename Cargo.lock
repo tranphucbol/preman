@@ -5150,6 +5150,7 @@ dependencies = [
  "preman-scripts",
  "preman-skill",
  "preman-tls",
+ "preman-websocket-fake",
  "preman-workspace",
  "preman-yaml",
  "regex",
@@ -5188,6 +5189,7 @@ dependencies = [
  "preman-sql-url",
  "preman-tls",
  "preman-vars",
+ "preman-websocket",
  "preman-workspace",
  "preman-yaml",
  "prost-reflect",
@@ -5621,6 +5623,7 @@ dependencies = [
 name = "preman-runner"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "flate2",
  "indexmap 2.14.2",
@@ -5632,6 +5635,7 @@ dependencies = [
  "preman-grpc",
  "preman-grpc-fake",
  "preman-http",
+ "preman-json",
  "preman-kafka",
  "preman-kafka-fake",
  "preman-protobuf",
@@ -5641,6 +5645,8 @@ dependencies = [
  "preman-sql",
  "preman-tls",
  "preman-vars",
+ "preman-websocket",
+ "preman-websocket-fake",
  "preman-workspace",
  "preman-yaml",
  "regex",
@@ -5668,6 +5674,7 @@ dependencies = [
  "preman-mock",
  "preman-runner",
  "preman-scripts",
+ "preman-websocket",
  "preman-workspace",
  "preman-yaml",
  "serde_json",

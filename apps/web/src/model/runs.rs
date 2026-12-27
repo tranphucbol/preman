@@ -1309,6 +1309,7 @@ mod tests {
             event: String::new(),
             data: data.to_owned(),
             id: String::new(),
+            base64: false,
         }
     }
 

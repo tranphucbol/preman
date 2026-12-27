@@ -11,6 +11,7 @@ use preman_workspace::connections::load_connections;
 use preman_workspace::discover::{Workspace, load_preman_config, require_workspace};
 use preman_workspace::environments::list_environments;
 use preman_workspace::examples::examples_of;
+use preman_workspace::messages::read_messages;
 use preman_workspace::mocks::code_mocks;
 use preman_workspace::resources::load_resources_file;
 
@@ -47,6 +48,11 @@ fn found(file: &FileType, ws: &Workspace) -> bool {
         }
         "example" => {
             examples_of(Path::new(&ws.root), &requests()[0]).is_ok_and(|all| all.len() == 1)
+        }
+        "websocket-message" => {
+            let named = format!("./.resources/{NAME}.resources/messages");
+            read_messages(Path::new(&ws.root), &requests()[0], Some(&named))
+                .is_ok_and(|read| read.unreadable.is_empty() && read.messages.len() == 1)
         }
         "environment" => list_environments(ws).is_ok_and(|all| all.len() == 1),
         "mock" => code_mocks(ws).is_ok_and(|all| all.mocks.len() == 1),
@@ -96,6 +102,7 @@ fn given_the_path_of_a_type_when_used_as_a_glob_then_it_fits_the_places_preman_r
             "postman/collections/.resources/definition.yaml",
             "postman/collections/Orders/created.example.yaml",
             "postman/collections/Orders/.resources/created.example.yaml",
+            "postman/collections/Orders/subscribe.message.yaml",
             "postman/environments/later/local.environment.yaml",
             "postman/mocks/config.yaml",
         ] {
@@ -116,6 +123,16 @@ fn given_a_workspace_of_every_example_when_linted_then_nothing_is_said() {
         put(dir.path(), &place, file.example);
     }
     // What the examples name on disk.
+    let message = FILE_TYPES
+        .iter()
+        .find(|file| file.name == "websocket-message")
+        .expect("the type of a message");
+    let saved = ".resources/Order updates.resources/messages/Subscribe.message.yaml";
+    put(
+        dir.path(),
+        &format!("postman/collections/{NAME}/{saved}"),
+        message.example,
+    );
     put(dir.path(), &place(&REQUEST, ""), REQUEST.example);
     put(dir.path(), "protos/shop/v1/orders.proto", PROTO);
     put(dir.path(), "certs/ca.pem", "");
@@ -124,5 +141,5 @@ fn given_a_workspace_of_every_example_when_linted_then_nothing_is_said() {
     let report = lint_workspace_in(&dir.path().to_string_lossy(), &shared).expect("a report");
     assert!(report.workspace.is_empty(), "{:#?}", report.workspace);
     assert!(report.requests.is_empty(), "{:#?}", report.requests);
-    assert_eq!(report.checked, 6);
+    assert_eq!(report.checked, 7);
 }

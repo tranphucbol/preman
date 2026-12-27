@@ -51,6 +51,7 @@ preman-grpc-fake.workspace = true
 preman-kafka-fake.workspace = true
 preman-mysql-fake.workspace = true
 preman-redis-fake.workspace = true
+preman-websocket-fake.workspace = true
 tempfile.workspace = true
 trycmd = "1.2.1"
 

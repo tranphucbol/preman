@@ -145,7 +145,7 @@ static WEBSOCKET_EVENTS: [&str; 9] = [
     "post-response",
 ];
 /// What a collection or folder writes: the same events, each for one protocol.
-static GROUP_EVENTS: [&str; 13] = [
+static GROUP_EVENTS: [&str; 16] = [
     "http:beforeRequest",
     "http:afterResponse",
     "grpc:beforeInvoke",
@@ -159,6 +159,9 @@ static GROUP_EVENTS: [&str; 13] = [
     "sql:afterResponse",
     "redis:beforeRequest",
     "redis:afterResponse",
+    "websocket:beforeRequest",
+    "websocket:onMessage",
+    "websocket:afterResponse",
 ];
 
 /// `scriptSchema`, with the events and the sentence of the file that holds it.
@@ -823,10 +826,10 @@ pub static WEBSOCKET_REQUEST: Schema = Object(&[
                     optional("maxMessages", Num)
                         .about("Stop after receiving this many messages. Default: no limit."),
                     optional("idleMs", Num).about(
-                        "Stop when no message was sent or received for this long. Default: 2000.",
+                        "Stop when no message was sent or received for this long. 0 or left out: 2000.",
                     ),
                     optional("maxDurationMs", Num).about(
-                        "Stop when the connection was open this long. Default: 30000; at most 30 minutes.",
+                        "Stop when the connection was open this long. 0 or left out: 30000; at most 30 minutes.",
                     ),
                 ]),
             )

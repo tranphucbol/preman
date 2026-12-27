@@ -272,6 +272,7 @@ fn CallDetail(request: RequestRun) -> Element {
             ("Bound values", crate::model::history::sql_params(params), query.clone())
         }
         Some(SentRequest::Redis { command, .. }) => ("Request headers", HeaderPairs::new(), command.clone()),
+        Some(SentRequest::WebSocket { headers, .. }) => ("Request headers", headers.clone(), String::new()),
         None => ("Request headers", HeaderPairs::new(), String::new()),
     };
     let response_headers = request

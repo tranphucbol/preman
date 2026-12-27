@@ -115,6 +115,8 @@ pub enum RequestKindTag {
     Sql,
     #[serde(rename = "redis-request")]
     Redis,
+    #[serde(rename = "websocket-request")]
+    WebSocket,
 }
 
 /// `MutateOp`: one change to the tree, addressed by node id.
@@ -696,6 +698,7 @@ impl EngineHost {
                     RequestKindTag::KafkaConsumer => RequestKind::KafkaConsumer,
                     RequestKindTag::Sql => RequestKind::Sql,
                     RequestKindTag::Redis => RequestKind::Redis,
+                    RequestKindTag::WebSocket => RequestKind::WebSocket,
                 };
                 Some(mutate::create_request_file(
                     &self.require_directory(parent_id)?,

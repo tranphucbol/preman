@@ -29,6 +29,7 @@ preman-sql.workspace = true
 preman-sql-url.workspace = true
 preman-tls.workspace = true
 preman-vars.workspace = true
+preman-websocket.workspace = true
 preman-workspace.workspace = true
 preman-yaml.workspace = true
 getrandom.workspace = true

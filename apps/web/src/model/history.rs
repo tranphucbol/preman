@@ -385,6 +385,7 @@ pub fn sent_line<'a>(sent: &'a SentRequest, target: Option<&'a str>) -> (&'a str
         ),
         SentRequest::Sql { connection, .. } => (crate::method::SQL_LABEL, connection),
         SentRequest::Redis { connection, .. } => (crate::method::REDIS_LABEL, connection),
+        SentRequest::WebSocket { url, .. } => (crate::method::WEBSOCKET_LABEL, url),
     }
 }
 
@@ -439,6 +440,11 @@ pub fn sent_parts(sent: &SentRequest) -> SentParts {
             body: query.clone(),
             headers: Vec::new(),
             params: sql_params(params),
+        },
+        SentRequest::WebSocket { url, headers } => SentParts {
+            body: String::new(),
+            headers: headers.clone(),
+            params: query_pairs(url),
         },
         SentRequest::Redis { command, .. } => SentParts {
             body: command.clone(),
@@ -496,6 +502,8 @@ pub fn sent_command(sent: &SentRequest, target: Option<&str>) -> String {
         // The statement as the server got it; its values are bound apart from it, never pasted in.
         SentRequest::Sql { query, .. } => query.clone(),
         SentRequest::Redis { command, .. } => command.clone(),
+        // curl speaks no WebSocket that sends messages; the address is what another client needs.
+        SentRequest::WebSocket { url, .. } => url.clone(),
     }
 }
 

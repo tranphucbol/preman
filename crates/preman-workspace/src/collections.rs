@@ -12,7 +12,7 @@ use super::definitions::{GroupDefinition, GroupKind, read_group_definition};
 use super::discover::Workspace;
 use super::path;
 use super::paths::{COLLECTIONS_DIR, REQUEST_SUFFIX, RESOURCES_DIR, node_id_for};
-use super::request_file::{GRPC_KIND, HTTP_KIND, KAFKA_KIND, REDIS_KIND, SQL_KIND};
+use super::request_file::{GRPC_KIND, HTTP_KIND, KAFKA_KIND, REDIS_KIND, SQL_KIND, WEBSOCKET_KIND};
 use super::text::{io_message, locale_compare, read_utf8, trim, utf16_len};
 
 const DEFAULT_HTTP_METHOD: &str = "GET";
@@ -58,6 +58,8 @@ pub const KAFKA_CONSUME_LABEL: &str = "CONSUME";
 pub const SQL_LABEL: &str = "SQL";
 /// What a Redis request shows where a request shows its verb (record 138).
 pub const REDIS_LABEL: &str = "REDIS";
+/// What a WebSocket request shows where a request shows its verb (record 152).
+pub const WEBSOCKET_LABEL: &str = "WS";
 
 fn read_label(kind: &str, raw: &Value) -> Option<String> {
     if kind == HTTP_KIND {
@@ -84,6 +86,9 @@ fn read_label(kind: &str, raw: &Value) -> Option<String> {
     }
     if kind == REDIS_KIND {
         return Some(REDIS_LABEL.into());
+    }
+    if kind == WEBSOCKET_KIND {
+        return Some(WEBSOCKET_LABEL.into());
     }
     None
 }

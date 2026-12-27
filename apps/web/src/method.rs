@@ -17,6 +17,7 @@ pub const KAFKA_CLASS: &str = "text-method-kafka";
 pub const SQL_LABEL: &str = "SQL";
 pub const SQL_CLASS: &str = "text-method-sql";
 /// What a Redis request shows where a request shows its verb (record 138).
+pub const WEBSOCKET_LABEL: &str = "WS";
 pub const REDIS_LABEL: &str = "REDIS";
 pub const REDIS_CLASS: &str = "text-method-redis";
 pub const UNSUPPORTED_LABEL: &str = "n/a";
@@ -93,7 +94,8 @@ pub fn verb(node: &CatalogNode) -> Verb<'_> {
         },
         Some(CatalogProtocol::Sql) => Verb::Sql,
         Some(CatalogProtocol::Redis) => Verb::Redis,
-        Some(CatalogProtocol::Unsupported) | None => Verb::Unsupported,
+        // preman runs it, but the page has no editor for it yet, so the row stays as it was.
+        Some(CatalogProtocol::WebSocket | CatalogProtocol::Unsupported) | None => Verb::Unsupported,
     }
 }
 
