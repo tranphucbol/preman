@@ -395,6 +395,10 @@ The dialect is decided by the request's kind, not by a flag: an `http-request` b
 a `grpc-request` becomes `grpcurl`. There is no `--format`. A group selector is refused with the
 count and the request paths — one request, one command.
 
+A variable is found where a run finds it: `--var`, the environment, the collection's variables, then
+the globals. One that has no value fails the copy, except in a header, metadata, a message or a
+text body: there it stays in the command as `{{name}}`, since a script may be what sets it.
+
 `copy` takes the same workspace, environment, target, variable, TLS and working-directory options
 as `run`, and no others. The run-shaped options are meaningless here and are reported rather than
 accepted silently: `--timeout`, `--iteration-data` and the cookie jar appear under

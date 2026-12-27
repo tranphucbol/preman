@@ -95,8 +95,8 @@ preman copy "Orders/Create Order" -e LOCAL --var api_version=v1
 ```
 
 It sends nothing and prints the command **with every value in clear**, and lists which values it filled in. Scripts do
-not run, so a signature they add is missing. Variables of the collection are not read: pass them with `--var`. SQL, Kafka
-and Redis have no such command.
+not run, so a signature they add is missing. A `{{name}}` left in a header or body has no value: a run fails on it unless a
+script sets it. SQL, Kafka and Redis have no such command.
 
 ## Bringing a Postman workspace over
 

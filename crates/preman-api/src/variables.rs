@@ -10,7 +10,10 @@ use preman_vars::dynamic::supported_names;
 use preman_vars::interpolate::{DynamicSource, interpolate};
 use preman_vars::store::{Scope, VariableStore};
 use preman_workspace::atomic::write_file_atomic;
-use preman_workspace::definitions::{GroupKind, read_group_definition};
+use preman_workspace::collections::RequestEntry;
+use preman_workspace::definitions::{
+    GroupDefinition, GroupKind, collection_variables_of, read_group_definition,
+};
 use preman_workspace::discover::{Workspace, require_workspace};
 use preman_workspace::environments::{
     EnvironmentEntry, find_environment, globals_file, list_environments, load_globals,
@@ -115,6 +118,16 @@ fn reader_collection(
         file: definition_path_for(&dir),
         values: definition.variables,
     }))
+}
+
+/// The variables of the collection a request is in, as a run of it reads them.
+pub(crate) fn collection_variables(entry: &RequestEntry) -> IndexMap<String, String> {
+    let ancestors: Vec<GroupDefinition> = entry
+        .ancestors
+        .iter()
+        .map(|ancestor| GroupDefinition::clone(ancestor))
+        .collect();
+    collection_variables_of(&ancestors)
 }
 
 /// `readerScope`: globals, the collection holding `at`, and the chosen environment. No

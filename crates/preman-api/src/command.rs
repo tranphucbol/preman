@@ -54,6 +54,7 @@ use crate::selection::{
     CLI_CERT_LABEL, CONFIG_CERT_LABEL, EnvironmentChoice, NO_ENVIRONMENT_WARNING,
     select_environment, select_target,
 };
+use crate::variables::collection_variables;
 
 /// `DYNAMIC_PREFIX`: a `{{$name}}` has no scope and no stored value, so nothing to leak.
 const DYNAMIC_PREFIX: &str = "$";
@@ -695,6 +696,7 @@ pub fn copy_selection(
 
     let store = VariableStore::new()
         .with_scope(Scope::Globals, load_globals(&ws)?)
+        .with_scope(Scope::Collection, collection_variables(&target))
         .with_scope(
             Scope::Environment,
             environment

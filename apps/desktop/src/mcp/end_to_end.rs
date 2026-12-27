@@ -607,6 +607,31 @@ fn given_a_wire_to_a_block_of_an_unknown_kind_when_linted_then_the_flow_is_not_v
 }
 
 #[test]
+fn given_a_collection_variable_when_an_agent_asks_for_the_command_then_it_has_the_value() {
+    let (dir, root) = http_fixture();
+    let admin = std::path::Path::new(&root).join("postman/collections/admin");
+    let definition = admin.join(".resources/definition.yaml");
+    let before = std::fs::read_to_string(&definition).unwrap();
+    let variables = "variables:\n  - key: page_path\n    value: profile\n";
+    std::fs::write(&definition, before + variables).unwrap();
+    std::fs::write(
+        admin.join("Page.request.yaml"),
+        "$kind: http-request\nname: Page\nurl: \"http://127.0.0.1:1/{{page_path}}\"\nmethod: GET\nauth:\n  type: noauth\n",
+    )
+    .unwrap();
+    let serving = serving_in(false, (dir, root));
+
+    let (plan, error) = serving.tool("as_command", json!({ "request": "admin/Page" }));
+
+    assert!(!error, "{plan}");
+    assert_eq!(plan["command"], "curl -L http://127.0.0.1:1/profile");
+    assert_eq!(
+        plan["revealed"],
+        json!([{ "name": "page_path", "scope": "collection" }])
+    );
+}
+
+#[test]
 fn given_a_flow_when_created_and_edited_by_an_agent_then_the_workspace_has_the_new_graph() {
     let serving = serving_in(true, http_fixture());
     serving.mcp.apply(McpSettings {
