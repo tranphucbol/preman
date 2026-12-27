@@ -27,6 +27,8 @@ use preman_yaml::{Map, Value};
 
 use crate::fs::{io_error, is_dir, read_dir, usage};
 
+mod messages;
+
 const COLLECTION_KIND: &str = "collection";
 const KAFKA_MODE_KEY: &str = "mode";
 const KAFKA_PRODUCER_MODE: &str = "producer";
@@ -448,6 +450,7 @@ pub fn duplicate_request_file(target: &str, order: Option<f64>) -> Result<String
     let text = set_field(&text, NAME_KEY, Value::Str(name))?;
     let text = set_field(&text, ORDER_KEY, Value::Num(order_or_next(order, &dir)?))?;
     validate_request(target, &text)?;
+    let text = messages::copied(target, &text, &file)?;
     write_file_atomic(&file, &text)?;
     Ok(file)
 }
@@ -664,6 +667,7 @@ pub fn move_node(
     let text = set_field(&read_document(&file)?, ORDER_KEY, Value::Num(order))?;
     if request {
         let text = rebase_schema_location(&text, &path::dirname(target), target_dir, None)?;
+        let text = messages::carried(target, &text, &next)?;
         validate_request(&file, &text)?;
         write_file_atomic(&file, &text)?;
         return Ok(next);
@@ -731,6 +735,7 @@ fn rebase_requests_under(group: &str, from_dir: &str, to_dir: &str) -> Result<()
             continue;
         };
         let rebased = rebase_schema_location(&text, from_dir, to_dir, Some(group))?;
+        let rebased = messages::rebased(&rebased, from_dir, to_dir, Some(group))?;
         if rebased != text && validate_request(&moved, &rebased).is_ok() {
             write_file_atomic(&moved, &rebased)?;
         }
@@ -747,6 +752,9 @@ pub fn delete_node(target: &str) -> Result<(), PremanError> {
         ));
     }
     if is_request_file(target) || is_environment_file(target) {
+        if is_request_file(target) {
+            messages::delete_of(target)?;
+        }
         std::fs::remove_file(target).map_err(|e| io_error(&e, "unlink", target))
     } else if is_dir(target) {
         std::fs::remove_dir_all(target).map_err(|e| io_error(&e, "rm", target))

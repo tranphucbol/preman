@@ -27,7 +27,7 @@ pub const MESSAGE_SUFFIX: &str = ".message.yaml";
 /// What Postman reads as a message file, in any case.
 const MESSAGE_SUFFIXES: [&str; 2] = [MESSAGE_SUFFIX, ".message.yml"];
 pub const MESSAGE_KIND: &str = "websocket-message";
-const MESSAGES_KEY: &str = "messages";
+pub const MESSAGES_KEY: &str = "messages";
 const MESSAGES_DIR: &str = "messages";
 /// Postman sorts a message without an `order` as if it were 0.
 const NO_ORDER: f64 = 0.0;
@@ -95,15 +95,9 @@ pub fn read_messages(
         out.no_folder = true;
         return Ok(out);
     }
-    for (base, _) in read_dir(&dir)? {
-        let Some(stem) = stem_of(&base) else {
-            continue;
-        };
-        let full = path::join(&[&dir, &base]);
-        if !Path::new(&full).is_file() {
-            continue;
-        }
-        match read_message(&root, &full, stem) {
+    for full in message_files(&dir)? {
+        let base = path::basename(&full);
+        match read_message(&root, &full, stem_of(&base).unwrap_or(&base)) {
             Ok(message) => out.messages.push(message),
             Err(error) => out.unreadable.push(error),
         }
@@ -116,6 +110,16 @@ pub fn read_messages(
             .then_with(|| a.name.encode_utf16().cmp(b.name.encode_utf16()))
     });
     Ok(out)
+}
+
+/// The files of a folder that Postman takes as messages.
+pub fn message_files(dir: &str) -> Result<Vec<String>, PremanError> {
+    Ok(read_dir(dir)?
+        .into_iter()
+        .filter(|(base, _)| stem_of(base).is_some())
+        .map(|(base, _)| path::join(&[dir, &base]))
+        .filter(|full| Path::new(full).is_file())
+        .collect())
 }
 
 /// The request's messages, all of them readable: a run that lost one would send something else than
@@ -222,7 +226,7 @@ pub fn write_message(
     let (folder, edited) = match named {
         Some(named) => (named.to_string(), None),
         None => {
-            let folder = free_folder(request)?;
+            let folder = free_messages_folder(&request.file_path)?;
             let edited = with_messages_folder(request, &text, &folder)?;
             (folder, Some(edited))
         }
@@ -260,14 +264,14 @@ fn message_document(
     Ok(document)
 }
 
-/// `./.resources/<stem>.resources/messages`, beside the examples of the same request. A folder
+/// `./.resources/<stem>.resources/messages`, beside the examples of the request at `file`. A folder
 /// already there that the request does not name was left by a deleted request: its messages are not
 /// this one's, so another is taken.
-fn free_folder(request: &RequestEntry) -> Result<String, PremanError> {
-    let base = path::basename(&request.file_path);
+pub fn free_messages_folder(file: &str) -> Result<String, PremanError> {
+    let base = path::basename(file);
     let stem = base.strip_suffix(REQUEST_SUFFIX).unwrap_or(&base);
     let parent = format!("{RESOURCES_DIR}/{stem}{RESOURCES_DIR}");
-    let dir = path::join(&[&path::dirname(&request.file_path), &parent]);
+    let dir = path::join(&[&path::dirname(file), &parent]);
     let free = resolve_collision_with(
         |candidate| exists(&path::join(&[&dir, candidate])),
         MESSAGES_DIR,

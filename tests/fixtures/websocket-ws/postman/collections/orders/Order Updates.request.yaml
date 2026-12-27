@@ -1,0 +1,14 @@
+$kind: websocket-request
+name: Order Updates
+url: "{{wsUrl}}/echo"
+headers:
+  - key: Sec-WebSocket-Protocol
+    value: orders.v1
+messages: ./.resources/Order Updates.resources/messages
+preman:
+  send:
+    - Subscribe
+    - Raw Frame
+  stopAfter:
+    maxMessages: 2
+order: 1000

@@ -1,0 +1,3 @@
+$kind: collection
+name: orders
+description: WebSocket requests. The server is preman-websocket-fake, whose path says what it does.

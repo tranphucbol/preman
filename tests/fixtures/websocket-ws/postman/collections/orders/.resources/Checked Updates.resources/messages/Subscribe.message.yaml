@@ -1,0 +1,4 @@
+$kind: websocket-message
+name: Subscribe
+contentType: json
+content: '{"action": "subscribe", "orderId": "{{orderId}}"}'
