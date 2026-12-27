@@ -1295,27 +1295,38 @@ fn given_a_table_without_transactions_when_a_write_rolls_back_then_no_rollback_i
 
 #[test]
 #[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
-fn given_a_statement_that_fails_after_a_commit_when_it_would_roll_back_then_the_error_says_so() {
+fn given_a_statement_that_fails_after_a_commit_when_it_ran_then_the_error_says_so() {
     let table = "preman_live_failed";
     for (name, url) in mysql_urls().filter(|(name, _)| *name != TIDB_URL) {
         seed(&url, table);
         let own = "preman_live_failed_own";
         let drop = format!("DROP PROCEDURE IF EXISTS {own}");
-        let create =
-            format!("CREATE PROCEDURE {own}() BEGIN DELETE FROM {table}; COMMIT; SELECT nope; END");
-        server_runs(&url, &[&drop, &create]);
-        let fails = |sql: &str| {
+        let fails = |sql: &str, write: WriteMode| {
             runtime()
-                .block_on(run(query(&url, sql, &[], WriteMode::Rollback)))
+                .block_on(run(query(&url, sql, &[], write)))
                 .expect_err("the server refuses it")
                 .details
         };
         let ended = |details: &[String]| details.iter().any(|line| line.contains("may be kept"));
-        let details = fails(&format!("CALL {own}()"));
-        assert!(ended(&details), "{name}: {details:?}");
-        assert_eq!(rows_of(&url, table), Some(json!(0)), "{name}");
-        let details = fails("UPDATE preman_live_nope SET id = 1");
-        assert!(!ended(&details), "{name}: {details:?}");
+        for write in [WriteMode::Rollback, WriteMode::Commit] {
+            for (body, left) in [
+                (format!("DELETE FROM {table}; COMMIT; SELECT nope"), Some(0)),
+                (
+                    format!("DELETE FROM {table}; COMMIT; START TRANSACTION; SELECT nope"),
+                    Some(0),
+                ),
+                (format!("DROP TABLE {table}; SELECT nope"), None),
+            ] {
+                seed(&url, table);
+                let create = format!("CREATE PROCEDURE {own}() BEGIN {body}; END");
+                server_runs(&url, &[&drop, &create]);
+                let details = fails(&format!("CALL {own}()"), write);
+                assert!(ended(&details), "{name} {write:?} {body}: {details:?}");
+                assert_eq!(rows_of(&url, table), left.map(|rows| json!(rows)), "{name}");
+            }
+            let details = fails("UPDATE preman_live_nope SET id = 1", write);
+            assert!(!ended(&details), "{name} {write:?}: {details:?}");
+        }
     }
 }
 

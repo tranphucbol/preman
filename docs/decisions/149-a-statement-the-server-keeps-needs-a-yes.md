@@ -27,7 +27,7 @@ nothing had changed. Now:
   table without transactions. TiDB before 6.2 has no savepoints; there the server's in-transaction flag
   decides.
 - **A statement that fails or times out** says in its error that a change may be kept, when the transaction
-  was gone, or when preman could not see what became of it.
+  was gone, or when preman could not see what became of it. `--commit` changes nothing about that.
 
 `kept.rs` in `preman-sql` holds the list of statements per server.
 
@@ -52,7 +52,8 @@ the pre-request scripts twice, and the text could differ from the one the questi
 - **A flow that created or emptied a table as its set-up on these servers stops working.** Make the
   table with `preman run <request> --commit` before the flow. The same holds for a collection run without `--commit`.
 - `--commit` on a collection commits all its writes. There is no way to commit one of them.
-- A run that rolls back costs two more round trips: the savepoint and its release.
+- A write costs one more round trip for the savepoint, with `--commit` too, and one that rolls back a
+  second one for its release.
 - A run waits for its answer without a time limit, and the other runs of that workspace wait with it.
   Cancel ends it.
 - A harmless statement behind such a comment is refused too, until the comment is reworded.

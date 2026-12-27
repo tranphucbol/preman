@@ -729,6 +729,23 @@ fn given_a_comment_that_hides_the_statement_when_run_without_commit_then_it_is_n
 }
 
 #[test]
+fn given_a_call_that_fails_after_a_change_when_run_then_a_change_may_be_kept() {
+    for args in [
+        &["run", "shop/Change"][..],
+        &["run", "shop/Change", "--commit"],
+        &["flow", "run", "Change"],
+    ] {
+        let (output, server) = change("CALL fail_orders()", args);
+
+        let said = said(&output);
+        assert_eq!(output.status.code(), Some(3), "{said}");
+        assert!(said.contains("Unknown table"), "{said}");
+        assert!(said.contains("changed by then may be kept"), "{said}");
+        assert!(!server.tables().contains_key("orders"));
+    }
+}
+
+#[test]
 fn given_a_call_that_runs_past_its_timeout_when_run_then_a_change_may_be_kept() {
     for args in [
         &["run", "shop/Change"][..],

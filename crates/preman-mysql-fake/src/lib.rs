@@ -3,8 +3,9 @@
 //!
 //! It holds tables as names with a row count, and no SQL parser: it knows `CREATE TABLE`,
 //! `DROP TABLE`, `TRUNCATE`, `INSERT INTO`, `SHOW TABLES`, and `CALL drop_<table>()`, a procedure
-//! that drops the table, or `CALL stall_<table>()`, one that drops it and does not end. As on a real
-//! server, `CREATE`, `DROP`, `TRUNCATE` and the two procedures commit the open transaction by
+//! that drops the table, `CALL stall_<table>()`, one that drops it and does not end, or
+//! `CALL fail_<table>()`, one that drops it and then fails. As on a real server, `CREATE`, `DROP`,
+//! `TRUNCATE` and the three procedures commit the open transaction by
 //! themselves, and a rollback undoes an `INSERT`. Any other statement is answered with an OK.
 //! What the real servers do is measured in `crates/preman-sql/tests/live.rs`.
 
@@ -31,6 +32,7 @@ const PACKET_LIMIT: &str = "67108864";
 const WAIT_SECONDS: &str = "28800";
 const DROPPING_PROCEDURE: &str = "drop_";
 const STALLING_PROCEDURE: &str = "stall_";
+const FAILING_PROCEDURE: &str = "fail_";
 /// Longer than any client of the tests waits.
 const STALL: Duration = Duration::from_secs(60);
 
@@ -206,6 +208,10 @@ impl Session {
                 if let Some(table) = procedure.strip_prefix(STALLING_PROCEDURE) {
                     self.drop_table(table);
                     std::thread::sleep(STALL);
+                }
+                if let Some(table) = procedure.strip_prefix(FAILING_PROCEDURE) {
+                    self.drop_table(table);
+                    return self.drop_table(table);
                 }
                 match procedure.strip_prefix(DROPPING_PROCEDURE) {
                     Some(table) => self.drop_table(table),

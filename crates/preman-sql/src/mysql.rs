@@ -506,7 +506,9 @@ async fn send(
     } else {
         None
     };
-    let marked = may_roll_back(query.write) && conn.query_drop(MARK).await.is_ok();
+    // A commit sets it too: when the statement fails, it tells whether a change went in before that.
+    let writes = query.write != WriteMode::ReadOnly;
+    let marked = writes && conn.query_drop(MARK).await.is_ok();
     let collected = if let Some(text) = text {
         match conn.query_iter(text).await {
             Ok(result) => collect(result, query.settings.row_limit).await,
@@ -525,7 +527,7 @@ async fn send(
             let deadlock =
                 matches!(&error, mysql_async::Error::Server(e) if e.code == DEADLOCK_CODE);
             let mut failed = fail(error, &server);
-            if may_roll_back(query.write) {
+            if writes {
                 let left = match in_transaction(conn, marked).await {
                     Ok(true) => None,
                     Ok(false) if deadlock && !calls_a_procedure(sql) => None,
@@ -544,7 +546,7 @@ async fn send(
             failed
         })?;
     // The timeout is the statement's. MariaDB would hold a commit to it too, which MySQL does not.
-    if limit == Some(TimeLimit::MaxStatementTime) && query.write != WriteMode::ReadOnly {
+    if limit == Some(TimeLimit::MaxStatementTime) && writes {
         conn.query_drop("SET SESSION max_statement_time = DEFAULT")
             .await
             .map_err(|error| fail(error, &server))?;
@@ -1641,14 +1643,14 @@ mod tests {
     async fn given_a_run_that_may_roll_back_when_its_statement_ran_then_the_transaction_is_checked()
     {
         for (write, checked) in [
-            (WriteMode::Rollback, true),
-            (WriteMode::Hold, true),
-            (WriteMode::Commit, false),
-            (WriteMode::ReadOnly, false),
+            (WriteMode::Rollback, [true, true]),
+            (WriteMode::Hold, [true, true]),
+            (WriteMode::Commit, [true, false]),
+            (WriteMode::ReadOnly, [false, false]),
         ] {
             let statements = sent("8.4.3", write).await;
             let around = [MARK, RELEASE_MARK].map(|mark| statements.iter().any(|sql| sql == mark));
-            assert_eq!(around, [checked; 2], "{write:?}: {statements:?}");
+            assert_eq!(around, checked, "{write:?}: {statements:?}");
         }
     }
 
