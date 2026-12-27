@@ -116,6 +116,28 @@ fn given_a_connection_the_person_opened_when_an_agent_names_its_run_then_it_is_r
     assert_eq!(server.left(1, PATIENCE), [Left::Closed(Some(1000), String::new())]);
 }
 
+/// Browsers cannot set a header on a handshake, so this is where a WebSocket's token usually is (record 153).
+#[test]
+fn given_a_token_in_a_websockets_url_when_it_answers_is_refused_or_drops_then_an_agent_never_reads_it() {
+    let server = server();
+    for (path, exit) in [("/echo", 0), ("/refuse/401", 3), ("/drop", 2), ("/bad-accept", 3)] {
+        let serving = serving(&server, &format!("{path}?access_token=s3cr3t-value&page=1"));
+
+        let (run, _) = serving.tool("run", json!({ "request": "Order Updates", "environment": "local" }));
+
+        assert_eq!(run["exitCode"], exit, "{run}");
+        assert!(!run.to_string().contains("s3cr3t"), "{path}: {run}");
+        let url = run["requests"][0]["sent"]["url"].as_str().unwrap();
+        assert!(url.ends_with("?access_token=••••••&page=1"), "{url}");
+    }
+    // The server got the real one each time.
+    let sent = server
+        .heads()
+        .into_iter()
+        .filter(|head| format!("{head:?}").contains("access_token=s3cr3t-value"));
+    assert_eq!(sent.count(), 4);
+}
+
 /// The engine sends into an open stream and closes it by a call of its own. No tool may make one.
 #[test]
 fn given_the_tools_when_read_then_none_reaches_into_an_open_stream() {
