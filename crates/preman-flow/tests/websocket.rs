@@ -1,0 +1,98 @@
+//! A request node on a WebSocket request, against the in-process fake server: what it received is
+//! the next node's body, and the code the connection closed with is its status (record 152).
+
+mod support;
+
+use indexmap::IndexMap;
+use preman_errors::Exit;
+use preman_flow::engine::compile_with;
+use preman_flow::{FlowOutcome, FlowRunArgs, KINDS, read_flow};
+use preman_runner::EnvironmentChoice;
+use preman_websocket_fake::{FakeWebSocket, FakeWebSocketOptions};
+use preman_workspace::discover::require_workspace;
+use serde_json::json;
+use support::{
+    REQUEST_TIMEOUT_MS, connection, copy_dir, flow_doc, node, output, repo_root, run, start,
+};
+
+const ENVIRONMENT: &str = "local";
+const FLOW: &str = "updates.flow";
+const UPDATES: &str = "postman/collections/orders/Order Updates.request.yaml";
+const NO_ACCESS: &str = "postman/collections/orders/No Access.request.yaml";
+const NO_ACCESS_REQUEST: &str =
+    "$kind: websocket-request\nname: No Access\nurl: \"{{wsUrl}}/close/1008/no-access\"\n";
+
+/// Runs a flow of one request node, `path`, whose packet is the output `read`.
+fn run_one(server: &FakeWebSocket, path: &str) -> FlowOutcome {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    copy_dir(
+        &repo_root()
+            .join("tests")
+            .join("fixtures")
+            .join("websocket-ws"),
+        dir.path(),
+    );
+    std::fs::write(dir.path().join(NO_ACCESS), NO_ACCESS_REQUEST).expect("write the request");
+    let doc = flow_doc(
+        "updates",
+        json!({
+            "st4rt001": start(&[("in0url01", "url")]),
+            "upd4tes1": node("task/http-request@2", json!({
+                "element": { "name": "Updates", "path": path },
+                "parseBody": "auto",
+                "requestVariables": [
+                    { "id": "v0url001", "type": "value/reference@2", "kind": "reference", "value": "", "key": "wsUrl" }
+                ],
+                "ignoreTestResults": false,
+            })),
+            "0utput01": output(&[("o0read01", "read")]),
+        }),
+        json!({
+            "c0nn0001": connection("st4rt001", "output|in0url01", "upd4tes1", "requestVariables|v0url001"),
+            "c0nn0002": connection("upd4tes1", "success", "0utput01", "outputs|o0read01"),
+        }),
+    );
+    let flow_path = dir.path().join("postman").join("flows").join(FLOW);
+    std::fs::create_dir_all(flow_path.parent().expect("a flows dir"))
+        .expect("create postman/flows");
+    std::fs::write(
+        &flow_path,
+        serde_json::to_string_pretty(&doc).expect("render"),
+    )
+    .expect("write the flow");
+    let workspace = require_workspace(&dir.path().to_string_lossy()).expect("the workspace");
+    let flow = read_flow(&flow_path).expect("the flow");
+    let compiled = compile_with(&flow, &workspace, KINDS, Vec::new()).expect("compiles");
+    run(
+        &compiled,
+        &FlowRunArgs {
+            environment: EnvironmentChoice::Named(ENVIRONMENT.to_owned()),
+            inputs: IndexMap::from([("url".to_owned(), json!(server.url("")))]),
+            request_timeout_ms: REQUEST_TIMEOUT_MS,
+            ..FlowRunArgs::default()
+        },
+    )
+}
+
+fn serve() -> FakeWebSocket {
+    FakeWebSocket::start(FakeWebSocketOptions::default()).expect("the fake server starts")
+}
+
+#[test]
+fn given_a_websocket_node_when_run_then_the_next_node_sees_what_was_received() {
+    let server = serve();
+    let outcome = run_one(&server, UPDATES);
+    assert_eq!(outcome.exit_code, Exit::Ok, "{}", outcome.sentence);
+    let read = &outcome.outputs["read"];
+    assert_eq!(read["status"], json!(1000));
+    assert_eq!(read["body"][0]["orderId"], json!("1001"), "{read}");
+    assert_eq!(read["body"][1], json!("AQL/"), "{read}");
+    assert_eq!(server.received().len(), 2);
+}
+
+#[test]
+fn given_a_server_that_closes_with_an_error_when_run_then_the_flow_exits_3_and_says_why() {
+    let outcome = run_one(&serve(), NO_ACCESS);
+    assert_eq!(outcome.exit_code, Exit::Business, "{}", outcome.sentence);
+    assert!(outcome.sentence.contains("1008"), "{}", outcome.sentence);
+}
