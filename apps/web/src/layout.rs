@@ -8,6 +8,7 @@ use protocol::session::{Layout, SidebarSections};
 use crate::bridge;
 use crate::dom;
 use crate::hooks::use_effect;
+use crate::model::sidebar::Arrangement;
 
 /// `App.tsx`'s `SIDEBAR_OPEN`, `SIDEBAR_MIN` and `SIDEBAR_MAX`, as shares of the row.
 pub const SIDEBAR_DEFAULT: f64 = 0.22;
@@ -34,6 +35,7 @@ pub struct LayoutStore {
     pub command: Signal<f64>,
     pub runner: Signal<f64>,
     pub sections: Signal<SidebarSections>,
+    pub arrangement: Signal<Arrangement>,
     /// The exchange's width in pixels, measured and never saved. It is kept here because the
     /// exchange is remounted with every tab and would draw one frame before it knew its own.
     pub exchange_width: Signal<f64>,
@@ -51,7 +53,21 @@ impl LayoutStore {
             command: Signal::new(layout.command.unwrap_or(COMMAND_DEFAULT)),
             runner: Signal::new(layout.runner.unwrap_or(RUNNER_LIST_DEFAULT)),
             sections: Signal::new(layout.sections.unwrap_or_default()),
+            arrangement: Signal::new(Arrangement::read(
+                layout.sidebar_order.as_deref(),
+                layout.sidebar_hidden.as_deref(),
+            )),
             exchange_width: Signal::new(0.0),
+        }
+    }
+
+    /// Shows Collections and its rows: a search, a filter and a reveal are pointless behind a fold.
+    pub fn show_collections(mut self) {
+        if !*self.sidebar_open.peek() {
+            self.sidebar_open.set(true);
+        }
+        if !self.sections.peek().collections {
+            self.sections.write().collections = true;
         }
     }
 }
@@ -66,6 +82,7 @@ pub fn use_layout_persistence(layout: LayoutStore, console_open: Signal<bool>) {
     let mut serial = use_signal(|| 0_u64);
     let mut first = use_signal(|| true);
     use_effect(move || {
+        let (sidebar_order, sidebar_hidden) = layout.arrangement.read().stored();
         let current = Layout {
             sidebar: Some((layout.sidebar)()),
             sidebar_open: Some((layout.sidebar_open)()),
@@ -77,6 +94,8 @@ pub fn use_layout_persistence(layout: LayoutStore, console_open: Signal<bool>) {
             command: Some((layout.command)()),
             runner: Some((layout.runner)()),
             sections: Some((layout.sections)()),
+            sidebar_order,
+            sidebar_hidden,
         };
         // The first run is what was read at launch: writing it back would only touch the file.
         if *first.peek() {

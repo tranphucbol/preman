@@ -150,7 +150,7 @@ fn close_many(store: WorkspaceStore, session: SessionStore, keep: Option<String>
 fn perform_tab(
     store: WorkspaceStore,
     session: SessionStore,
-    mut layout: crate::layout::LayoutStore,
+    layout: crate::layout::LayoutStore,
     confirm: Signal<Option<String>>,
     action: TabAction,
     id: &str,
@@ -177,8 +177,7 @@ fn perform_tab(
             tabs.write().close_all();
         }
         TabAction::Reveal => {
-            layout.sidebar_open.set(true);
-            layout.sections.write().collections = true;
+            layout.show_collections();
             let mut store = store;
             let hidden = {
                 let tree = store.tree.peek();

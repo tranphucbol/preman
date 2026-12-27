@@ -174,6 +174,30 @@ pub struct Layout {
     pub runner: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sections: Option<SidebarSections>,
+    /// The sidebar's sections in the order a person put them, by name (record 150). Names and not
+    /// an enum, so a section only a later preman has does not cost this one the whole layout.
+    #[serde(default, deserialize_with = "names_or_none", skip_serializing_if = "Option::is_none")]
+    pub sidebar_order: Option<Vec<String>>,
+    /// The sections a person hid.
+    #[serde(default, deserialize_with = "names_or_none", skip_serializing_if = "Option::is_none")]
+    pub sidebar_hidden: Option<Vec<String>>,
+}
+
+/// A list of names, or `None` when a damaged file holds anything else: failing here would drop
+/// every other field of the layout too.
+fn names_or_none<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<String>>, D::Error> {
+    let serde_json::Value::Array(values) = serde_json::Value::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        values
+            .into_iter()
+            .filter_map(|value| match value {
+                serde_json::Value::String(name) => Some(name),
+                _ => None,
+            })
+            .collect(),
+    ))
 }
 
 /// Which of the sidebar's sections are open. A layout written before the sections existed opens
@@ -249,6 +273,55 @@ mod tests {
         let json = serde_json::to_string(&layout).unwrap_or_default();
         assert_eq!(json, r#"{"beside":true,"requestWidth":0.45}"#);
         assert_eq!(serde_json::from_str::<Layout>(&json).ok(), Some(layout));
+    }
+
+    #[test]
+    fn given_a_layout_without_an_arrangement_when_read_then_nobody_chose_one() {
+        let layout: Layout = serde_json::from_str(r#"{"sidebar":0.3,"sections":{"flows":false}}"#).unwrap_or_default();
+        assert_eq!(
+            (layout.sidebar_order.as_ref(), layout.sidebar_hidden.as_ref()),
+            (None, None)
+        );
+        assert!(layout.sections.is_some_and(|sections| !sections.flows && sections.mock));
+        let json = serde_json::to_string(&layout).unwrap_or_default();
+        assert!(
+            !json.contains("sidebarOrder") && !json.contains("sidebarHidden"),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn given_an_arrangement_when_written_then_both_keys_round_trip() {
+        let layout = Layout {
+            sidebar_order: Some(vec!["flows".to_owned(), "collections".to_owned()]),
+            sidebar_hidden: Some(vec!["mock".to_owned()]),
+            ..Layout::default()
+        };
+        let json = serde_json::to_string(&layout).unwrap_or_default();
+        assert_eq!(
+            json,
+            r#"{"sidebarOrder":["flows","collections"],"sidebarHidden":["mock"]}"#
+        );
+        assert_eq!(serde_json::from_str::<Layout>(&json).ok(), Some(layout));
+    }
+
+    #[test]
+    fn given_a_section_nobody_knows_when_read_then_the_rest_of_the_layout_still_reads() {
+        let layout: Layout =
+            serde_json::from_str(r#"{"request":0.4,"sidebarOrder":["later","flows"]}"#).unwrap_or_default();
+        assert_eq!(layout.request, Some(0.4));
+        assert_eq!(layout.sidebar_order, Some(vec!["later".to_owned(), "flows".to_owned()]));
+    }
+
+    #[test]
+    fn given_a_damaged_arrangement_when_read_then_the_rest_of_the_layout_still_reads() {
+        for damaged in ["5", "null", r#""flows""#, r#"{"flows":1}"#, "[1,null,{},[]]"] {
+            let json = format!(r#"{{"request":0.4,"sidebarOrder":{damaged},"sidebarHidden":{damaged}}}"#);
+            let layout: Layout = serde_json::from_str(&json).unwrap_or_default();
+            assert_eq!(layout.request, Some(0.4), "{damaged}");
+            assert!(layout.sidebar_order.unwrap_or_default().is_empty(), "{damaged}");
+            assert!(layout.sidebar_hidden.unwrap_or_default().is_empty(), "{damaged}");
+        }
     }
 
     /// What an older preman does with the keys above, and this one with a later preman's.

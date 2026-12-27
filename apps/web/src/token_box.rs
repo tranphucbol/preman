@@ -223,21 +223,37 @@ pub fn pills_changed(before: &str, after: &str) -> bool {
 /// Dismisses on a pointer press outside the box or on Escape, Radix's non-modal popover: the
 /// press still lands where it was aimed.
 pub(crate) fn use_dismiss(on_dismiss: EventHandler<()>) -> Signal<Option<web_sys::Element>> {
+    use_dismiss_beside(None, on_dismiss, on_dismiss)
+}
+
+/// [`use_dismiss`] for a box whose trigger closes it: a press on `trigger` counts as inside, or the
+/// press would close the box and its click open it again. The two ways out are told apart, since
+/// only Escape gives the focus back.
+pub(crate) fn use_dismiss_beside(
+    trigger: Option<&'static str>,
+    on_press: EventHandler<()>,
+    on_escape: EventHandler<()>,
+) -> Signal<Option<web_sys::Element>> {
     let content = use_signal(|| None::<web_sys::Element>);
     let listeners = use_hook(|| {
         let press = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
-            let inside = event
+            let target = event
                 .target()
-                .and_then(|target| target.dyn_into::<web_sys::Node>().ok())
-                .zip(content.peek().clone())
-                .is_some_and(|(target, content)| content.contains(Some(&target)));
+                .and_then(|target| target.dyn_into::<web_sys::Element>().ok());
+            let inside = target
+                .as_ref()
+                .zip(content.peek().as_ref())
+                .is_some_and(|(target, content)| content.contains(Some(target)))
+                || target
+                    .zip(trigger)
+                    .is_some_and(|(target, trigger)| crate::dom::within(&target, trigger));
             if !inside {
-                on_dismiss.call(());
+                on_press.call(());
             }
         });
         let key = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
             if event.key() == ESCAPE {
-                on_dismiss.call(());
+                on_escape.call(());
             }
         });
         if let Some(document) = web_sys::window().and_then(|window| window.document()) {

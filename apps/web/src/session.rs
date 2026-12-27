@@ -192,6 +192,8 @@ pub struct SessionStore {
     pub migrate: Signal<bool>,
     /// `CommandPalette`: open or not.
     pub palette: Signal<bool>,
+    /// The panel that arranges the sidebar: the status bar's button and the palette open it.
+    pub customizing: Signal<bool>,
     /// Settings opens on Diagnostics, where Updates is, rather than on Appearance: set by Check
     /// for Updates… and read once by the pane. Electron opens Appearance, hiding the check it
     /// just started.
@@ -311,6 +313,7 @@ impl SessionStore {
             import: Signal::new(None),
             migrate: Signal::new(false),
             palette: Signal::new(false),
+            customizing: Signal::new(false),
             settings_on_updates: Signal::new(false),
             settings_on_history: Signal::new(false),
             settings_on_mcp: Signal::new(false),

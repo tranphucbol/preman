@@ -416,7 +416,7 @@ fn run_command(
     let mut overlay = session.overlay;
     match id {
         "search" => {
-            sidebar_open.set(true);
+            consume_context::<LayoutStore>().show_collections();
             search.go_to();
         }
         "variables" => overlay.set(Some(Overlay::Variables { environment: None })),
@@ -425,6 +425,11 @@ fn run_command(
             focus: None,
         })),
         "sidebar" => sidebar_open.toggle(),
+        "customize-sidebar" => {
+            sidebar_open.set(true);
+            let mut customizing = session.customizing;
+            customizing.set(true);
+        }
         "beside" => {
             let mut beside = consume_context::<LayoutStore>().beside;
             beside.toggle();

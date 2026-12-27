@@ -14,13 +14,14 @@ use crate::icons::{self, CARET_SIZE, ICON_SIZE, MARK_SIZE, glyph};
 use crate::layout::LayoutStore;
 use crate::menu::{ContextMenu, Entry};
 use crate::model::flow_tree::{FLOWS_ROOT, can_drop, delete_body, destinations, is_inside};
+use crate::model::sidebar::Section;
 use crate::model::tree::is_flows;
 use crate::popover::{Align, Anchor};
 use crate::session::{Ask, SessionStore, open_node};
 use crate::sidebar::{DRAG_PILL, DRAG_PILL_REFUSED, DRAG_THRESHOLD_PX, DROP_CLICK_MS, INDENT_PX, NAME_GROUP};
 use crate::sidebar_sections::{
-    CARET_FOLDED, CARET_OPEN, EMPTY, ENVIRONMENTS, HEADER, LEAD, LEAD_WIDTH, LIST, LIST_MOVING, LOWER_FOLDED, NAME,
-    NEW_FLOW_BUTTON, ROW, Section, SectionToggle,
+    CARET_FOLDED, CARET_OPEN, EMPTY, HEADER, LEAD, LEAD_WIDTH, LIST, LIST_MOVING, NAME, NEW_FLOW_BUTTON, ROW,
+    SectionToggle, section_class,
 };
 use crate::workspace::WorkspaceStore;
 
@@ -278,7 +279,7 @@ pub fn FlowsSection() -> Element {
         }));
     };
     rsx! {
-        section { id: "sidebar-flows", class: if fold.present() { ENVIRONMENTS } else { LOWER_FOLDED }, aria_label: "Flows",
+        section { id: "sidebar-flows", class: section_class(Section::Flows, fold.present(), Section::Collections.open(layout)), aria_label: "Flows",
             div { class: HEADER,
                 SectionToggle { section: Section::Flows, label: "Flows" }
                 div { class: "flex-1" }

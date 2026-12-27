@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { $, $$, browser, expect } from "@wdio/globals";
 
-import { invoke, open, pickItem, rightClick, row, tabState, waitForTree } from "../support.js";
+import { closeSettings, invoke, open, pickItem, rightClick, row, tabState, waitForTree } from "../support.js";
 
 // Agents driving the window over MCP (record 099): the status bar's chip, the Agents and
 // Environments sections, and the tab tools, each called the way an agent calls them, over HTTP
@@ -363,6 +363,22 @@ describe("agents driving the window", () => {
     });
     expect(moved).toEqual([]);
     await shoot("9-agents-section");
+  });
+
+  it("givenAgentsHidden_whenTheMcpChipIsPressed_thenSettingsOpensOnMcp", async () => {
+    await $("#customize-sidebar").click();
+    const agents = $("#customize-panel [data-section='agents'] label");
+    await agents.click();
+    await expect($("#sidebar-agents")).not.toBeExisting();
+    await $("#mcp-chip").click();
+    await expect($("#settings")).toHaveAttribute("data-tab", "mcp");
+    await expect($("#sidebar-agents")).not.toBeExisting();
+    await closeSettings();
+    await $("#customize-sidebar").click();
+    await agents.click();
+    await expect($("#sidebar-agents")).toBeDisplayed();
+    await $("#customize-sidebar").click();
+    await expect($("#customize-panel")).not.toBeExisting();
   });
 
   it("givenAnAgentsCalls_whenTheAgentsSectionShows_thenTheyFoldUnderEachRequestAndUnderTheAgent", async () => {

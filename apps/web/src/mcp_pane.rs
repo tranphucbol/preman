@@ -34,9 +34,8 @@ const ACCESS_HINT: &str = "Agents can always read. Running, editing and direct f
 const ACCESS_WHILE_OFF: &str = "Takes effect when the server is on.";
 const TOKEN_HINT: &str = "Agents send it with every call.";
 const ACTIVITY_HINT: &str = "The last tool calls, from every workspace.";
-/// A table, so each column lines up whatever the tool, workspace or client is called.
-const ACTIVITY_TABLE: &str = "w-full border-collapse text-2xs";
-const ACTIVITY_CELL: &str = "px-2 whitespace-nowrap first:pl-0 last:pr-0";
+/// Two lines, as History lists a call: one line of columns is wider than the panel in a small window.
+const ACTIVITY_ROW: &str = "flex flex-col gap-0.5 border-b border-line py-1.5 first:pt-0 last:border-b-0 last:pb-0";
 const NO_ACTIVITY_HINT: &str = crate::sidebar_sections::NO_AGENT_YET;
 /// The shell keeps this many; the list shows them all.
 const ACTIVITY_SHOWN: usize = 20;
@@ -330,11 +329,9 @@ pub fn McpSection() -> Element {
                 if current.activity.is_empty() {
                     p { id: "mcp-activity-empty", class: "text-xs text-ink-faint", {NO_ACTIVITY_HINT} }
                 } else {
-                    table { id: "mcp-activity", class: ACTIVITY_TABLE,
-                        tbody {
-                            for (at , each) in current.activity.iter().take(ACTIVITY_SHOWN).enumerate() {
-                                ActivityRow { key: "{at}", activity: each.clone() }
-                            }
+                    ul { id: "mcp-activity", class: "flex min-w-0 flex-col",
+                        for (at , each) in current.activity.iter().take(ACTIVITY_SHOWN).enumerate() {
+                            ActivityRow { key: "{at}", activity: each.clone() }
                         }
                     }
                 }
@@ -358,22 +355,29 @@ fn ActivityRow(activity: McpActivity) -> Element {
     let time = stamp(activity.at);
     let duration = format_duration(activity.duration_ms as f64);
     let client = agent_name(activity.client.as_deref()).to_owned();
-    let workspace = activity
-        .root
-        .as_deref()
-        .map(workspace_name)
-        .unwrap_or_default()
-        .to_owned();
+    let workspace = activity.root.as_deref().map(workspace_name).map(str::to_owned);
     let (label, tone) = outcome_tag(&activity.tool, activity.outcome.as_str());
     rsx! {
-        tr { class: "h-row border-b border-line last:border-b-0",
-            td { class: "{ACTIVITY_CELL} font-mono tabular-nums text-ink-faint", "{time}" }
-            td { class: "{ACTIVITY_CELL} font-mono text-ink", "{activity.tool}" }
-            td { class: "w-full max-w-0 truncate px-2 text-ink-dim", title: activity.target.clone(), {activity.target.clone().unwrap_or_default()} }
-            td { class: "{ACTIVITY_CELL} max-w-40 truncate text-ink-faint", title: activity.root.clone(), "{workspace}" }
-            td { class: ACTIVITY_CELL, {tone_tag(label, tone)} }
-            td { class: "{ACTIVITY_CELL} text-ink-faint", "{client}" }
-            td { class: "{ACTIVITY_CELL} text-right tabular-nums text-ink-faint", "{duration}" }
+        li { class: ACTIVITY_ROW,
+            div { class: "flex min-w-0 items-center gap-2",
+                span { class: "shrink-0 font-mono text-xs text-ink", "{activity.tool}" }
+                span {
+                    class: "min-w-0 flex-1 truncate text-xs text-ink-dim",
+                    title: activity.target.clone(),
+                    {activity.target.clone().unwrap_or_default()}
+                }
+                {tone_tag(label, tone)}
+            }
+            div { class: "flex min-w-0 items-center gap-1 text-2xs text-ink-faint",
+                span { class: "shrink-0 font-mono tabular-nums", "{time}" }
+                if let Some(workspace) = workspace {
+                    span { "·" }
+                    span { class: "min-w-0 truncate", title: activity.root.clone(), "{workspace}" }
+                }
+                span { "·" }
+                span { class: "min-w-0 truncate", "{client}" }
+                span { class: "ml-auto shrink-0 pl-2 tabular-nums", "{duration}" }
+            }
         }
     }
 }

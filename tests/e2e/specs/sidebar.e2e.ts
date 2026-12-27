@@ -1,6 +1,16 @@
 import { $, $$, browser, expect } from "@wdio/globals";
 import { Key } from "webdriverio";
-import { ROW_SELECTOR, closeSettings, intents, pickItem, rightClick, row, rowNames, waitForTree } from "../support.js";
+import {
+  MOD,
+  ROW_SELECTOR,
+  closeSettings,
+  intents,
+  pickItem,
+  rightClick,
+  row,
+  rowNames,
+  waitForTree,
+} from "../support.js";
 
 // The shell's `ws` sample: `buildCatalog` over tests/fixtures/ws, committed as
 // crates/preman-protocol/fixtures/ws.catalog.json, in catalog order.
@@ -12,6 +22,7 @@ const NESTED_ID = `${COLLECTION_ID}/nested`;
 // `Density::tokens().row` in crates/preman-appearance, as `density.ts` has them.
 const COMPACT_ROW_PX = 24;
 const COMFORTABLE_ROW_PX = 32;
+const COLLECTIONS_TOGGLE = "#section-collections";
 
 /** The name of the row the tree has selected, or null. */
 function selectedName(): Promise<string | null> {
@@ -39,6 +50,18 @@ async function filter(text: string): Promise<void> {
 /** Looked up afresh each time: each opening mounts a new menu element. */
 function menu(): ReturnType<typeof $> {
   return $("[role=menu]");
+}
+
+/** Folds Collections, runs `ask` and leaves the tree as a launch shows it. */
+async function askedWhileFolded(ask: () => Promise<void>, focused: string): Promise<void> {
+  await $(COLLECTIONS_TOGGLE).click();
+  await expect($(COLLECTIONS_TOGGLE)).toHaveAttribute("aria-expanded", "false");
+  await expect($("#tree")).not.toBeExisting();
+  await ask();
+  await expect($(COLLECTIONS_TOGGLE)).toHaveAttribute("aria-expanded", "true");
+  await expect($(focused)).toBeFocused();
+  if (await $("#search-pane").isExisting()) await $("#search-workspace").click();
+  await waitForTree(FIXTURE_ROWS.length);
 }
 
 async function lastIntent(): Promise<Record<string, unknown> | undefined> {
@@ -167,6 +190,22 @@ describe("the sidebar", () => {
     });
     // The drop was the drag's own click, not a request to open Ping.
     expect(await $$("[role=tab]").length).toBe(tabsBefore);
+  });
+
+  it("givenCollectionsFolded_whenTheFilterKeyIsPressed_thenItUnfoldsAndTheFilterHasTheFocus", async () => {
+    await askedWhileFolded(() => browser.keys([MOD, "f"]), "#tree-filter");
+  });
+
+  it("givenCollectionsFolded_whenTheSearchKeyIsPressed_thenItUnfoldsAndTheSearchHasTheFocus", async () => {
+    await askedWhileFolded(() => browser.keys([MOD, Key.Shift, "f"]), "#workspace-search");
+  });
+
+  it("givenCollectionsFolded_whenThePaletteSearches_thenItUnfoldsAndTheSearchHasTheFocus", async () => {
+    await askedWhileFolded(async () => {
+      await browser.keys([MOD, "k"]);
+      await $("#palette-input").setValue("search the workspace");
+      await $("#palette-rows [data-id='search']").click();
+    }, "#workspace-search");
   });
 
   it("givenADensityChange_whenTheTreeRepaints_thenRowsJumpToTheirNewOffsetsRatherThanSlide", async () => {
