@@ -138,6 +138,21 @@ pub enum ScriptResponse {
         duration_ms: u64,
         value: serde_json::Value,
     },
+    /// What a WebSocket said (record 152): one message for `onMessage`, all that were kept for
+    /// `afterResponse`, or the answer of a server that refused the handshake.
+    WebSocket {
+        code: i64,
+        code_name: String,
+        message: String,
+        duration_ms: u64,
+        headers: IndexMap<String, HeaderValue>,
+        /// `{data, type, timestamp}` each.
+        messages: Vec<serde_json::Value>,
+        /// `{code, reason, endedBy}`; `None` while the connection is open, or never was.
+        close: Option<serde_json::Value>,
+        /// The body of a refusal.
+        body: Option<String>,
+    },
 }
 
 /// How a read's records came to its body: `pm.response.read`.
@@ -1205,6 +1220,8 @@ struct ResponseConfig<'a> {
     messages: Option<&'a [serde_json::Value]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sql: Option<&'a serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    close: Option<&'a serde_json::Value>,
 }
 
 /// A produce's records, or a read's body spliced into the config as the JSON it already is.
@@ -1243,6 +1260,7 @@ impl<'a> From<&'a ScriptResponse> for ResponseConfig<'a> {
                 response_size: None,
                 messages: messages.as_deref(),
                 sql: None,
+                close: None,
             },
             ScriptResponse::Http {
                 code,
@@ -1267,6 +1285,7 @@ impl<'a> From<&'a ScriptResponse> for ResponseConfig<'a> {
                 response_size: None,
                 messages: None,
                 sql: None,
+                close: None,
             },
             ScriptResponse::Kafka {
                 code,
@@ -1290,6 +1309,7 @@ impl<'a> From<&'a ScriptResponse> for ResponseConfig<'a> {
                 response_size: None,
                 messages: None,
                 sql: None,
+                close: None,
             },
             ScriptResponse::KafkaRead {
                 code,
@@ -1318,6 +1338,7 @@ impl<'a> From<&'a ScriptResponse> for ResponseConfig<'a> {
                 response_size: Some(body.len()),
                 messages: None,
                 sql: None,
+                close: None,
             },
             ScriptResponse::Sql {
                 code,
@@ -1342,6 +1363,7 @@ impl<'a> From<&'a ScriptResponse> for ResponseConfig<'a> {
                 response_size: None,
                 messages: None,
                 sql: Some(result),
+                close: None,
             },
             ScriptResponse::Redis {
                 code,
@@ -1365,6 +1387,34 @@ impl<'a> From<&'a ScriptResponse> for ResponseConfig<'a> {
                 response_size: None,
                 messages: None,
                 sql: None,
+                close: None,
+            },
+            ScriptResponse::WebSocket {
+                code,
+                code_name,
+                message,
+                duration_ms,
+                headers,
+                messages,
+                close,
+                body,
+            } => Self {
+                protocol: "websocket",
+                code: *code,
+                code_name,
+                message,
+                duration_ms: *duration_ms,
+                response: None,
+                body: body.as_deref(),
+                headers: Some(headers),
+                metadata: None,
+                trailers: None,
+                records: None,
+                read: None,
+                response_size: None,
+                messages: Some(messages),
+                sql: None,
+                close: close.as_ref(),
             },
         }
     }
