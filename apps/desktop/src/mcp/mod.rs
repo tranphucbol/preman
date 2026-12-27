@@ -16,6 +16,9 @@ mod flows;
 pub mod live;
 mod mock;
 pub mod runs;
+mod secrets;
+#[cfg(test)]
+mod secrets_tests;
 mod tools;
 pub mod ui;
 #[cfg(test)]

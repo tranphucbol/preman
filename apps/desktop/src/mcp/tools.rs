@@ -33,6 +33,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::runs::BODY_TEXT_BYTES;
+use super::secrets;
 use super::{Known, Shared};
 use crate::engine_host::HostCall;
 use crate::hosts::{self, Reply};
@@ -604,14 +605,17 @@ impl Server {
         .await
         .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
         Ok(match answer {
-            Ok(value) => CallToolResult::success(vec![ContentBlock::text(pretty(&value))]),
+            Ok(mut value) => {
+                secrets::mask_answer(&mut value);
+                CallToolResult::success(vec![ContentBlock::text(pretty(&value))])
+            }
             Err(refusal) => {
                 let mut text = refusal.message;
                 for detail in refusal.details {
                     text.push('\n');
                     text.push_str(&detail);
                 }
-                CallToolResult::error(vec![ContentBlock::text(text)])
+                CallToolResult::error(vec![ContentBlock::text(secrets::masked_text(&text))])
             }
         })
     }
@@ -704,7 +708,7 @@ impl Server {
 
     #[tool(
         name = "read_request",
-        description = "A request's file: its path and its whole YAML text, as `write_request` takes it back.",
+        description = "A request's file: its path and its whole YAML text, as `write_request` takes it back. A url's credential shows as ••••••: leave such a line as it is and `write_request` keeps the value.",
         annotations(read_only_hint = true)
     )]
     async fn read_request(
@@ -723,7 +727,8 @@ impl Server {
                     node_id: node.id.clone(),
                 },
             )?;
-            Ok(json!({ "id": node.id, "file": document["file"], "kind": document["kind"], "text": document["text"] }))
+            let text = document["text"].as_str().map(secrets::masked_file);
+            Ok(json!({ "id": node.id, "file": document["file"], "kind": document["kind"], "text": text }))
         })
         .await
     }
@@ -741,14 +746,16 @@ impl Server {
         let called = Called::new(&self.shared, &parts, args.workspace.clone(), Some(args.query.clone()));
         self.serve("search", called, move |shared| {
             let root = workspace(shared, args.workspace.as_deref())?;
-            engine(
+            let mut found = engine(
                 shared,
                 &root,
                 EngineCall::Grep {
-                    query: args.query,
+                    query: args.query.clone(),
                     limit: Some(args.limit.unwrap_or(DEFAULT_SEARCH_LIMIT)),
                 },
-            )
+            )?;
+            secrets::mask_matches(&mut found, &args.query, |file| std::fs::read_to_string(file).ok());
+            Ok(found)
         })
         .await
     }
@@ -862,7 +869,7 @@ impl Server {
 
     #[tool(
         name = "as_command",
-        description = "The request as a curl or grpcurl command line, with variables resolved.",
+        description = "The request as a curl or grpcurl command line, with variables resolved. A credential in the url's query shows as ••••••, so such a command does not run as it is; `run` sends the request.",
         annotations(read_only_hint = true)
     )]
     async fn as_command(
@@ -902,15 +909,26 @@ impl Server {
         self.serve("read_body", called, move |shared| {
             let root = workspace(shared, args.workspace.as_deref())?;
             let limit = BODY_TEXT_BYTES as u64;
-            engine(
-                shared,
-                &root,
-                EngineCall::BodyWindow {
-                    handle: args.handle,
-                    offset: args.offset.unwrap_or(0),
-                    length: Some(args.length.unwrap_or(limit).min(limit)),
-                },
-            )
+            let window = |offset: u64, length: u64| {
+                engine(
+                    shared,
+                    &root,
+                    EngineCall::BodyWindow {
+                        handle: args.handle.clone(),
+                        offset,
+                        length: Some(length),
+                    },
+                )
+            };
+            let offset = args.offset.unwrap_or(0);
+            let mut answer = window(offset, args.length.unwrap_or(limit).min(limit))?;
+            // A window can start inside a value whose name is before it.
+            let start = answer["offset"].as_u64().unwrap_or(offset);
+            let before = window(start.saturating_sub(limit), start.min(limit))?;
+            if let (Some(before), Some(text)) = (before["text"].as_str(), answer["text"].as_str()) {
+                answer["text"] = json!(secrets::masked_after(before, text));
+            }
+            Ok(answer)
         })
         .await
     }
@@ -932,9 +950,10 @@ impl Server {
                 Some(request) => Some(resolve(&catalog(shared, &root)?, request)?.id),
                 None => None,
             };
+            let text = args.text.unwrap_or_default();
             let query = HistoryQuery {
                 root,
-                text: args.text.unwrap_or_default(),
+                text: text.clone(),
                 source: match args.source {
                     None | Some(Source::All) => HistorySource::All,
                     Some(Source::You) => HistorySource::You,
@@ -952,6 +971,7 @@ impl Server {
             let rows = shared.backend.history(&query).map_err(Refusal::new)?;
             let rows: Vec<_> = rows
                 .into_iter()
+                .filter(|row| secrets::is_found(row, &text))
                 .take(usize::try_from(limit).unwrap_or(usize::MAX))
                 .collect();
             Ok(json!(rows))
@@ -1284,7 +1304,8 @@ impl Server {
             may_write_flow(shared)?;
             let root = workspace(shared, args.workspace.as_deref())?;
             let flow = resolve_flow(&catalog(shared, &root)?, &args.flow)?;
-            let ops = args.ops.into_iter().map(FlowEditOp::from).collect();
+            let ops: Vec<FlowEditOp> = args.ops.into_iter().map(FlowEditOp::from).collect();
+            secrets::refuse_mask(&serde_json::to_string(&ops).unwrap_or_default())?;
             let edited = intent(
                 shared,
                 &root,
@@ -1321,6 +1342,9 @@ impl Server {
             let named_environment = args.environment.clone();
             request.environment = args.environment.map(Some).or_else(|| shared.backend.environment(&root));
             request.inputs = args.inputs.unwrap_or_default();
+            for value in request.inputs.values() {
+                secrets::refuse_mask(&value.to_string())?;
+            }
             request.scenario = args.scenario;
             request.timeout_ms = budget(args.timeout_seconds)?;
             request.until_output = args.until_output.unwrap_or(false);
@@ -1505,8 +1529,15 @@ impl Server {
             if node.kind.is_group() || node.kind == protocol::CatalogNodeKind::FlowFolder {
                 return Err(Refusal::new(format!("\"{}\" is not a request", node.id)));
             }
-            let item = redraft(shared, &root, &catalog, &node, args.text, client)?;
-            Ok(json!({ "id": node.id, "draft": true, "text": item.text }))
+            let text = if args.text.contains(MASK) {
+                let node_id = node.id.clone();
+                let document = engine(shared, &root, EngineCall::ReadNode { node_id })?;
+                secrets::restored(&args.text, document["text"].as_str().unwrap_or_default())?
+            } else {
+                args.text
+            };
+            let item = redraft(shared, &root, &catalog, &node, text, client)?;
+            Ok(json!({ "id": node.id, "draft": true, "text": secrets::masked_file(&item.text) }))
         })
         .await
     }
@@ -1524,6 +1555,7 @@ impl Server {
         let called = Called::new(&self.shared, &parts, args.workspace.clone(), Some(args.into.clone()));
         self.serve("import_request", called, move |shared| {
             may_write_collection(shared)?;
+            secrets::refuse_mask(&args.command)?;
             let root = workspace(shared, args.workspace.as_deref())?;
             let into = resolve(&catalog(shared, &root)?, &args.into)?;
             if !into.kind.is_group() {
@@ -1571,6 +1603,7 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         let called = Called::new(&self.shared, &parts, args.workspace.clone(), Some(args.key.clone()));
         self.serve("set_variable", called, move |shared| {
+            secrets::refuse_mask(&args.value)?;
             let root = workspace(shared, args.workspace.as_deref())?;
             let at = match args.request.as_deref() {
                 Some(request) => Some(resolve(&catalog(shared, &root)?, request)?.id),
@@ -1603,7 +1636,7 @@ impl Server {
 #[tool_handler(
     router = self.tool_router,
     name = "preman",
-    instructions = "preman runs the HTTP, gRPC, WebSocket, Kafka, SQL and Redis requests of Postman workspaces saved as files. Start with list_workspaces and list_requests; name a request by the id list_requests gives. For flows, start with list_flows, list_flow_kinds, read_flow and lint_flow; create_flow and edit_flow write workspace files and are offered only when editing is allowed. SQL, Kafka and Redis requests run on the saved connections list_connections gives. run sends a request as the window would and shows it there. A WebSocket request sends the messages its preman.send names and ends by its stopAfter; no tool reaches a connection the user opened. A SQL or Redis request runs read-only here: a statement or command that changes data is refused."
+    instructions = "preman runs the HTTP, gRPC, WebSocket, Kafka, SQL and Redis requests of Postman workspaces saved as files. Start with list_workspaces and list_requests; name a request by the id list_requests gives. For flows, start with list_flows, list_flow_kinds, read_flow and lint_flow; create_flow and edit_flow write workspace files and are offered only when editing is allowed. SQL, Kafka and Redis requests run on the saved connections list_connections gives. run sends a request as the window would and shows it there. A WebSocket request sends the messages its preman.send names and ends by its stopAfter; no tool reaches a connection the user opened. A SQL or Redis request runs read-only here: a statement or command that changes data is refused. •••••• in an answer stands for a credential in a url; a text that sends it back is refused."
 )]
 impl ServerHandler for Server {}
 

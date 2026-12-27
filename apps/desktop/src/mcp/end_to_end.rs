@@ -96,8 +96,19 @@ impl Backend for Arc<Fixture> {
     }
 
     fn window(&self, request: McpUiRequest) -> Option<McpUiAnswer> {
-        let text = self.tab_text.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
-        matches!(request, McpUiRequest::Read { .. }).then(|| McpUiAnswer::Done {
+        let mut held = self.tab_text.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut text = held.clone()?;
+        match request {
+            McpUiRequest::Read { .. } => {}
+            McpUiRequest::Edit { edits, .. } => {
+                for edit in edits {
+                    text = text.replacen(&edit.old_text, &edit.new_text, 1);
+                }
+                *held = Some(text.clone());
+            }
+            _ => return None,
+        }
+        Some(McpUiAnswer::Done {
             data: json!({ "dirty": true, "text": text }),
         })
     }
@@ -127,6 +138,17 @@ impl Backend for Arc<Fixture> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(activity);
+    }
+}
+
+impl Fixture {
+    /// The text of each draft an agent left.
+    pub(super) fn drafts(&self) -> Vec<String> {
+        self.scratch
+            .list(&self.root)
+            .into_iter()
+            .map(|item| item.text)
+            .collect()
     }
 }
 
@@ -235,9 +257,12 @@ impl Serving {
 
     /// A tool's answer: its text parsed, and whether it was an error.
     pub(super) fn tool(&self, name: &str, arguments: Value) -> (Value, bool) {
-        let answer = self.rpc("tools/call", json!({ "name": name, "arguments": arguments }));
+        let call = json!({ "name": name, "arguments": arguments });
+        let answer = self.rpc("tools/call", call.clone());
         let result = &answer["result"];
         let text = result["content"][0]["text"].as_str().unwrap_or_default();
+        // `--nocapture` then shows what an agent reads.
+        println!("agent: {call}\n{text}\n");
         let value = serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()));
         (value, result["isError"].as_bool().unwrap_or(false))
     }
@@ -968,7 +993,7 @@ fn given_runs_allowed_when_tools_are_listed_then_the_flow_tools_are_there() {
 }
 
 /// Sends one raw HTTP/1.1 call and answers its status line.
-fn send(address: &str, raw: &str) -> String {
+pub(super) fn send(address: &str, raw: &str) -> String {
     use std::io::{Read, Write};
     let mut stream = std::net::TcpStream::connect(address).unwrap();
     stream.write_all(raw.as_bytes()).unwrap();
