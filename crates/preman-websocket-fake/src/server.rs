@@ -15,11 +15,11 @@ use crate::frame::{
 };
 use crate::{Left, Log, Received};
 
-/// What RFC 6455 appends to a client's key before hashing it.
 /// Policy violation, the close code of a server that refuses what it was told.
 const UNHAPPY: u16 = 1008;
 /// Clears a terminal that prints it as it came.
 const ESCAPES: &str = "before\u{1b}[2Jafter";
+/// What RFC 6455 appends to a client's key before hashing it.
 const KEY_SUFFIX: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const KEY_HEADER: &str = "sec-websocket-key";
 const PROTOCOL_HEADER: &str = "sec-websocket-protocol";

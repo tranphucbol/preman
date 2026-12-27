@@ -16,8 +16,9 @@ pub const KAFKA_CLASS: &str = "text-method-kafka";
 /// What a SQL request shows where a request shows its verb (record 131).
 pub const SQL_LABEL: &str = "SQL";
 pub const SQL_CLASS: &str = "text-method-sql";
-/// What a Redis request shows where a request shows its verb (record 138).
+/// What a WebSocket request shows where a request shows its verb (record 152).
 pub const WEBSOCKET_LABEL: &str = "WS";
+/// What a Redis request shows where a request shows its verb (record 138).
 pub const REDIS_LABEL: &str = "REDIS";
 pub const REDIS_CLASS: &str = "text-method-redis";
 pub const UNSUPPORTED_LABEL: &str = "n/a";
