@@ -508,6 +508,7 @@ shadow, both tokens, never a Tailwind literal.
 | ------- | ------------------------------------------------------------------- | ----------------- | ------------ | ------- | ---------------- |
 | dialog  | a dialog, the import and migrate panes, the palette                 | `rounded-dialog`  | the island's | 8px     | `shadow-dialog`  |
 | popover | a list of choices: menu, select popup, `TokenBox`, the proto chip's | `rounded-popover` | 8px          | 6px     | `shadow-popover` |
+| popover | what the sidebar shows, over the sidebar: `sidebar_customize.rs`    | `rounded-popover` | 8px          | 6px     | `shadow-popover` |
 | popover | a bar that floats on the flow canvas: its toolbar, the node bar     | `rounded-popover` | 8px          | 6px     | `shadow-popover` |
 | popover | suggestions as you type, CodeMirror's and `SuggestList`             | `rounded-popover` | 8px          | 6px     | `shadow-popover` |
 | tooltip | text and nothing else, CodeMirror's included                        | `rounded-tooltip` | 4px          | 4px     | `shadow-popover` |
@@ -818,8 +819,11 @@ the status bar's `text-2xs`, before the console toggle. Its state is a `size-1.5
 three strengths — an outline in `glyph` while idle, `ok/50` for agents seen lately, full `ok`
 while a call runs — and `danger` only when the server stopped. It has no accent: it reports, and
 the thing to press is wherever it leads. The sidebar's sections (`sidebar_sections.rs`) fold under
-`h-tab` headers in `text-xs` `ink-dim`, sentence case, with no counts; Collections keeps at least
-30% of the height and the sections below it are as tall as their rows. A chosen environment is
+`h-tab` headers in `text-xs` `ink-dim`, sentence case, with no counts. A person orders and hides them
+([record 150](decisions/150-a-person-arranges-the-sidebar.md)), so no height depends on a section's
+place: `section_class` gives each its classes. Collections keeps at least 30% of the height while
+open, the others are as tall as their rows, and their caps hold only while Collections is there to
+use what they leave. Each section draws the rule above it, and the first one none. A chosen environment is
 said by its check alone, never a fill: the tree's selection is the sidebar's one filled row. The
 Agents section steps its levels as the tree does, 12px each, and a call row names its tool in the
 monospace face with no verb before it; a refused call says `failed` in `danger` where its duration
@@ -830,9 +834,16 @@ yet (record 100) is told apart by its name in `ink-dim` italic, not by a badge, 
 `ink-faint`, which is the colour of a row the app cannot send: a draft can be sent. The row is a
 place the request will go, and its menu says how it gets there.
 
+The panel that arranges the sections (`sidebar_customize.rs`) stands on the status bar, 4px above it, at
+the sidebar's left edge and over the sidebar, `w-54` wide. It is a dialog and not a menu, because it
+stays open while a person tries an order. A row is `h-row`: a grip in a `size-control` button, the name
+in `text-xs`, and a checkbox at the right. A dragged row carries the sidebar's drag pill and the 2px accent
+line says where it lands, both at `z-menu` because the panel is. The line is not drawn where the drop would
+change nothing. A press outside closes the panel and still does its own work.
+
 The Flows section (`sidebar_flows.rs`) is a tree on the Collections tree's terms: rows `h-row`,
 12px a level, the `7ch` lead column holding a folder's caret and folder glyph or a flow's mark,
-folder names `font-medium`. It is not virtualized, as no section below Collections is. A rename
+folder names `font-medium`. It is not virtualized, as no section but Collections is. A rename
 happens in the row: F2, a double-click or Rename puts a `bg-control` field with an accent border in
 place of the name, at the row's height, so nothing below moves; Enter or leaving the field renames,
 Escape keeps the name. A name another flow or folder there has is refused under the row in `danger`
@@ -1096,7 +1107,8 @@ What actually animates:
   `use_fold` in `fold.rs`, which animates only a toggle, never a fold that is open when it first
   renders. A section keeps its open shape until its rows have shut, so they fold inside it rather
   than past its border, and its list clips instead of scrolling while it moves. Collections does
-  not animate its fold: the tree is virtualized and fills what the lower sections leave. These and
+  not animate its fold: the tree is virtualized and fills what the other sections leave. Moving or
+  hiding a section does not animate either. These and
   the banner are the only exit animations.
 - **Sidebar rows, on a folder toggle.** Each row is placed by `translateY` at `index * rowHeight`, so
   opening or closing a folder slides everything below it. The offset is absolute, which is why this
