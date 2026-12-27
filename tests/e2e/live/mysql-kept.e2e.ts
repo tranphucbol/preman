@@ -76,6 +76,7 @@ describe("a statement MySQL keeps at once, run from the app", () => {
     await answeredYes("Create Orders");
     await expect($("#response-summary")).toHaveText(expect.stringContaining("COMMITTED"));
     await expect($("#sql-hold")).not.toBeExisting();
+    await shoot(`kept-committed-${DARK_THEME}`);
     await expectOrdersTable(true);
   });
 
@@ -102,6 +103,14 @@ describe("a statement MySQL keeps at once, run from the app", () => {
     await browser.keys("Escape");
     await expectNotSent();
     await theme(DARK_THEME);
+    await expectOrdersTable(true);
+  });
+
+  it("givenACommentThatHidesTheStatement_whenRun_thenItIsRefusedWithNoQuestion", async () => {
+    await run("Hidden Drop");
+    await expect($("#ask-dialog")).not.toBeExisting();
+    await expect($("#response-failure")).toHaveText(expect.stringContaining("reword it: /* see db/*.sql */"));
+    await shoot(`kept-hidden-${DARK_THEME}`);
     await expectOrdersTable(true);
   });
 

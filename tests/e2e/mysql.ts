@@ -29,6 +29,7 @@ const ORDER_STEP = 1000;
 const WRITES: [name: string, query: string][] = [
   ["Create Orders", "CREATE TABLE orders (id INT)"],
   ["Drop Orders", "DROP TABLE orders"],
+  ["Hidden Drop", "/* see db/*.sql */ DROP TABLE orders"],
   ["Add Order", "INSERT INTO orders VALUES (1)"],
   ["Create Procedure", "CREATE PROCEDURE drop_orders() DROP TABLE orders"],
   ["Call Drop", "CALL drop_orders()"],
