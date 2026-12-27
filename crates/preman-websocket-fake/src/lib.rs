@@ -5,7 +5,8 @@
 //! - `/push/3` sends `message 1` to `message 3`, the first ones in the same packet as the `101`
 //! - `/close/4001/bye` closes with that code and reason, `/close` with neither
 //! - `/drop` hangs up without a close frame
-//! - `/silent` answers nothing but the close
+//! - `/silent` answers nothing but the close, `/stall` does not even read
+//! - `/escape` sends a text that would clear a terminal, then closes with 1008 and that text
 //! - `/ping` sends a ping, and the text `pong` once its pong is back
 //! - `/fragments` sends one text in three frames with that ping between them
 //! - `/huge/2000000` sends one text of that many bytes

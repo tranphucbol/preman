@@ -16,6 +16,10 @@ use crate::frame::{
 use crate::{Left, Log, Received};
 
 /// What RFC 6455 appends to a client's key before hashing it.
+/// Policy violation, the close code of a server that refuses what it was told.
+const UNHAPPY: u16 = 1008;
+/// Clears a terminal that prints it as it came.
+const ESCAPES: &str = "before\u{1b}[2Jafter";
 const KEY_SUFFIX: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const KEY_HEADER: &str = "sec-websocket-key";
 const PROTOCOL_HEADER: &str = "sec-websocket-protocol";
@@ -63,6 +67,8 @@ enum Part {
     Close(Vec<u8>),
     Drop,
     Ping,
+    /// The connection stays open and nothing more is read from it.
+    Stall,
 }
 
 fn part(path: &str) -> Option<Part> {
@@ -73,6 +79,13 @@ fn part(path: &str) -> Option<Part> {
         "echo" | "protocol" | "no-protocol" | "bad-accept" | "extension" => Part::Echo,
         "silent" => Part::Say(Vec::new()),
         "ping" => Part::Ping,
+        "stall" => Part::Stall,
+        "escape" => {
+            let mut reason = UNHAPPY.to_be_bytes().to_vec();
+            reason.extend(ESCAPES.as_bytes());
+            let text = frame(FINAL | TEXT, ESCAPES.as_bytes());
+            Part::Close([text, frame(FINAL | CLOSE, &reason)].concat())
+        }
         "drop" => Part::Drop,
         "push" => Part::Say(
             (1..=number(1)?)
@@ -145,12 +158,15 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, log: &Log) -> io::Res
             first.extend(frame(FINAL | PING, PING_PAYLOAD));
             (false, false)
         }
-        Part::Drop => (false, false),
+        Part::Drop | Part::Stall => (false, false),
     };
     stream.write_all(&first).await?;
     stream.flush().await?;
     if matches!(part, Part::Drop) {
         return stream.shutdown().await;
+    }
+    if matches!(part, Part::Stall) {
+        std::future::pending::<()>().await;
     }
     let left = converse(&mut stream, log, echo, closing).await;
     log.write(|seen| {
