@@ -879,4 +879,7 @@ rolled back.
 app. Collections can move but not hide. Names are stored as text, so a section one version does not know
 never costs the rest of the layout.
 
+151 describes each field of a workspace file in the tree that checks it, and makes the JSON Schema from the
+trees. A debug build stops when code reads a key its tree does not declare. Unknown keys stay allowed.
+
 `TEMPLATE.md` is the shape of a new one.

@@ -67,6 +67,8 @@ crates/                          the engine; no crate here depends on preman-pro
   preman-connection/             what a saved connection of each kind is, its passwords, mask and
                                  checks (record 137); pure, the page builds it too
   preman-yaml/                   reading YAML, splicing one value into it, writing it back, schemas
+  preman-schema/                 the YAML file types, their fields, an example and a JSON Schema of each,
+                                 from the trees that check them (record 151)
   preman-json/                   the comment mask every body preman parses runs through
   preman-vars/                   scoped store, {{token}} interpolation, dynamic variables
   preman-scripts/                the pm sandbox on QuickJS; js/ holds pm.ts and build.ts, which
@@ -175,6 +177,9 @@ docs/migration/                  the port's archived paperwork
   only text that comes from a library may differ (record 065).
 - A YAML edit changes only the edited value and keeps the rest of the file byte for byte
   (record 069).
+- A field of a workspace file is declared in its check tree (`preman-workspace/src/schemas.rs`) with a
+  sentence that is true of the code that reads it. Tests fail for an undeclared read, a missing
+  sentence and a field nothing reads (record 151).
 - Ambiguity is an error that lists the candidates - never guess what the user meant.
 - Exit codes: `0` ok, `1` usage/config, `2` transport, `3` business `return_code`, `4` failed
   `pm.test`. Collection runs report the worst outcome in that order.
