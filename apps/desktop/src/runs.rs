@@ -666,6 +666,7 @@ mod tests {
                 total: 600,
                 duration_ms: 1.0,
                 cut_short: None,
+                close: None,
             });
             Ok(Vec::new())
         });

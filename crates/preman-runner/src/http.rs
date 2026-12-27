@@ -257,7 +257,12 @@ pub(crate) fn run_http_request(
             // A streamed response already has its head; repeating it to attach the duration
             // would make the status flicker for no reason.
             if streamed {
-                events.stream_end(frame_total, invoke.duration_ms, invoke.cut_short.clone());
+                events.stream_end(
+                    frame_total,
+                    invoke.duration_ms,
+                    invoke.cut_short.clone(),
+                    None,
+                );
             } else {
                 events.head(
                     Status::Code(invoke.status_code),

@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use preman_runner::BodyStore;
 use preman_runner::wire::{
     BodyMatch, BodyWindow, ConsoleLine, ExitCode, KafkaMessageRow, ResponseBody, ResponseFailure,
-    ResponseHead, RunEvent, SentRequest, SseFrame, Status, TestResult,
+    ResponseHead, RunEvent, SentRequest, SseFrame, Status, StreamClose, TestResult,
 };
 use rusqlite::Connection;
 
@@ -123,6 +123,7 @@ struct Draft {
     frames: Vec<SseFrame>,
     kafka_messages: VecDeque<KafkaMessageRow>,
     stream_duration: Option<f64>,
+    close: Option<StreamClose>,
     failure: Option<ResponseFailure>,
     tests: Vec<TestResult>,
     console: Vec<ConsoleLine>,
@@ -461,7 +462,12 @@ impl History {
                     .saturating_sub(KEPT_KAFKA_MESSAGES);
                 draft.kafka_messages.drain(..over);
             }
-            RunEvent::StreamEnd { duration_ms, .. } => draft.stream_duration = Some(*duration_ms),
+            RunEvent::StreamEnd {
+                duration_ms, close, ..
+            } => {
+                draft.stream_duration = Some(*duration_ms);
+                draft.close.clone_from(close);
+            }
             RunEvent::ResponseBody { body, .. } => draft.body = Some(body.clone()),
             RunEvent::ResponseFailure { failure, .. } => draft.failure = Some(failure.clone()),
             RunEvent::Console { line, .. } if draft.console.len() < KEPT_CONSOLE_LINES => {
@@ -706,6 +712,7 @@ fn finish(
                         content_type: body.content_type.clone(),
                     }),
                 frames: draft.frames,
+                close: draft.close,
                 response_failure: draft.failure,
                 tests: draft.tests,
                 console: draft.console,

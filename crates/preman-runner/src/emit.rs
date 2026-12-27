@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::wire::{
     FailureLocation, FailureStage, HeaderPairs, KafkaMessageRow, KafkaPartitionCount,
-    ResponseFailure, ResponseHead, RunEvent, SentRequest, SseFrame, Status, Timings,
+    ResponseFailure, ResponseHead, RunEvent, SentRequest, SseFrame, Status, StreamClose, Timings,
 };
 use preman_errors::{Exit, PremanError};
 use preman_kafka::consume::KeptRead;
@@ -183,7 +183,13 @@ impl Emitter {
     }
 
     /// The stream closed. Carries the duration the early `head` could not.
-    pub(crate) fn stream_end(&self, total: u64, duration_ms: f64, cut_short: Option<String>) {
+    pub(crate) fn stream_end(
+        &self,
+        total: u64,
+        duration_ms: f64,
+        cut_short: Option<String>,
+        close: Option<StreamClose>,
+    ) {
         let (run_id, node_id) = self.ids();
         self.emit(RunEvent::StreamEnd {
             run_id,
@@ -191,6 +197,7 @@ impl Emitter {
             total,
             duration_ms,
             cut_short,
+            close,
         });
     }
 

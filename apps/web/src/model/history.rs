@@ -937,6 +937,7 @@ mod tests {
                 content_type: Some("application/json".to_owned()),
             }),
             frames: Vec::new(),
+            close: None,
             response_failure: None,
             tests: Vec::new(),
             console: Vec::new(),

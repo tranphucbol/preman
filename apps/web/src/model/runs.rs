@@ -1330,6 +1330,7 @@ mod tests {
             total,
             duration_ms: DURATION_MS,
             cut_short: cut_short.map(str::to_owned),
+            close: None,
         }
     }
 

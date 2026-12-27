@@ -293,6 +293,16 @@ pub struct SseFrame {
     pub base64: bool,
 }
 
+/// The end of a WebSocket's connection (record 152).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamClose {
+    pub code: u16,
+    pub reason: String,
+    /// `messages`, `idle`, `time`, `server`, `cancelled` or `error`.
+    pub ended_by: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ScriptLevel {
@@ -439,6 +449,9 @@ pub enum RunEvent {
         duration_ms: f64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cut_short: Option<String>,
+        /// How a WebSocket's connection ended; no other stream has one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        close: Option<StreamClose>,
     },
     ResponseBody {
         run_id: String,

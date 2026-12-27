@@ -56,7 +56,7 @@ use crate::runner::{
     Machine, RequestRun, RunOptions, ancestor_scripts, field, persist, request_scripts,
 };
 use crate::scripts::{ScriptSink, ThrowPolicy};
-use crate::wire::{FailureStage, SentRequest, SseFrame, Status};
+use crate::wire::{FailureStage, SentRequest, SseFrame, Status, StreamClose};
 
 const AUTH_FIELD: &str = "auth";
 const MESSAGES_FIELD: &str = "messages";
@@ -635,9 +635,14 @@ pub(crate) fn run_websocket_request(
         .map(|(message, _)| message)
         .collect();
     if let Some(events) = events {
-        if close.is_some() {
+        if let Some(close) = &close {
             let cut_short = failure.as_ref().map(|error| error.message.clone());
-            events.stream_end(conversation.frames, duration_ms, cut_short);
+            let close = StreamClose {
+                code: close.code,
+                reason: close.reason.clone(),
+                ended_by: close.ended_by.to_owned(),
+            };
+            events.stream_end(conversation.frames, duration_ms, cut_short, Some(close));
         }
         if handshake.status_code != NO_RESPONSE_STATUS {
             events.body(|| match &body {
@@ -677,7 +682,7 @@ pub(crate) fn run_websocket_request(
             duration_ms: whole_ms(duration_ms),
             headers: handshake.headers.clone(),
             messages: kept.iter().map(script_message).collect(),
-            close: close.as_ref().map(|close: &WebSocketClose| {
+            close: close.as_ref().map(|close| {
                 json!({ "code": close.code, "reason": close.reason, "endedBy": close.ended_by })
             }),
             body,

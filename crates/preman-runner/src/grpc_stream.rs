@@ -450,7 +450,7 @@ pub(crate) fn run_grpc_stream(
         }
         let finished = invoke.ok || cancelled;
         let cut_short = (!finished).then(|| invoke.message.clone());
-        events.stream_end(receiver.frames, invoke.duration_ms, cut_short);
+        events.stream_end(receiver.frames, invoke.duration_ms, cut_short, None);
         if finished {
             events.body(|| {
                 let json =

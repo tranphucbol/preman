@@ -100,11 +100,21 @@ impl Collector {
             }
         }
         if state.runs.len() == KEPT_RUNS {
-            state.runs.pop_front();
+            // One still going is needed to stop it.
+            let oldest = state.runs.iter().position(|run| run.done.is_some()).unwrap_or(0);
+            state.runs.remove(oldest);
         }
         state.runs.push_back(run);
         drop(state);
         self.changed.notify_all();
+    }
+
+    /// Whether an agent started the run and it is remembered.
+    pub fn knows(&self, root: &str, run_id: &str) -> bool {
+        self.lock()
+            .runs
+            .iter()
+            .any(|run| run.root == root && run.run_id == run_id)
     }
 
     /// Every push from every engine host passes here; only run pushes are looked at.
@@ -304,7 +314,8 @@ fn describe(entry: &mut Map<String, Value>, event: &RunEvent) {
                 list.extend(frames.iter().map(|frame| json!(frame)));
             }
             if *dropped > 0 {
-                entry.insert("droppedFrames".into(), json!(dropped));
+                let before = entry.get("droppedFrames").and_then(Value::as_u64).unwrap_or(0);
+                entry.insert("droppedFrames".into(), json!(before + dropped));
             }
         }
         // The kept records come whole in the response body; a batch only moves the counts.
@@ -323,9 +334,12 @@ fn describe(entry: &mut Map<String, Value>, event: &RunEvent) {
             );
         }
         RunEvent::KafkaReadStart { .. } => {}
-        RunEvent::StreamEnd { cut_short, .. } => {
+        RunEvent::StreamEnd { cut_short, close, .. } => {
             if let Some(reason) = cut_short {
                 entry.insert("cutShort".into(), json!(reason));
+            }
+            if let Some(close) = close {
+                entry.insert("close".into(), json!(close));
             }
         }
         RunEvent::ResponseFailure { failure, .. } => {

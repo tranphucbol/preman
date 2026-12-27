@@ -457,6 +457,7 @@ impl Engine {
             total: frames,
             duration_ms: 3012.6,
             cut_short: None,
+            close: None,
         })));
         steps.push(quick(self.body(run_id, node_id, raw.into_bytes(), STREAM_TYPE)));
         steps.extend(Self::closing(run_id, node_id).into_iter().map(quick));

@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use preman_flow::wire::{FlowEnvelope, PacketId, StopReason};
 use preman_mock::CapturedCall;
 use preman_runner::wire::{
-    ConsoleLine, ExitCode, ResponseFailure, ResponseHead, SentRequest, SseFrame, Status, TestResult,
+    ConsoleLine, ExitCode, ResponseFailure, ResponseHead, SentRequest, SseFrame, Status,
+    StreamClose, TestResult,
 };
 
 /// What an agent is called when its client did not say.
@@ -173,6 +174,9 @@ pub struct HistoryEntry {
     pub body: Option<HistoryBody>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frames: Vec<SseFrame>,
+    /// How a WebSocket's connection ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close: Option<StreamClose>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_failure: Option<ResponseFailure>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

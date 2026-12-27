@@ -729,6 +729,10 @@ fn given_a_run_when_watched_then_the_messages_are_frames_and_the_body_is_their_l
         1
     );
     assert_eq!(of("stream-end").len(), 1);
+    assert_eq!(
+        of("stream-end")[0]["close"],
+        serde_json::json!({ "code": 1000, "reason": "", "endedBy": "messages" })
+    );
     assert_eq!(of("response-body").len(), 1);
     assert!(of("response-failure").is_empty());
     Ok(())
