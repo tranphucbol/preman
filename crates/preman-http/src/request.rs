@@ -166,6 +166,13 @@ fn has_override(url_override: Option<&str>) -> bool {
     url_override.is_some_and(|o| !o.trim().is_empty())
 }
 
+fn authored_body(request: &Yaml, schemes: Schemes) -> Option<serde_json::Value> {
+    match schemes {
+        Schemes::Http => field(request, "body").map(yaml_to_json),
+        Schemes::WebSocket => None,
+    }
+}
+
 fn query_params(
     request: &Yaml,
     raw_url: &str,
@@ -354,8 +361,12 @@ fn build_live(
     options: &mut BuildHttpRequestOptions<'_>,
 ) -> Result<BuiltLiveHttpRequest, PremanError> {
     let request = options.request;
-    let method =
-        validate_method(&text(request, "method").unwrap_or_else(|| DEFAULT_METHOD.into()))?;
+    // A WebSocket handshake is always a GET without a body, so its file has neither.
+    let method = match options.schemes {
+        Schemes::Http => text(request, "method"),
+        Schemes::WebSocket => None,
+    };
+    let method = validate_method(&method.unwrap_or_else(|| DEFAULT_METHOD.into()))?;
     let raw_url = text(request, "url").unwrap_or_default();
     let url_text = template_url_text(&raw_url, options)?;
     let url = match LiveUrl::parse_template(&url_text, Vec::new()) {
@@ -372,7 +383,7 @@ fn build_live(
     let (appended, _) = split_params(&url, &query_params(request, &raw_url, options.schemes)?);
     let url = LiveUrl::parse_template(&url_text, appended)?;
 
-    let body_source = field(request, "body").map(yaml_to_json);
+    let body_source = authored_body(request, options.schemes);
     let parsed = read_request_body(body_source.as_ref(), &raw_url)?;
     // A structured body is materialised after the scripts; they see its mode, not its bytes, and
     // a form's parts, which they may edit.
@@ -482,7 +493,7 @@ fn resolve(
     }
     warnings.extend(auth_warnings);
 
-    let body_source = field(request, "body").map(yaml_to_json);
+    let body_source = authored_body(request, options.schemes);
     let parsed = read_request_body(body_source.as_ref(), &raw_url)?;
     let edited = scripted.body();
     let structured = STRUCTURED_BODY_MODES.contains(&parsed.mode.as_str());
