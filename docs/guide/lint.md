@@ -81,17 +81,18 @@ is a `{{token}}` is left to the run:
 For a [WebSocket request](websocket.md), lint reports what the run would refuse before it connects, and what
 the file says for nothing. A url or an encoded message with a `{{token}}` is left to the run:
 
-| Rule                        | Level | When                                                                                          |
-| --------------------------- | ----- | --------------------------------------------------------------------------------------------- |
-| `websocket-url-invalid`     | error | `url` is empty, or is no `ws`, `wss`, `http` or `https` url                                   |
-| `websocket-messages-folder` | error | `messages` names a folder outside the workspace                                               |
-| `websocket-messages-folder` | warn  | `messages` names a folder that is not there; the request then has no saved messages           |
-| `websocket-message-invalid` | error | a saved message does not read, or its `hex` or `base64` does not decode; the finding names it |
-| `websocket-message-unknown` | error | `preman.send` holds a name no message has, or two have                                        |
-| `websocket-limit-invalid`   | error | a limit under `settings` or `preman.stopAfter` is not a whole number it can take              |
-| `websocket-retry-ignored`   | warn  | `settings.retryCount` is over `0`; preman does not connect again                              |
-| `websocket-header-ignored`  | warn  | `headers` holds one the handshake sets itself, such as `Sec-WebSocket-Key`                    |
-| `websocket-postman-drops`   | warn  | the request has its own `auth` or `scripts`, which Postman may drop when it saves the file    |
+| Rule                        | Level | When                                                                                               |
+| --------------------------- | ----- | -------------------------------------------------------------------------------------------------- |
+| `websocket-url-invalid`     | error | `url` is empty, or is no `ws`, `wss`, `http` or `https` url                                        |
+| `websocket-messages-folder` | error | `messages` names a folder outside the workspace                                                    |
+| `websocket-messages-folder` | warn  | `messages` names a folder that is not there; the request then has no saved messages                |
+| `websocket-message-invalid` | error | a saved message does not read, or its `hex` or `base64` does not decode; the finding names it      |
+| `websocket-message-unknown` | error | `preman.send` holds a name no message has, or two have                                             |
+| `websocket-limit-invalid`   | error | a limit under `settings` or `preman.stopAfter` is not a whole number it can take                   |
+| `websocket-retry-ignored`   | warn  | `settings.retryCount` is over `0`; preman does not connect again                                   |
+| `websocket-header-ignored`  | warn  | `headers` holds one the handshake sets itself, such as `Sec-WebSocket-Key`                         |
+| `websocket-unknown-key`     | warn  | `preman` or `preman.stopAfter` holds a key preman does not know, such as `sends`; a run ignores it |
+| `websocket-postman-drops`   | warn  | the request has its own `auth` or `scripts`, which Postman may drop when it saves the file         |
 
 A SQL or Redis request whose `settings` hold a number a run cannot count with, such as `-5` or `1.5`
 for `timeoutMs`, `queryTimeoutMs` or `rowLimit`, gets the warning `setting-number-invalid`.

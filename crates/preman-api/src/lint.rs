@@ -105,6 +105,7 @@ pub mod rules {
     pub const WEBSOCKET_LIMIT_INVALID: &str = "websocket-limit-invalid";
     pub const WEBSOCKET_RETRY_IGNORED: &str = "websocket-retry-ignored";
     pub const WEBSOCKET_HEADER_IGNORED: &str = "websocket-header-ignored";
+    pub const WEBSOCKET_UNKNOWN_KEY: &str = "websocket-unknown-key";
     pub const WEBSOCKET_POSTMAN_DROPS: &str = "websocket-postman-drops";
     pub const SETTING_NUMBER_INVALID: &str = "setting-number-invalid";
     pub const MOCK_LEGACY: &str = "mock-legacy";

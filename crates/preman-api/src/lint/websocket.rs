@@ -10,13 +10,17 @@ use preman_websocket::handshake::OWNED_HEADERS;
 use preman_workspace::collections::RequestEntry;
 use preman_workspace::limits::WEBSOCKET_LIMITS;
 use preman_workspace::messages::{MessageEntry, pick_messages, read_messages};
+use preman_workspace::schemas::WEBSOCKET_REQUEST;
 use preman_yaml::Value;
+use preman_yaml::check::Field;
 
 use super::{LintFinding, LintSeverity, finding, header_keys, is_templated, rules, trim};
 
 const URL_FIELD: &str = "url";
 const MESSAGES_FIELD: &str = "messages";
 const SEND_FIELD: &str = "preman.send";
+const PREMAN_FIELD: &str = "preman";
+const STOP_FIELD: &str = "stopAfter";
 const RETRY_FIELD: &str = "settings.retryCount";
 /// Keys preman reads in the shape of an HTTP request's. Postman has neither here.
 const NOT_POSTMANS: [&str; 2] = ["auth", "scripts"];
@@ -34,6 +38,7 @@ pub(super) fn lint_websocket(
         let error = limit.read(request).err()?;
         Some(refused(rules::WEBSOCKET_LIMIT_INVALID, limit.path, error))
     }));
+    findings.extend(lint_own_keys(request));
     let retries = request
         .get("settings")
         .and_then(|settings| settings.get("retryCount"));
@@ -74,6 +79,43 @@ pub(super) fn lint_websocket(
             ));
         }
     }
+    findings
+}
+
+/// Keys under `preman` that no run reads. The rest of the file is Postman's, which may know more keys
+/// than preman does.
+fn lint_own_keys(request: &Value) -> Vec<LintFinding> {
+    let unknown = |value: Option<&Value>, fields: &'static [Field], path: &str| {
+        let known: Vec<&str> = fields.iter().map(|field| field.key).collect();
+        value
+            .and_then(Value::as_map)
+            .into_iter()
+            .flat_map(|map| map.iter())
+            .filter(|(key, _)| !known.contains(&key.as_str()))
+            .map(|(key, _)| {
+                finding(
+                    rules::WEBSOCKET_UNKNOWN_KEY,
+                    LintSeverity::Warning,
+                    Some(&format!("{path}.{key}")),
+                    format!("a WebSocket request has no \"{path}.{key}\", so a run ignores it"),
+                    format!("remove it, or use one of: {}", known.join(", ")),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let own = request.get(PREMAN_FIELD);
+    let declared = WEBSOCKET_REQUEST.field(PREMAN_FIELD);
+    let stop = declared.and_then(|own| own.schema.field(STOP_FIELD));
+    let mut findings = unknown(
+        own,
+        declared.map_or(&[], |own| own.schema.fields()),
+        PREMAN_FIELD,
+    );
+    findings.extend(unknown(
+        own.and_then(|own| own.get(STOP_FIELD)),
+        stop.map_or(&[], |stop| stop.schema.fields()),
+        &format!("{PREMAN_FIELD}.{STOP_FIELD}"),
+    ));
     findings
 }
 
@@ -158,7 +200,7 @@ fn lint_messages(entry: &RequestEntry, request: &Value, root: &str) -> Vec<LintF
     // With a file that does not read, a name may be that file's.
     if whole {
         let names = request
-            .get("preman")
+            .get(PREMAN_FIELD)
             .and_then(|own| own.get("send"))
             .map_or(&[][..], |send| match send {
                 Value::Seq(names) => names,

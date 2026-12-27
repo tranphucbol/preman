@@ -200,3 +200,29 @@ fn given_a_script_that_does_not_parse_when_linted_then_it_is_an_error() {
         "{findings:#?}"
     );
 }
+
+#[test]
+fn given_a_mistyped_key_of_premans_own_when_linted_then_it_is_said_to_be_ignored() {
+    let findings = linted(
+        "url: ws://x\nid: known-to-postman\npreman: {sends: [A], stopAfter: {messages: 2, idleMs: 50}}\n",
+        &[],
+    );
+
+    let said: Vec<_> = findings
+        .iter()
+        .map(|finding| (finding.rule, finding.field.as_deref().unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("websocket-unknown-key", "preman.sends"),
+            ("websocket-unknown-key", "preman.stopAfter.messages"),
+        ]
+    );
+    assert_eq!(findings[0].severity, LintSeverity::Warning);
+    assert!(
+        findings[1]
+            .remedy
+            .contains("maxMessages, idleMs, maxDurationMs")
+    );
+}
