@@ -52,6 +52,7 @@ use crate::session::{Ask, CreateTarget, Failure, ImportAsk, Overlay, SessionStor
 use crate::settings::SettingsPane;
 use crate::shortcuts::{self, Shortcut};
 use crate::sidebar::Sidebar;
+use crate::sidebar_customize::{self, CUSTOMIZE_SIDEBAR, CustomizeSidebar, STATUS_BAR_ID};
 use crate::style;
 use crate::tab_strip::{CloseConfirm, TabStrip};
 use crate::variables_pane::VariablesPane;
@@ -361,13 +362,13 @@ pub fn App() -> Element {
                     palette.set(true);
                 }
                 Shortcut::Search => {
-                    sidebar_open.set(true);
+                    layout.show_collections();
                     search.go_to();
                 }
                 Shortcut::Filter => {
-                    sidebar_open.set(true);
+                    layout.show_collections();
                     search.dismiss();
-                    // The box may only mount this frame (sidebar shut, or search showing), and
+                    // The box may only mount this frame (behind a fold, or search showing), and
                     // it takes the count it mounts with as already answered.
                     spawn(async move {
                         dom::next_frame_within().await;
@@ -659,6 +660,7 @@ pub fn App() -> Element {
             ImportPane {}
             MigratePane {}
             CommandPalette { sidebar_open }
+            CustomizeSidebar { present: sidebar_present }
             Persistence {}
         }
     }
@@ -1715,13 +1717,22 @@ fn StatusBar(sidebar_open: Signal<bool>) -> Element {
     });
     let no_room = beside() && !shown_beside();
     rsx! {
-        footer { class: "flex h-tab shrink-0 items-center gap-2 px-2 {surface}",
+        footer { id: STATUS_BAR_ID, class: "flex h-tab shrink-0 items-center gap-2 px-2 {surface}",
             IconButton {
                 id: "toggle-sidebar",
                 label: if open { shortcuts::shown("Hide the sidebar (Cmd+B)") } else { shortcuts::shown("Show the sidebar (Cmd+B)") },
                 active: Some(open),
                 onclick: move |_| sidebar_open.toggle(),
                 {glyph(icons::SIDEBAR, ICON_SIZE, "")}
+            }
+            if open {
+                IconButton {
+                    id: sidebar_customize::BUTTON_ID,
+                    label: CUSTOMIZE_SIDEBAR,
+                    expanded: Some((session.customizing)()),
+                    onclick: move |_| sidebar_customize::toggle(session),
+                    {glyph(icons::SLIDERS, ICON_SIZE, "")}
+                }
             }
             if let Some(branch) = branch {
                 span { id: "status-branch", class: "flex items-center gap-1 text-2xs text-ink-faint",

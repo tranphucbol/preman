@@ -28,14 +28,16 @@ use crate::method::{GRPC_LABEL, KAFKA_CLASS, REDIS_CLASS, REDIS_LABEL, UNSUPPORT
 use crate::model::git::{self, GitDecoration};
 use crate::model::opening::{SKELETON_DELAY_MS, skeleton_row_count, skeleton_widths};
 use crate::model::order::{DropSide, resolve_drop};
+use crate::model::sidebar::Section;
 use crate::model::tree::{Fold, Move, Tree, TreeKey, navigate, split_name};
 use crate::popover::Anchor;
 use crate::search_pane::{SearchPane, SearchStore};
 use crate::session::{Ask, FlowDrop, ImportAsk, Overlay, SessionStore, open_node};
 use crate::shell::AppearanceStore;
 use crate::shortcuts;
+use crate::sidebar_connections::ConnectionsSection;
 use crate::sidebar_flows::FlowsSection;
-use crate::sidebar_sections::{AgentsSection, EnvironmentsSection, MockSection, Section, SectionToggle};
+use crate::sidebar_sections::{AgentsSection, EnvironmentsSection, MockSection, SectionToggle, section_class};
 use crate::workspace::{Status, WorkspaceStore};
 
 /// Rows mounted beyond each edge of the viewport, so a fast scroll does not show a gap.
@@ -75,8 +77,33 @@ const DROP_LINE: &str = "pointer-events-none absolute right-gutter z-drag h-0.5 
 pub(crate) const DRAG_PILL: &str = "pointer-events-none fixed z-drag flex h-row max-w-64 items-center rounded-sm border bg-control px-2 text-xs shadow-float border-accent text-ink";
 pub(crate) const DRAG_PILL_REFUSED: &str = "pointer-events-none fixed z-drag flex h-row max-w-64 items-center rounded-sm border bg-control px-2 text-xs shadow-float border-line text-ink-faint";
 
+/// The sections a person shows, in their order (record 150). They stand in that order in the page,
+/// so Tab walks them as they are seen.
 #[component]
 pub fn Sidebar() -> Element {
+    let layout = use_context::<LayoutStore>();
+    let shown: Vec<Section> = layout.arrangement.read().shown().collect();
+    rsx! {
+        for section in shown {
+            SidebarSection { key: "{section.id()}", section }
+        }
+    }
+}
+
+#[component]
+fn SidebarSection(section: Section) -> Element {
+    match section {
+        Section::Collections => rsx! { CollectionsSection {} },
+        Section::Flows => rsx! { FlowsSection {} },
+        Section::Environments => rsx! { EnvironmentsSection {} },
+        Section::Connections => rsx! { ConnectionsSection {} },
+        Section::Agents => rsx! { AgentsSection {} },
+        Section::Mock => rsx! { MockSection {} },
+    }
+}
+
+#[component]
+fn CollectionsSection() -> Element {
     let store = use_context::<WorkspaceStore>();
     let session = use_context::<SessionStore>();
     let search = use_context::<SearchStore>();
@@ -94,8 +121,7 @@ pub fn Sidebar() -> Element {
     rsx! {
         section {
             id: "sidebar-collections",
-            // The lower sections take what they need; the tree keeps at least this share.
-            class: if open { "flex min-h-[30%] flex-1 flex-col" } else { "flex shrink-0 flex-col" },
+            class: section_class(Section::Collections, open, open),
             aria_label: "Collections",
         div { class: if open { "flex h-tab shrink-0 items-center gap-1 border-b border-line px-2" } else { "flex h-tab shrink-0 items-center gap-1 px-2" },
             SectionToggle { section: Section::Collections, label: title.to_owned(), label_id: Some("sidebar-title") }
@@ -116,12 +142,7 @@ pub fn Sidebar() -> Element {
                 label: shortcuts::shown("Search (Cmd+Shift+F)"),
                 disabled: closed,
                 active: searching,
-                onclick: move |_| {
-                    if !Section::Collections.open(layout) {
-                        Section::Collections.toggle(layout);
-                    }
-                    search.toggle();
-                },
+                onclick: move |_| search.toggle(),
                 {glyph(icons::SEARCH, ICON_SIZE, "")}
             }
             IconButton {
@@ -170,11 +191,6 @@ pub fn Sidebar() -> Element {
             TreeView {}
         }
         }
-        FlowsSection {}
-        EnvironmentsSection {}
-        crate::sidebar_connections::ConnectionsSection {}
-        AgentsSection {}
-        MockSection {}
     }
 }
 

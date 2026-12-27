@@ -1,4 +1,4 @@
-//! The sidebar's lower sections under Collections (record 099): the environments to send with,
+//! The sidebar's sections besides Collections (record 099): the environments to send with,
 //! and the agents that called preman with what they called. Each folds under its header, and the
 //! folds are part of the layout, so the next launch opens the same way.
 
@@ -22,6 +22,7 @@ use crate::mock_pane::{MockStore, sidebar_state};
 use crate::model::agents::{self, Agent, RECENT_MS, Topic};
 use crate::model::code_mock::code_sidebar_words;
 use crate::model::mock::{address_url, state_tag};
+use crate::model::sidebar::Section;
 use crate::popover::{Align, Anchor};
 use crate::session::{Ask, Overlay, SessionStore, open_node};
 use crate::workspace::WorkspaceStore;
@@ -31,17 +32,7 @@ pub(crate) const HEADER: &str = "flex h-tab shrink-0 items-center gap-1 px-2";
 const TOGGLE: &str = "flex min-w-0 items-center gap-1 rounded-sm text-xs font-medium text-ink-dim hover:text-ink";
 pub(crate) const CARET_OPEN: &str = "text-glyph transition-transform duration-(--duration-glyph) ease-out rotate-90";
 pub(crate) const CARET_FOLDED: &str = "text-glyph transition-transform duration-(--duration-glyph) ease-out";
-/// A lower section is as tall as its rows and gives way only when Collections reaches its floor;
-/// then it scrolls. Environments keeps its rows, up to a third of the column, so a long Agents
-/// list cannot squeeze the environments down to one row. A shrinking section stops at its header:
-/// at zero height the header would still paint, over the section under it.
 const AGENTS_SECTION_ID: &str = "sidebar-agents";
-const LOWER: &str = "flex min-h-tab shrink flex-col border-t border-line";
-/// The mocks' list is the column's last and gives way like Agents, so a short window keeps both
-/// headers and scrolls the endpoints instead of cutting them off at the bottom.
-const MOCKS: &str = "flex max-h-[35%] min-h-tab shrink flex-col border-t border-line";
-pub(crate) const ENVIRONMENTS: &str = "flex max-h-[35%] min-h-0 shrink-0 flex-col border-t border-line";
-pub(crate) const LOWER_FOLDED: &str = "flex shrink-0 flex-col border-t border-line";
 /// The gap under the last row is a pseudo-element, not padding: padding would hold a shutting
 /// list open by its own height.
 pub(crate) const LIST: &str = "min-h-0 overflow-y-auto after:block after:h-1";
@@ -79,28 +70,40 @@ const PATH_SEPARATOR: &str = "/";
 const RUNNING: &str = "running";
 const PERSONAL: &str = "personal";
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Section {
-    Collections,
-    Flows,
-    Environments,
-    Connections,
-    Agents,
-    Mock,
+const FOLDED: &str = "flex shrink-0 flex-col border-t border-line first:border-t-0";
+
+/// A section's own class. A person puts the sections in any order (record 150), so none of this
+/// may depend on where one stands, and every section always fits: Collections keeps a share of the
+/// column, and each of the others gives way down to its header and scrolls. At zero height a header
+/// would still paint, over the section under it. Flows and Environments, whose rows are pressed all
+/// day, are the last to give way: every section shrinks by its weight at once, so the others weigh a
+/// thousand times as much and reach their headers before these two lose a pixel. The caps are what
+/// leaves the tree its room, so a folded tree lifts them.
+pub(crate) fn section_class(section: Section, open: bool, tree_open: bool) -> &'static str {
+    if !open {
+        return FOLDED;
+    }
+    match (section, tree_open) {
+        (Section::Collections, _) => "flex min-h-[30%] flex-1 flex-col border-t border-line first:border-t-0",
+        (Section::Flows | Section::Environments, true) => {
+            "flex max-h-[35%] min-h-tab shrink flex-col border-t border-line first:border-t-0"
+        }
+        (Section::Flows | Section::Environments, false) => {
+            "flex min-h-tab shrink flex-col border-t border-line first:border-t-0"
+        }
+        (Section::Connections, true) => {
+            "flex max-h-[30%] min-h-tab shrink-[1000] flex-col border-t border-line first:border-t-0"
+        }
+        (Section::Mock, true) => {
+            "flex max-h-[35%] min-h-tab shrink-[1000] flex-col border-t border-line first:border-t-0"
+        }
+        (Section::Agents, _) | (Section::Connections | Section::Mock, false) => {
+            "flex min-h-tab shrink-[1000] flex-col border-t border-line first:border-t-0"
+        }
+    }
 }
 
 impl Section {
-    fn id(self) -> &'static str {
-        match self {
-            Section::Collections => "collections",
-            Section::Flows => "flows",
-            Section::Environments => "environments",
-            Section::Connections => "connections",
-            Section::Agents => "agents",
-            Section::Mock => "mock",
-        }
-    }
-
     pub fn open(self, layout: LayoutStore) -> bool {
         let sections = layout.sections.read();
         match self {
@@ -242,7 +245,7 @@ pub fn EnvironmentsSection() -> Element {
     };
     rsx! {
         // The section keeps its open shape while its rows shut, so they fold inside it.
-        section { id: "sidebar-environments", class: if fold.present() { ENVIRONMENTS } else { LOWER_FOLDED }, aria_label: "Environments",
+        section { id: "sidebar-environments", class: section_class(Section::Environments, fold.present(), Section::Collections.open(layout)), aria_label: "Environments",
             div { class: HEADER,
                 SectionToggle { section: Section::Environments, label: "Environments" }
             }
@@ -404,7 +407,7 @@ pub fn AgentsSection() -> Element {
     let note = off || list.is_empty();
     let now = (store.now)();
     rsx! {
-        section { id: AGENTS_SECTION_ID, class: if fold.present() && !note { LOWER } else { LOWER_FOLDED }, aria_label: "Agents",
+        section { id: AGENTS_SECTION_ID, class: section_class(Section::Agents, fold.present() && !note, Section::Collections.open(layout)), aria_label: "Agents",
             div { class: HEADER,
                 SectionToggle { section: Section::Agents, label: "Agents" }
             }
@@ -481,7 +484,7 @@ pub fn MockSection() -> Element {
         overlay.set(Some(Overlay::CodeMock { key }));
     };
     rsx! {
-        section { id: "sidebar-mock", class: if fold.present() && listed { MOCKS } else { LOWER_FOLDED }, aria_label: "Mocks",
+        section { id: "sidebar-mock", class: section_class(Section::Mock, fold.present() && listed, Section::Collections.open(layout)), aria_label: "Mocks",
             div { class: HEADER,
                 SectionToggle { section: Section::Mock, label: "Mocks" }
                 div { class: "flex-1" }
@@ -776,4 +779,32 @@ fn here(workspace: WorkspaceStore, call: &McpCall) -> Option<(String, String)> {
     let mut named = requests().filter(|node| node.name == target);
     let first = named.next()?;
     named.next().is_none().then(|| (first.id.clone(), first.name.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::sidebar::SECTIONS;
+
+    #[test]
+    fn given_the_tree_folded_when_a_section_is_open_then_nothing_caps_it() {
+        for section in SECTIONS {
+            assert!(
+                !section_class(section, true, false).contains("max-h-"),
+                "{}",
+                section.id()
+            );
+        }
+    }
+
+    #[test]
+    fn given_any_section_when_open_then_it_keeps_its_header_and_can_be_first() {
+        for section in SECTIONS {
+            for open in [true, false] {
+                let class = section_class(section, open, true);
+                assert!(class.contains("first:border-t-0"), "{}", section.id());
+                assert_eq!(class.contains("min-h-"), open, "{}", section.id());
+            }
+        }
+    }
 }

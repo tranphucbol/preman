@@ -75,6 +75,20 @@ one. There is no Send: a group is not an exchange, and running one is still **Ru
 has no definition file yet opens empty, and saving writes it
 ([ADR 049](../decisions/049-a-group-is-a-document-you-can-open.md)).
 
+## Arrange the sidebar
+
+The sidebar has six sections: **Collections**, **Flows**, **Environments**, **Connections**, **Agents**
+and **Mocks**. To choose which ones you see and in what order, click **Customize sidebar** at the left of
+the status bar, or run **Customize sidebar…** from the palette (`⌘K`).
+
+- Clear a section's checkbox to hide it. Its files and its open tabs stay, and a mock that runs goes on
+  running. **Collections** cannot be hidden, because search, the filter and **Reveal in Sidebar** use it.
+- Drag a row to move its section. With the keyboard, focus the row's handle and press `↑` or `↓`.
+- **Reset sidebar** shows every section again, in the original order.
+
+A change applies at once. preman keeps it for the app, so every workspace has the same sidebar
+([record 150](../decisions/150-a-person-arranges-the-sidebar.md)).
+
 ## Tabs
 
 Each open request, collection, folder or flow has a tab in the row above the editor. `Ctrl+Tab`

@@ -871,4 +871,8 @@ copy up to date when it starts.
 148 names that skill `preman` and makes it cover every feature, one page each behind a table that says which
 to read. Tests fail when a command or a guide page is missing from it.
 
+150 lets a person hide the sidebar's sections and order them, in a panel over the sidebar, for the whole
+app. Collections can move but not hide. Names are stored as text, so a section one version does not know
+never costs the rest of the layout.
+
 `TEMPLATE.md` is the shape of a new one.

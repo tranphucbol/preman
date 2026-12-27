@@ -172,10 +172,15 @@ pub fn close_popover() {
     }
 }
 
-fn query(selector: &str) -> Option<web_sys::Element> {
+pub fn query(selector: &str) -> Option<web_sys::Element> {
     web_sys::window()
         .and_then(|window| window.document())
         .and_then(|document| document.query_selector(selector).ok().flatten())
+}
+
+/// Whether `element` is the one `selector` matches, or is in it.
+pub fn within(element: &web_sys::Element, selector: &str) -> bool {
+    element.closest(selector).is_ok_and(|found| found.is_some())
 }
 
 /// How far the element `selector` matches is scrolled from its bottom, in pixels.

@@ -167,11 +167,10 @@ answered ([The log and debugging](diagnostics.md)).
 While the server is on, a chip at the right of the status bar says what agents are doing: `MCP`
 when none has called lately, `MCP · 2 agents` for the agents seen in the last 10 minutes, `MCP · run` while
 a call is under way, and `MCP` in red when the server stopped. Click it for the **Agents** section
-of the sidebar, or for Settings → MCP when the server stopped.
+of the sidebar, or for Settings → MCP when the server stopped or the section is hidden.
 
-The sidebar folds into **Collections**, **Flows**, **Environments** (click one to choose it; its
-**Variables** action shows what it holds) and **Agents**, which lists each agent's last 20 calls
-grouped by the request they were about, with calls on no request under **Workspace**. The same
+**Agents** is one of the sidebar's sections, which you can [hide and
+reorder](desktop.md#arrange-the-sidebar). It lists each agent's last 20 calls grouped by the request they were about, with calls on no request under **Workspace**. The same
 call made several times in a row is one row with its count, and a refused call says `failed`;
 agents and requests fold, and a click on a call opens its request. An agent is named by what its
 client calls itself at `initialize`.

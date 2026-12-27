@@ -192,7 +192,7 @@ async fn answer(
     match request {
         McpUiRequest::Open { node_id, client, show } => open(workspace, layout, &node_id, &client, show),
         McpUiRequest::Reveal { node_id } => {
-            show_collections(layout);
+            layout.show_collections();
             workspace.reveal_node(&node_id);
             done(json!({ "revealed": node_id }))
         }
@@ -222,18 +222,6 @@ async fn answer(
     }
 }
 
-/// The reader may have folded the collections away; a reveal is pointless behind a fold.
-fn show_collections(layout: LayoutStore) {
-    let mut open = layout.sidebar_open;
-    if !*open.peek() {
-        open.set(true);
-    }
-    let mut sections = layout.sections;
-    if !sections.peek().collections {
-        sections.write().collections = true;
-    }
-}
-
 fn open(workspace: WorkspaceStore, layout: LayoutStore, node_id: &str, client: &str, show: bool) -> McpUiAnswer {
     let tree = workspace.tree.peek().clone();
     let Some(node) = tree.get(node_id) else {
@@ -244,7 +232,7 @@ fn open(workspace: WorkspaceStore, layout: LayoutStore, node_id: &str, client: &
     };
     let fresh = workspace.tabs.peek().find(node_id).is_none();
     if show {
-        show_collections(layout);
+        layout.show_collections();
         session::open_node(workspace, node_id);
         workspace.reveal_node(node_id);
     } else {
