@@ -1,4 +1,4 @@
-$kind: websocket-request
+$kind: socket.io-request
 name: Legacy Http
 # Deliberately a kind preman cannot run: the gRPC suites rely on this request to
 # cover the "skipped" path in a group. Real HTTP behaviour lives in

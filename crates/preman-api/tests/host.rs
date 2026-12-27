@@ -88,9 +88,26 @@ fn given_every_fixture_request_when_read_node_then_it_matches_the_typescript_doc
         .to_string_lossy()
         .into_owned();
     let (host, _) = host(&root);
+    // What the fixture says differently on purpose since the recording, by node.
+    let mut known: Vec<serde_json::Value> = read(&format!(
+        "{PROTOCOL_FIXTURES}/ws.documents.known-diffs.jsonl"
+    ))
+    .lines()
+    .map(|line| serde_json::from_str(line).unwrap())
+    .collect();
 
     for line in read(&format!("{PROTOCOL_FIXTURES}/ws.documents.jsonl")).lines() {
-        let expected: serde_json::Value = serde_json::from_str(line).unwrap();
+        let mut expected: serde_json::Value = serde_json::from_str(line).unwrap();
+        if let Some(at) = known
+            .iter()
+            .position(|row| row["nodeId"] == expected["nodeId"])
+        {
+            for (at, value) in known.remove(at)["replaced"].as_object().unwrap() {
+                let old = expected.pointer_mut(at).unwrap();
+                assert_ne!(old, value, "{at} no longer differs");
+                *old = value.clone();
+            }
+        }
         let id = expected["nodeId"].as_str().unwrap();
         let document = host.read_node(id).unwrap();
         let actual = serde_json::to_string(&document)
@@ -102,6 +119,7 @@ fn given_every_fixture_request_when_read_node_then_it_matches_the_typescript_doc
             "{id}"
         );
     }
+    assert!(known.is_empty(), "no recorded document: {known:?}");
     host.dispose();
 }
 

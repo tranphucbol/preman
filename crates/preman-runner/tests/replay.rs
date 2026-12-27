@@ -18,6 +18,8 @@ use support::{Clone, Collect, Failure, digest, first_difference, normalise, serv
 
 const TIMEOUT_MS: u64 = 5_000;
 const RECORDED: &str = include_str!("../fixtures/run-selection.jsonl");
+/// What preman now answers differently on purpose: by scenario, the recorded values it replaces.
+const KNOWN_DIFFS: &str = include_str!("../fixtures/run-selection.known-diffs.jsonl");
 const SCENARIOS: &str = include_str!("../fixtures/scenarios.json");
 
 struct Servers {
@@ -190,15 +192,36 @@ fn run_scenario(scenario: &Value, servers: &Servers) -> Result<Value, Failure> {
     }))
 }
 
+/// Puts each known difference in the place of the value recorded there, which must still differ.
+fn apply_known_diffs(recorded: &mut [Value]) -> Result<(), Failure> {
+    for line in KNOWN_DIFFS.lines() {
+        let known: Value = serde_json::from_str(line)?;
+        let name = &known["name"];
+        let record = recorded
+            .iter_mut()
+            .find(|record| record["name"] == *name)
+            .ok_or_else(|| format!("a known difference names no recorded scenario: {name}"))?;
+        for (at, value) in known["replaced"].as_object().into_iter().flatten() {
+            let old = record
+                .pointer_mut(at)
+                .ok_or_else(|| format!("{name}: nothing was recorded at {at}"))?;
+            assert_ne!(old, value, "{name}: {at} no longer differs");
+            *old = value.clone();
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn givenEveryRecordedScenario_whenRunInRust_thenEventsResultsAndFilesMatchTypeScript()
 -> Result<(), Failure> {
     let servers = start_servers()?;
     let scenarios: Vec<Value> = serde_json::from_str(SCENARIOS)?;
-    let recorded: Vec<Value> = RECORDED
+    let mut recorded: Vec<Value> = RECORDED
         .lines()
         .map(serde_json::from_str)
         .collect::<Result<_, _>>()?;
+    apply_known_diffs(&mut recorded)?;
     let only = std::env::var("REPLAY_ONLY").ok();
     let mut failures = Vec::new();
     for scenario in &scenarios {

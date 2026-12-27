@@ -130,7 +130,7 @@ tests/cases/                     the CLI's recorded cases; `replay.sh` replays a
 tests/e2e/                       the desktop's WebdriverIO suites: specs/ (sample engine), live/
                                  (real engine), perf/, media/; launch.ts starts one app per spec
 tests/fixtures/ws/               a real Postman workspace + .proto used by every suite
-tests/fixtures/http-ws/          the HTTP workspace; `Legacy Http` in `ws/` is a skipped websocket
+tests/fixtures/http-ws/          the HTTP workspace; `Legacy Http` in `ws/` is Socket.IO, so skipped
 tests/fixtures/ssl/              committed certificates; regenerate with `generate.sh`
 tests/support/big-workspace.ts   generates an N-request workspace in a temp dir; never committed
 skills/preman/                   the skill `preman skill install` writes, for people who use preman.
