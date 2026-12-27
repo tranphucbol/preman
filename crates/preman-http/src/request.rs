@@ -27,8 +27,10 @@ use super::target::{
 const DEFAULT_METHOD: &str = "GET";
 const CONTENT_TYPE: &str = "content-type";
 const SCRIPT_TARGET_SOURCE: &str = "pre-request script";
-const HTTP_METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
-const STRUCTURED_BODY_MODES: [&str; 3] = [FORM_DATA_MODE, FILE_MODE, GRAPHQL_MODE];
+/// The methods a request may name.
+pub const HTTP_METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+/// The body types that are built from parts, not from one text.
+pub const STRUCTURED_BODY_MODES: [&str; 3] = [FORM_DATA_MODE, FILE_MODE, GRAPHQL_MODE];
 const MULTIPART_CONTENT_TYPE: &str = "multipart/form-data; boundary=";
 const HTTP_SCHEMES: [&str; 2] = ["http", "https"];
 const URL_LABEL: &str = "url";
