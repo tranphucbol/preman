@@ -68,16 +68,11 @@ const FILE_WORDS: [&str; 2] = ["OUTFILE", "DUMPFILE"];
 const QUERY_VERBS: [&str; 8] = [
     "ANALYZE", "DESC", "DESCRIBE", "EXPLAIN", "SELECT", "TABLE", "VALUES", "WITH",
 ];
-/// The error codes of `CREATE` for a database, table or routine that exists already.
-const EXISTS_ALREADY: [u16; 3] = [1007, 1050, 1304];
-/// Those of a change to one table that names a missing table, or a column or index that exists already
-/// or is missing.
-const NOT_IN_THE_TABLE: [u16; 4] = [1060, 1061, 1091, 1146];
-/// Those of `DROP`, `RENAME` and `TRUNCATE` for what does not exist, or a new name that does. The last
-/// is MariaDB's for a view.
-const NOT_THERE: [u16; 6] = [1008, 1050, 1051, 1146, 1305, 4092];
-/// `CREATE USER` or `DROP USER` failed, for a user that exists already or does not.
-const USER_FAILED: u16 = 1396;
+/// What a text may not hold for its error to be taken at its word: a comment, which the server may run,
+/// a second statement, and a query, whose functions may change data before the statement fails.
+const NOT_PLAIN: [&str; 7] = ["/*", "--", "#", ";", "SELECT", "VALUES", "WITH"];
+/// The writes a deadlock undoes whole. None of them can commit.
+const PLAIN_WRITES: [&str; 4] = ["DELETE", "INSERT", "REPLACE", "UPDATE"];
 const INTO_FILE: &str = "SELECT INTO OUTFILE";
 const TEMPORARY_WORD: &str = "TEMPORARY";
 const TABLE_WORDS: [&str; 2] = ["TABLE", "TABLES"];
@@ -176,29 +171,49 @@ pub fn kept_statement(sql: &str, version: &str) -> Kept {
     })
 }
 
-/// True for a `CALL`, whose procedure may have committed before the server ended the transaction.
-pub(crate) fn calls_a_procedure(sql: &str) -> bool {
-    let mut scan = Scan::new(sql.as_bytes(), ESCAPING_QUOTES[0], false);
-    let _ = scan.whole();
-    scan.words.first().is_none_or(|word| word.text == "CALL")
+/// Whether the server's error settles that a statement that ended its transaction changed nothing: it
+/// creates what exists already, or changes what does not exist.
+///
+/// Only plain statements about one thing count, and the raw text decides, quoted words included. A
+/// needless note is better than a kept change nobody hears of: `CREATE OR REPLACE TABLE` drops the old
+/// table before it fails, `DROP TABLE a, b` may drop `a` before it misses `b`, and TiDB runs the
+/// second statement of `DROP TABLE a /*!; DROP TABLE b */`.
+pub(crate) fn failed_before_a_change(code: u16, sql: &str) -> bool {
+    let text = plain(sql);
+    if NOT_PLAIN.iter().any(|word| text.contains(word)) || text.matches("TABLE").count() > 1 {
+        return false;
+    }
+    let mut words = text.split_whitespace();
+    let start = [words.next(), words.next()].map(Option::unwrap_or_default);
+    let codes: &[u16] = match start {
+        ["CREATE", "TABLE"] => return code == 1050,
+        ["CREATE", "DATABASE" | "SCHEMA"] => &[1007],
+        ["CREATE" | "DROP", "USER" | "ROLE"] => &[1396],
+        ["CREATE", "INDEX" | "UNIQUE"] => &[1061, 1146],
+        ["DROP", "INDEX"] => &[1091, 1146],
+        ["DROP", "DATABASE" | "SCHEMA"] => &[1008],
+        ["DROP", "TABLE"] => &[1051],
+        // MariaDB has a code of its own for a view.
+        ["DROP", "VIEW"] => &[1051, 4092],
+        ["ALTER", "TABLE"] => &[1060, 1061, 1091, 1146],
+        ["RENAME", "TABLE"] => &[1050, 1146],
+        ["TRUNCATE", _] => &[1146],
+        _ => return false,
+    };
+    !text.contains(',') && codes.contains(&code)
 }
 
-/// Whether the server's error means that a statement it keeps changed nothing: what it creates exists
-/// already, or what it changes does not. A list, as `DROP TABLE a, b`, does not count: MariaDB and TiDB
-/// drop `a` before they fail on `b`.
-pub(crate) fn failed_before_a_change(code: u16, sql: &str, version: &str) -> bool {
-    let Kept::Yes(name) = kept_statement(sql, version) else {
-        return false;
-    };
-    let alone = !sql.contains(',');
-    let (verb, object) = name.split_once(' ').unwrap_or((&name, ""));
-    match (verb, object) {
-        ("ALTER", "TABLE") | ("CREATE" | "DROP", "INDEX") => NOT_IN_THE_TABLE.contains(&code),
-        ("CREATE" | "DROP", "USER" | "ROLE") => alone && code == USER_FAILED,
-        ("CREATE", _) => EXISTS_ALREADY.contains(&code),
-        ("DROP" | "RENAME" | "TRUNCATE", _) => alone && NOT_THERE.contains(&code),
-        _ => false,
-    }
+/// Whether a deadlock undid all that `sql` did: true for one plain write.
+pub(crate) fn undone_by_a_deadlock(sql: &str) -> bool {
+    let text = plain(sql);
+    let verb = text.split_whitespace().next().unwrap_or_default();
+    PLAIN_WRITES.contains(&verb) && !text.contains(';') && !text.contains("/*")
+}
+
+/// `sql` in upper case, without the `;` that ends it.
+fn plain(sql: &str) -> String {
+    let sql = sql.trim();
+    sql.strip_suffix(';').unwrap_or(sql).to_ascii_uppercase()
 }
 
 /// What a server under one `sql_mode` makes of `sql`, or none when it runs nothing.
@@ -485,35 +500,74 @@ mod tests {
     }
 
     #[test]
-    fn given_an_error_of_a_kept_statement_when_it_names_one_thing_then_nothing_changed() {
+    fn given_an_error_when_a_plain_statement_names_one_thing_then_nothing_changed() {
         for (sql, code) in [
-            ("CREATE TABLE t (id INT, name TEXT)", 1050),
+            ("CREATE TABLE t (id INT, name VARCHAR(9) DEFAULT 'x')", 1050),
+            ("create table t (id INT);", 1050),
             ("CREATE DATABASE d", 1007),
-            ("CREATE USER u", 1396),
-            ("CREATE UNIQUE INDEX i ON t (a, b)", 1061),
+            ("CREATE USER 'u'@'%'", 1396),
+            ("CREATE UNIQUE INDEX i ON t (a)", 1061),
             ("DROP TABLE t", 1051),
             ("DROP DATABASE d", 1008),
             ("DROP VIEW v", 4092),
-            ("ALTER TABLE t ADD a INT, ADD b INT", 1060),
+            ("ALTER TABLE t ADD COLUMN a INT", 1060),
             ("RENAME TABLE a TO b", 1050),
             ("TRUNCATE t", 1146),
         ] {
-            assert!(failed_before_a_change(code, sql, MARIADB), "{sql}");
+            assert!(failed_before_a_change(code, sql), "{sql}");
         }
+    }
+
+    #[test]
+    fn given_an_error_when_something_may_have_changed_before_it_then_it_settles_nothing() {
         for (sql, code) in [
+            (
+                "CREATE OR REPLACE TABLE r AS SELECT id, total(id) AS t FROM orders",
+                1050,
+            ),
+            (
+                "CREATE TABLE r AS SELECT id, total(id) AS t FROM orders",
+                1050,
+            ),
+            ("CREATE TABLE r (id INT DEFAULT 1.0)SELECT total(1)", 1050),
+            ("CREATE TABLE r /*!50000 SELECT total(1) */", 1050),
+            ("CREATE TABLE r AS VALUES (total(1))", 1050),
+            ("CREATE TABLE r AS (TABLE orders)", 1050),
+            ("CREATE TABLE r AS WITH c AS (TABLE orders) TABLE c", 1050),
+            ("CREATE OR REPLACE TABLE a LIKE b", 1146),
+            ("DROP TABLE a /*!; DROP TABLE nope */", 1051),
+            ("DROP TABLE a; DROP TABLE nope", 1051),
+            (
+                "CREATE TABLE a (id INT) /*!; CREATE TABLE a (id INT) */",
+                1050,
+            ),
             ("DROP TABLE a, b", 1051),
             ("DROP TABLE `a`, `b`", 1051),
             ("CREATE USER a, b", 1396),
-            ("CREATE OR REPLACE TABLE a LIKE b", 1146),
-            (
-                "CREATE OR REPLACE TABLE a (id INT, KEY k (id), KEY k (id))",
-                1061,
-            ),
             ("DROP DATABASE d", 1010),
             ("CALL p()", 1050),
             ("INSERT INTO t VALUES (1)", 1146),
         ] {
-            assert!(!failed_before_a_change(code, sql, MARIADB), "{sql}");
+            assert!(!failed_before_a_change(code, sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn given_a_deadlock_when_the_statement_is_not_one_plain_write_then_it_settles_nothing() {
+        for sql in [
+            "UPDATE t SET a = 1",
+            "insert into t select 1;",
+            "DELETE FROM t",
+        ] {
+            assert!(undone_by_a_deadlock(sql), "{sql}");
+        }
+        for sql in [
+            "CALL p()",
+            "EXECUTE IMMEDIATE 'CALL p()'",
+            "CREATE OR REPLACE TABLE r AS SELECT id FROM orders",
+            "UPDATE t SET a = 1 /*!; COMMIT */",
+        ] {
+            assert!(!undone_by_a_deadlock(sql), "{sql}");
         }
     }
 

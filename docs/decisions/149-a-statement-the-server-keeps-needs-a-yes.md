@@ -29,7 +29,8 @@ nothing had changed. Now:
 - **A statement that fails or times out** says in its error that a change may be kept, when the transaction
   was gone, or when preman could not see what became of it. `--commit` changes nothing about that. The error
   leaves it out where the server's own words settle it, as `Table 'orders' already exists`. A list keeps
-  it: `DROP TABLE a, b` without a `b` drops `a` on MariaDB and TiDB.
+  it: `DROP TABLE a, b` without a `b` drops `a` on MariaDB and TiDB. Only a short list of plain
+  statements about one thing stays silent. One with a query, a comment or a second statement never does.
 
 `kept.rs` in `preman-sql` holds the list of statements per server.
 

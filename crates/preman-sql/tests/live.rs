@@ -1384,10 +1384,16 @@ fn given_a_schema_change_that_fails_when_committed_then_only_one_that_may_be_hal
             (format!("ALTER TABLE {table} ADD COLUMN id INT"), false),
             (format!("DROP TABLE {table}, {missing}"), true),
         ] {
-            seed(&url, table);
-            let error = runtime()
-                .block_on(run(query(&url, &sql, &[], WriteMode::Commit)))
-                .expect_err("the server refuses it");
+            // TiDB answers 8028 when another test changes a table at the same moment.
+            let error = loop {
+                seed(&url, table);
+                let error = runtime()
+                    .block_on(run(query(&url, &sql, &[], WriteMode::Commit)))
+                    .expect_err("the server refuses it");
+                if !error.details.iter().any(|line| line.contains("TiDB 8028")) {
+                    break error;
+                }
+            };
             let kept = error
                 .details
                 .iter()
@@ -1398,6 +1404,50 @@ fn given_a_schema_change_that_fails_when_committed_then_only_one_that_may_be_hal
                 assert_eq!(rows_of(&url, table), Some(json!(3)), "{name} {sql}");
             }
         }
+    }
+}
+
+/// The server's error names what exists or is missing, and still something was changed before it.
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_an_error_that_hides_a_kept_change_when_committed_then_it_says_so() {
+    let (orders, report) = ("preman_live_masked", "preman_live_masked_report");
+    let (function, work) = ("preman_live_masked_total", "preman_live_masked_work");
+    for (name, url) in mysql_urls() {
+        seed(&url, orders);
+        seed(&url, report);
+        let sql = match name {
+            MARIADB_URL => {
+                server_runs(
+                    &url,
+                    &[
+                        &format!("DROP FUNCTION IF EXISTS {function}"),
+                        &format!(
+                            "CREATE FUNCTION {function}(n INT) RETURNS INT DETERMINISTIC BEGIN \
+                             CREATE TEMPORARY TABLE {work} (id INT); RETURN n; END"
+                        ),
+                    ],
+                );
+                format!(
+                    "CREATE OR REPLACE TABLE {report} AS SELECT id, {function}(id) AS t FROM {orders}"
+                )
+            }
+            TIDB_URL => format!("DROP TABLE {report} /*!; DROP TABLE {report}_missing */"),
+            _ => continue,
+        };
+        let error = runtime()
+            .block_on(run(query(&url, &sql, &[], WriteMode::Commit)))
+            .expect_err("the server refuses it");
+        assert!(
+            error
+                .details
+                .iter()
+                .any(|line| line.contains("may be kept")),
+            "{name}: {} {:?}",
+            error.message,
+            error.details
+        );
+        assert_eq!(rows_of(&url, report), None, "{name}: the old table is gone");
     }
 }
 

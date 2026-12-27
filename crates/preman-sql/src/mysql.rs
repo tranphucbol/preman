@@ -15,7 +15,7 @@ use preman_errors::{Exit, PremanError, SourceLocation};
 use serde_json::Value;
 
 use crate::bind::Param;
-use crate::kept::{calls_a_procedure, failed_before_a_change};
+use crate::kept::{failed_before_a_change, undone_by_a_deadlock};
 use crate::login::log_in;
 use crate::probe::{CertCheck, TlsFacts, engine_label, host_of};
 use crate::statement::{Refusal, moves_a_sequence, refusal};
@@ -526,8 +526,8 @@ async fn send(
         Err(error) => {
             // The server's own error already says that nothing changed.
             let harmless = matches!(&error, mysql_async::Error::Server(e)
-                if e.code == DEADLOCK_CODE && !calls_a_procedure(sql)
-                    || failed_before_a_change(e.code, sql, version));
+                if e.code == DEADLOCK_CODE && undone_by_a_deadlock(sql)
+                    || failed_before_a_change(e.code, sql));
             let mut failed = fail(error, &server);
             if writes {
                 let left = match in_transaction(conn, marked).await {
