@@ -8,8 +8,8 @@ import { launch, PROFILE_ENV, throwawayProfile, type Launched } from "../launch.
 import { prepare } from "../wdio.conf.js";
 import { SHARED_ROOT_ENV, sharedProtoRoot, WORKSPACE_ENV, workspaceCopy } from "../wdio.live.conf.js";
 
-// What the layout file keeps of the two views (record 142), each test with apps of its own on one
-// profile, as live/lifecycle.e2e.ts does.
+// What the layout file keeps of the two views (record 142) and of the sidebar's sections (record 150),
+// each test with apps of its own on one profile, as live/lifecycle.e2e.ts does.
 const STATE_FILE = "state.json";
 const FIXTURE_ROW_COUNT = 7;
 const ECHO_ID = "postman/collections/payment/Echo.request.yaml";
@@ -117,13 +117,21 @@ async function requestShare(browser: Browser): Promise<number> {
   });
 }
 
+function shownSections(browser: Browser): Promise<string[]> {
+  return browser.execute(() =>
+    [...document.querySelectorAll("#sidebar section[id^='sidebar-']")].map((each) => each.id.slice("sidebar-".length)),
+  );
+}
+
+async function stopAll(): Promise<void> {
+  for (const app of running.splice(0)) {
+    await app.browser.deleteSession().catch(() => undefined);
+    await app.launched.stop();
+  }
+}
+
 describe("what the layout file keeps of the two views", () => {
-  afterEach(async () => {
-    for (const app of running.splice(0)) {
-      await app.browser.deleteSession().catch(() => undefined);
-      await app.launched.stop();
-    }
-  });
+  afterEach(stopAll);
 
   it("givenBesideAndBothSharesMoved_whenQuitAndRelaunched_thenAllThreeComeBack", async () => {
     const profile = throwawayProfile();
@@ -173,5 +181,62 @@ describe("what the layout file keeps of the two views", () => {
     await expect(browser.$(SWITCH)).toHaveAttribute("aria-pressed", "false");
     expect(near(await requestShare(browser), height)).toBe(true);
     expect(near(Number(await browser.$("#sidebar").getAttribute("data-share")), older.sidebar)).toBe(true);
+  });
+});
+
+describe("what the layout file keeps of the sidebar's sections", () => {
+  afterEach(stopAll);
+
+  it("givenAChoice_whenTheAppRestarts_thenTheSidebarIsTheSame", async () => {
+    const profile = throwawayProfile();
+    const first = await start({ [PROFILE_ENV]: profile, [WORKSPACE_ENV]: workspaceCopy() });
+    await first.browser.$("#customize-sidebar").click();
+    await first.browser.$("#customize-panel [data-section='agents'] label").click();
+    await first.browser.execute(() => document.querySelector<HTMLElement>("#move-environments")?.focus());
+    await first.browser.keys(Key.ArrowUp);
+    await first.browser.keys(Key.ArrowUp);
+    const order = ["environments", "collections", "flows", "connections", "mock"];
+    await first.browser.waitUntil(async () => (await shownSections(first.browser)).join() === order.join(), {
+      timeoutMsg: "the sidebar never took the order",
+    });
+    await first.browser.waitUntil(
+      () => {
+        const layout = readState(profile).layout as Layout | undefined;
+        return (
+          JSON.stringify(layout?.sidebarHidden) === '["agents"]' && String(layout?.sidebarOrder).startsWith("environm")
+        );
+      },
+      {
+        timeout: PERSIST_TIMEOUT_MS,
+        timeoutMsg: `the choice was never written: ${JSON.stringify(readState(profile))}`,
+      },
+    );
+    await quit(first);
+
+    const { browser } = await start({ [PROFILE_ENV]: profile });
+    expect(await shownSections(browser)).toEqual(order);
+    await expect(browser.$("#customize-panel")).not.toBeExisting();
+  });
+
+  it("givenAStoredChoiceThatIsDamaged_whenLaunched_thenTheSidebarShowsAndTheRestOfTheLayoutHolds", async () => {
+    const width = 0.3;
+    const standard = ["collections", "flows", "environments", "connections", "agents", "mock"];
+    const damaged: { stored: Layout; shown: string[] }[] = [
+      { stored: { sidebarOrder: 7, sidebarHidden: { agents: true } }, shown: standard },
+      { stored: { sidebarOrder: null, sidebarHidden: standard }, shown: ["collections"] },
+      {
+        stored: { sidebarOrder: ["later", 3, "mock", "mock"], sidebarHidden: ["later", null, "flows"] },
+        shown: ["collections", "environments", "connections", "agents", "mock"],
+      },
+    ];
+    for (const { stored, shown } of damaged) {
+      const profile = throwawayProfile();
+      const layout = { sidebar: width, sidebarOpen: true, ...stored };
+      writeFileSync(join(profile, STATE_FILE), JSON.stringify({ version: 1, layout }));
+      const { browser } = await start({ [PROFILE_ENV]: profile, [WORKSPACE_ENV]: workspaceCopy() });
+      expect([...(await shownSections(browser))].sort()).toEqual([...shown].sort());
+      expect(near(Number(await browser.$("#sidebar").getAttribute("data-share")), width)).toBe(true);
+      await stopAll();
+    }
   });
 });
