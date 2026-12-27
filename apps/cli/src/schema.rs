@@ -24,7 +24,8 @@ its path with dots, and an entry of a list needs no number. A connection's field
 kind: preman schema connections kafka.sasl.
 
 It reads no file and needs no workspace. A key that is not listed is kept and stops no run; preman
-lint warns about one in a Redis request or among a mock's conditions.
+lint warns about one in a Redis request, under preman in a WebSocket request, or among a mock's
+conditions.
 
 A .flow file is not here. For the fields of a flow's blocks: preman flow kinds --json.
 

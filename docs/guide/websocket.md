@@ -73,6 +73,11 @@ content: |-
 in between. With nothing listed it only listens, and the output says `sent 0`. A name that no message has, or that
 two have, is an error that lists the candidates, before anything is sent.
 
+A copied request gets messages of its own, and a moved or deleted one takes its messages with it. They stay where
+they are when another request uses them too, or when their folder is a link. A folder or a collection cannot be
+deleted while a request outside it uses the messages in it. A request file that preman cannot read may use them, so it
+stops the delete too, and a move or a rename; the error names it.
+
 ## When a run ends
 
 Most servers never close, so a run ends at the first of these:

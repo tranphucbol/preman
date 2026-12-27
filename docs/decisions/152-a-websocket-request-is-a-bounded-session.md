@@ -72,8 +72,10 @@ preman cannot read.
 - The request timeout covers the handshake and the session. After the connection opens it only shortens the session,
   which is then a normal end, with a warning.
 - A saved message follows its request: a copy gets messages of its own, a move takes them along. A folder that
-  another request of the workspace names, or may name because its file does not read, stays where it is. A
-  group is not deleted while a request outside it uses, or may use, messages inside it.
+  another request of the workspace names, or may name because its file does not read, stays where it is, and so
+  does one behind a link. A group is not deleted while a request outside it uses, or may use, messages inside it.
+  When it moves or is renamed, such a request is told the new place; one that does not read cannot be, so the
+  group stays and the error names the file.
 - A server that answers slower than `idleMs` looks like one that does not answer.
 - After preman ends a session for a fault it reads on for up to a second and throws that away. Closing
   the socket with bytes left to read would reset it, and the server would never see the code.
@@ -87,6 +89,6 @@ preman cannot read.
 - A sixth ending, `error`, stands beside messages, idle, time, server and cancelled: what the server sent
   could not be taken.
 - Compression, proxies and HTTP/2 are not supported.
-- The release `preman` for macOS on Apple silicon grows by 248,304 bytes, from 26,175,120 to 26,423,424 (0.9 %).
+- The release `preman` for macOS on Apple silicon grows by 231,824 bytes, from 26,175,120 to 26,406,944 (0.9 %).
 - Tests run against `preman-websocket-fake`, whose frames are written by hand, so it cannot share a
   mistake with tungstenite. The endings by time are tested on tokio's paused clock.

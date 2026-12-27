@@ -190,7 +190,7 @@ preman schema http | grep -i header    # each field is one line
 
 The fields come from the code that reads the files, so they are those of the version you have. A field
 that preman only keeps says so. A key that is not listed is kept too and stops no run; `preman lint` warns about
-one in a Redis request or among a mock's conditions.
+one in a Redis request, under `preman` in a WebSocket request, or among a mock's conditions.
 
 `--json` prints a JSON Schema (draft-07) instead. An editor that reads schemas can then complete and check the
 files as you type. `request` is every kind of request in one, because an editor picks a schema by the file's name:
