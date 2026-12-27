@@ -199,6 +199,10 @@ fn shared_from_another_folder(clone: &Clone) -> (String, String) {
 
 /// Every file of the workspace with its text.
 fn snapshot(clone: &Clone) -> Vec<(String, String)> {
+    snapshot_of(Path::new(&clone.root))
+}
+
+fn snapshot_of(root: &Path) -> Vec<(String, String)> {
     fn walk(dir: &Path, out: &mut Vec<(String, String)>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
@@ -211,7 +215,7 @@ fn snapshot(clone: &Clone) -> Vec<(String, String)> {
         }
     }
     let mut out = Vec::new();
-    walk(Path::new(&clone.root), &mut out);
+    walk(root, &mut out);
     out.sort();
     out
 }
@@ -383,4 +387,138 @@ fn given_messages_in_a_group_used_from_outside_when_the_group_is_deleted_then_it
     std::fs::remove_file(&outside).unwrap();
     delete_node(&group).unwrap();
     assert!(!Path::new(&group).exists());
+}
+
+/// Puts `text` at `outside`, and the first request with its messages in a group.
+fn group_used_by(clone: &Clone, outside: &str, text: &str) -> String {
+    let group = create_folder(&orders(clone, &[]), "group", None).unwrap();
+    move_node(&orders(clone, &[ORDER_UPDATES]), &group, None).unwrap();
+    write(outside, text);
+    group
+}
+
+#[test]
+fn given_a_refused_group_delete_when_its_hint_is_followed_then_the_group_goes() {
+    let clone = clone_of(FIXTURE);
+    let outside = orders(&clone, &["Same Folder.request.yaml"]);
+    let named = SHARING.replace("./.resources", "./group/.resources");
+    let group = group_used_by(&clone, &outside, &named);
+    let error = delete_node(&group).unwrap_err();
+    assert!(error.details[1].contains("duplicate such a request and delete the first"));
+
+    let copy = duplicate_request_file(&outside, None).unwrap();
+    delete_node(&outside).unwrap();
+    delete_node(&group).unwrap();
+
+    has_all(&clone, &copy);
+}
+
+#[test]
+fn given_a_request_that_names_a_missing_folder_in_a_group_when_the_group_is_deleted_then_it_goes() {
+    let clone = clone_of(FIXTURE);
+    let outside = orders(&clone, &["Same Folder.request.yaml"]);
+    let named = SHARING.replace("./.resources", "./group/.resources/gone");
+    let group = group_used_by(&clone, &outside, &named);
+
+    delete_node(&group).unwrap();
+
+    assert!(!Path::new(&group).exists());
+}
+
+#[test]
+fn given_a_group_used_from_outside_when_renamed_to_its_own_name_then_the_other_file_is_unchanged() {
+    let clone = clone_of(FIXTURE);
+    let outside = orders(&clone, &["Same Folder.request.yaml"]);
+    let named = SHARING.replace("./.resources", "./group/.resources");
+    let group = group_used_by(&clone, &outside, &named);
+
+    assert_eq!(rename_node(&group, "group").unwrap(), group);
+
+    assert_eq!(read(&outside), named);
+}
+
+#[test]
+fn given_a_request_that_spells_the_group_differently_when_the_group_moves_then_it_follows() {
+    let clone = clone_of(FIXTURE);
+    let outside = orders(&clone, &["Same Folder.request.yaml"]);
+    let named = SHARING.replace("./.resources", "./GROUP/.resources");
+    let group = group_used_by(&clone, &outside, &named);
+    // Only a file system that ignores case takes both for one folder.
+    if saved(&clone, &outside).1 {
+        return;
+    }
+    let target = create_folder(&orders(&clone, &[]), "target", None).unwrap();
+
+    let renamed = rename_node(&group, "renamed").unwrap();
+    has_all(&clone, &outside);
+    move_node(&renamed, &target, None).unwrap();
+
+    has_all(&clone, &outside);
+}
+
+#[test]
+fn given_a_request_outside_that_does_not_read_when_a_group_with_messages_moves_then_it_is_named() {
+    let clone = clone_of(FIXTURE);
+    let outside = orders(&clone, &["Broken.request.yaml"]);
+    let unreadable = "$kind: websocket-request\nname: [\n";
+    let group = group_used_by(&clone, &outside, unreadable);
+    let target = create_folder(&orders(&clone, &[]), "target", Some(9.0)).unwrap();
+    let before = snapshot(&clone);
+
+    for error in [
+        move_node(&group, &target, Some(1.0)).unwrap_err(),
+        rename_node(&group, "renamed").unwrap_err(),
+    ] {
+        assert!(error.details[0].contains("Broken.request.yaml"));
+    }
+    assert_eq!(snapshot(&clone), before);
+}
+
+#[test]
+#[cfg(unix)]
+fn given_messages_behind_a_link_when_their_request_moves_or_goes_then_they_stay() {
+    // The messages folder, the request's folder above it, or `.resources` itself.
+    for linked in [
+        ".resources/Order Updates.resources/messages",
+        ".resources/Order Updates.resources",
+        ".resources",
+    ] {
+        let clone = clone_of(FIXTURE);
+        let at = orders(&clone, &[linked]);
+        let behind = format!("{}/elsewhere", clone.root);
+        std::fs::rename(&at, &behind).unwrap();
+        std::os::unix::fs::symlink(&behind, &at).unwrap();
+        let target = create_folder(&orders(&clone, &[]), "target", Some(9.0)).unwrap();
+        let before = snapshot_of(Path::new(&behind));
+
+        let moved = move_node(&orders(&clone, &[ORDER_UPDATES]), &target, Some(1.0)).unwrap();
+        assert_eq!(snapshot_of(Path::new(&behind)), before, "{linked}");
+        has_all(&clone, &moved);
+        delete_node(&moved).unwrap();
+        assert_eq!(snapshot_of(Path::new(&behind)), before, "{linked}");
+    }
+    // Deleted from where it is.
+    let clone = clone_of(FIXTURE);
+    let messages = orders(&clone, &[".resources/Order Updates.resources/messages"]);
+    let behind = format!("{}/elsewhere", clone.root);
+    std::fs::rename(&messages, &behind).unwrap();
+    std::os::unix::fs::symlink(&behind, &messages).unwrap();
+    let before = snapshot_of(Path::new(&behind));
+    delete_node(&orders(&clone, &[ORDER_UPDATES])).unwrap();
+    assert_eq!(snapshot_of(Path::new(&behind)), before);
+}
+
+#[test]
+#[cfg(unix)]
+fn given_a_message_that_is_a_link_when_its_request_moves_then_it_is_still_found() {
+    let clone = clone_of(FIXTURE);
+    let messages = orders(&clone, &[".resources/Order Updates.resources/messages"]);
+    let link = format!("{messages}/Subscribe.message.yaml");
+    std::fs::rename(&link, format!("{messages}/../kept.yaml")).unwrap();
+    std::os::unix::fs::symlink("../kept.yaml", &link).unwrap();
+    let target = create_folder(&orders(&clone, &[]), "target", None).unwrap();
+
+    let moved = move_node(&orders(&clone, &[ORDER_UPDATES]), &target, None).unwrap();
+
+    has_all(&clone, &moved);
 }

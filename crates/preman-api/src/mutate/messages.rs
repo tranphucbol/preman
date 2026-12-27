@@ -2,6 +2,8 @@
 //! copy, a move or a delete of the request has to do the same to them. Only message files are
 //! touched: a path written by hand may name a folder that holds more.
 
+use std::path::Path;
+
 use preman_errors::PremanError;
 use preman_workspace::discover::find_workspace;
 use preman_workspace::messages::{MESSAGES_KEY, free_messages_folder, message_files};
@@ -12,7 +14,7 @@ use preman_yaml::Value;
 
 use super::journal::Journal;
 use super::{exists, io_error, is_request_file, is_within, read_dir, usage};
-use super::{read_document, set_field, to_js, validate_request};
+use super::{read_document, set_field, to_js};
 
 /// The request's own `messages`, when it is a WebSocket request that names a folder.
 fn named(text: &str) -> Option<String> {
@@ -79,25 +81,49 @@ fn others(node: &str) -> Option<Vec<String>> {
     Some(all)
 }
 
-/// Whether `child` is `parent` or inside it, links and the case of a name included.
+/// The way from `parent` to `child` when `child` is `parent` or inside it, links and the case of a
+/// name included.
+fn way_inside(parent: &str, child: &str) -> Option<String> {
+    if is_within(parent, child) {
+        return Some(path::relative(parent, child));
+    }
+    let (parent, child) = (
+        std::fs::canonicalize(parent).ok()?,
+        std::fs::canonicalize(child).ok()?,
+    );
+    let inside = child.strip_prefix(parent).ok()?;
+    let names: Vec<_> = inside.iter().map(|name| name.to_string_lossy()).collect();
+    Some(names.join("/"))
+}
+
 fn holds(parent: &str, child: &str) -> bool {
-    is_within(parent, child)
-        || match (std::fs::canonicalize(parent), std::fs::canonicalize(child)) {
-            (Ok(parent), Ok(child)) => child.starts_with(parent),
-            _ => false,
-        }
+    way_inside(parent, child).is_some()
 }
 
 fn is_same(one: &str, other: &str) -> bool {
     holds(one, other) && holds(other, one)
 }
 
-/// Whether the folder is this request's alone: beside it under `.resources`, and no other request of
-/// the workspace names it. A folder that may be shared is not: its messages are never taken away.
+/// Whether a link is on the way from `dir` down to `messages`, or is one of the messages. What it
+/// leads to is somebody else's.
+fn is_linked(dir: &str, messages: &str) -> bool {
+    let is_link = |file: &str| Path::new(file).is_symlink();
+    let mut at = dir.to_owned();
+    path::relative(dir, messages).split('/').any(|name| {
+        at = path::join(&[&at, name]);
+        is_link(&at)
+    }) || message_files(messages).map_or(true, |files| files.iter().any(|file| is_link(file)))
+}
+
+/// Whether the folder is this request's alone: beside it under `.resources` and not through a link,
+/// and no other request of the workspace names it. A folder that may be shared is not: its messages
+/// are never taken away.
 fn is_own(request: &str, messages: &str) -> bool {
-    let resources = path::join(&[&path::dirname(request), RESOURCES_DIR]);
+    let dir = path::dirname(request);
+    let resources = path::join(&[&dir, RESOURCES_DIR]);
     is_within(&resources, messages)
         && !path::relative(&resources, messages).is_empty()
+        && !is_linked(&dir, messages)
         && others(request).is_some_and(|others| {
             others.iter().all(|other| match uses_of(other) {
                 Uses::Nothing => true,
@@ -215,28 +241,55 @@ pub(super) fn rebased(
 }
 
 /// The requests outside `group` that name a messages folder inside it, with the text that names it
-/// once the group is at `next`.
+/// once the group is at `next`. One that does not read cannot be told, so the group stays.
 pub(super) fn followers(group: &str, next: &str) -> Result<Vec<(String, String)>, PremanError> {
     let mut out = Vec::new();
-    if !holds_messages(group)? {
+    if group == next || !holds_messages(group)? {
         return Ok(out);
     }
-    for file in others(group).unwrap_or_default() {
-        let Uses::Folder(messages) = uses_of(&file) else {
+    let mut unknown = Vec::new();
+    for file in others_of(group)? {
+        let messages = match uses_of(&file) {
+            Uses::Folder(messages) => messages,
+            Uses::Nothing => continue,
+            Uses::Unknown => {
+                unknown.push(does_not_read(&file));
+                continue;
+            }
+        };
+        let Some(inside) = way_inside(group, &messages) else {
             continue;
         };
-        if !is_within(group, &messages) {
-            continue;
-        }
-        let moved = path::join(&[next, &path::relative(group, &messages)]);
+        let moved = path::join(&[next, &inside]);
         let named = path::relative(&path::dirname(&file), &moved);
         let text = set_field(&read_document(&file)?, MESSAGES_KEY, Value::Str(named))?;
-        // One that does not validate could not run before the move either.
-        if validate_request(&file, &text).is_ok() {
-            out.push((file, text));
-        }
+        out.push((file, text));
     }
-    Ok(out)
+    if unknown.is_empty() {
+        return Ok(out);
+    }
+    let hint = "correct the file, or delete it".to_owned();
+    Err(used_outside(group, unknown.into_iter().chain([hint])))
+}
+
+fn does_not_read(file: &str) -> String {
+    format!("{file} does not read, so it may send them")
+}
+
+fn used_outside(group: &str, details: impl IntoIterator<Item = String>) -> PremanError {
+    let name = path::basename(group);
+    usage(
+        format!("{name} holds saved messages that a request outside it may send"),
+        details,
+    )
+}
+
+/// The requests outside a group that holds messages.
+fn others_of(group: &str) -> Result<Vec<String>, PremanError> {
+    others(group).ok_or_else(|| {
+        let unknown = "the other requests of the workspace could not be listed".to_owned();
+        used_outside(group, [unknown])
+    })
 }
 
 /// Whether a message file is anywhere in the directory, the hidden folders included.
@@ -257,33 +310,30 @@ pub(super) fn refuse_if_used_outside(group: &str) -> Result<(), PremanError> {
     if !holds_messages(group)? {
         return Ok(());
     }
-    let name = path::basename(group);
-    let Some(others) = others(group) else {
-        return Err(usage(
-            format!("{name} holds saved messages, and who else sends them is not known"),
-            ["the other requests of the workspace could not be listed"],
-        ));
-    };
-    let users: Vec<String> = others
+    let users: Vec<String> = others_of(group)?
         .iter()
         .filter_map(|file| match uses_of(file) {
-            Uses::Folder(messages) if holds(group, &messages) => {
+            Uses::Folder(messages) if may_exist(&messages) && holds(group, &messages) => {
                 Some(format!("{file} sends messages saved in it"))
             }
-            Uses::Unknown => Some(format!("{file} does not read, so it may send them")),
+            Uses::Unknown => Some(does_not_read(file)),
             _ => None,
         })
         .collect();
     if users.is_empty() {
         return Ok(());
     }
-    Err(usage(
-        format!("{name} holds saved messages that a request outside it may send"),
-        users.into_iter().chain([
-            "duplicate such a request to give the copy messages of its own, or correct the file"
-                .to_owned(),
-        ]),
+    let hint = "duplicate such a request and delete the first, so the copy has messages of its own, or \
+                correct the file";
+    Err(used_outside(
+        group,
+        users.into_iter().chain([hint.to_owned()]),
     ))
+}
+
+/// A folder that cannot be looked at may be there.
+fn may_exist(dir: &str) -> bool {
+    Path::new(dir).try_exists().unwrap_or(true)
 }
 
 /// The message files only the request at `target` has. A request that does not parse says nothing
