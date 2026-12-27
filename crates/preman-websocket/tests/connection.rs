@@ -13,11 +13,13 @@ use preman_websocket_fake::{FakeWebSocket, FakeWebSocketOptions, Left, Received}
 const SSL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/ssl");
 /// Long enough for a busy machine, and only waited for when something is wrong.
 const PATIENCE: Duration = Duration::from_secs(20);
+const MEGABYTE: usize = 1024 * 1024;
 const LIMITS: Limits = Limits {
     messages: None,
     idle: None,
     total: Some(PATIENCE),
-    payload: 1024 * 1024,
+    payload: MEGABYTE,
+    outgoing: MEGABYTE,
 };
 
 fn serve() -> FakeWebSocket {
@@ -96,7 +98,7 @@ async fn talk(
     let (connection, _) = opened(shake(&server.url(path), &[], &our_ca()).await);
     let mut session = Session::open(connection, limits, None).await;
     for message in messages {
-        session.send(message);
+        session.send(message).expect("it fits");
     }
     finish(&mut session).await
 }
@@ -321,6 +323,9 @@ async fn given_a_server_that_closes_when_read_then_its_code_and_reason_are_the_e
         ("/close/1000", 1000, ""),
         ("/close/4001/bye", 4001, "bye"),
         ("/close", 1005, ""),
+        // tungstenite takes neither and says 1002 "Protocol violation" for both.
+        ("/close/1014/bad-gateway", 1014, "bad-gateway"),
+        ("/close/5000/ours", 5000, "ours"),
     ] {
         let (events, ended) = talk(&server, path, Vec::new(), LIMITS).await;
 
@@ -328,7 +333,7 @@ async fn given_a_server_that_closes_when_read_then_its_code_and_reason_are_the_e
         assert_eq!(ended, end(EndedBy::Server, code, reason), "{path}");
     }
     assert_eq!(
-        server.left(3, PATIENCE),
+        server.left(3, PATIENCE)[..3],
         [
             Left::Closed(Some(1000), String::new()),
             Left::Closed(Some(4001), "bye".to_owned()),
@@ -430,7 +435,7 @@ async fn given_bad_utf8_or_a_broken_frame_when_read_then_preman_closes_with_the_
 #[tokio::test]
 async fn given_many_large_messages_when_echoed_then_neither_side_waits_for_the_other() {
     const COUNT: usize = 24;
-    let large = text(&"x".repeat(1024 * 1024));
+    let large = text(&"x".repeat(MEGABYTE));
 
     let (events, ended) = talk(&serve(), "/echo", vec![large; COUNT], after(COUNT)).await;
 
@@ -454,4 +459,22 @@ async fn given_a_cancel_when_waiting_then_the_session_closes_and_says_cancelled(
         server.left(1, PATIENCE),
         [Left::Closed(Some(1000), String::new())]
     );
+}
+
+#[tokio::test]
+async fn given_large_echoes_when_the_message_limit_is_reached_early_then_the_rest_is_still_sent() {
+    const COUNT: usize = 24;
+    let server = serve();
+    let large = text(&"x".repeat(MEGABYTE));
+
+    let (events, ended) = talk(&server, "/echo", vec![large; COUNT], after(1)).await;
+
+    let received = events
+        .iter()
+        .filter(|event| matches!(event, Event::Received(_)))
+        .count();
+    assert_eq!((received, events.len()), (1, COUNT + 1));
+    assert_eq!(ended, end(EndedBy::Messages, 1000, ""));
+    server.left(1, PATIENCE);
+    assert_eq!(server.received().len(), COUNT);
 }

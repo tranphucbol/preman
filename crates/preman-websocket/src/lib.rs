@@ -7,3 +7,4 @@
 pub mod content;
 pub mod handshake;
 pub mod session;
+mod wire;

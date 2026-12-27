@@ -19,7 +19,8 @@ the handshake, the limits and the codes are preman's, in the engine crate `prema
 - **Silence is counted from the last message in either direction**, and only once everything is sent. A
   ping is not a message. The time a script takes is not silence.
 - **Every message is sent, whatever the server says first.** `maxMessages` counts received messages, so
-  a server that greets with three does not stop a request that waits for one from sending its own.
+  a server that greets with three does not stop a request that waits for one from sending its own. What
+  arrives after the limit while the rest goes out is read and dropped.
 - **preman reads while it writes.** A server that echoes stops reading while nobody reads its echo.
 - **The handshake is an HTTP exchange of `preman-http`**, `upgrade()`, so redirects, cookies,
   certificates, the hints for a bad one and a refusal's body are those of every HTTP request.
@@ -51,7 +52,13 @@ preman cannot read.
 - A server that answers slower than `idleMs` looks like one that does not answer.
 - After preman ends a session for a fault it reads on for up to a second and throws that away. Closing
   the socket with bytes left to read would reset it, and the server would never see the code.
-- A close code the RFC forbids on the wire is reported as 1002, because tungstenite gives no other.
+- tungstenite reports 1002 for every close code it does not take: those the RFC keeps off the wire, those
+  outside the ranges, and 1014, which is registered. preman reads the code again from the last bytes of
+  the connection. When they do not say, the end is 1002 with a sentence that the code may be another.
+- A failed write does not end a session. The server's last messages and its close are often still to be
+  read, and tungstenite, which answers a ping before it reads, would hide them.
+- The answers to pings a server never reads take at most 1 MB beside the largest message to send. After
+  that only the last ping is answered.
 - A sixth ending, `error`, stands beside messages, idle, time, server and cancelled: what the server sent
   could not be taken.
 - Compression, proxies and HTTP/2 are not supported.
