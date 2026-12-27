@@ -343,6 +343,7 @@ fn wide_flow() -> (serde_json::Value, FlowView) {
         graph_hash: String::new(),
         nodes: views,
         problems: Vec::new(),
+        when_reached: Vec::new(),
         warnings: Vec::new(),
         scenarios: Vec::new(),
         scripts_write: ScriptsWrite::default(),

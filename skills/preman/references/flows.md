@@ -109,20 +109,21 @@ This creates an order and reads it back by the `id` in the answer. Both requests
 
 ## Other blocks
 
-| Block                           | `config`                                            | In                | Out                           |
-| ------------------------------- | --------------------------------------------------- | ----------------- | ----------------------------- |
-| Evaluate, `logic/manipulate@1`  | `language: "ts"`, `tscript`, `variables`            | `variables\|<id>` | `out`                         |
-| If, `preman/if@1`               | `language: "ts"`, `expression`, `variables`         | `data`, variables | `then`, `else`                |
-| Condition, `preman/condition@1` | If's, and `conditions`: `{ id, title, expression }` | `data`, variables | `conditions\|<id>`, `default` |
-| Validate, `preman/validate@1`   | `schema`, a JSON Schema                             | `data`            | `pass`, `fail`                |
-| Delay, `preman/delay@1`         | `ms`                                                | `in`              | `out`                         |
-| OR, `preman/or@1`               |                                                     | `a`, `b`          | `out`, the first to come      |
-| For, `preman/for@1`             |                                                     | `list`            | `item`, once per item         |
-| Collect, `preman/collect@1`     |                                                     | `item`            | `list`, in loop order         |
-| Module, `system/module@1`       | `flowId`, a path from this file's folder            | `inputs\|<id>`    | `outputs\|<id>`               |
+| Block                           | `config`                                    | In                | Out                           |
+| ------------------------------- | ------------------------------------------- | ----------------- | ----------------------------- |
+| Evaluate, `logic/manipulate@1`  | `language: "ts"`, `tscript`, `variables`    | `variables\|<id>` | `out`                         |
+| If, `preman/if@1`               | `language: "ts"`, `expression`, `variables` | `data`, variables | `then`, `else`                |
+| Condition, `preman/condition@1` | `language: "ts"`, `conditions`, `variables` | `data`, variables | `conditions\|<id>`, `default` |
+| Validate, `preman/validate@1`   | `schema`, a JSON Schema                     | `data`            | `pass`, `fail`                |
+| Delay, `preman/delay@1`         | `ms`                                        | `in`              | `out`                         |
+| OR, `preman/or@1`               |                                             | `a`, `b`          | `out`, the first to come      |
+| For, `preman/for@1`             |                                             | `list`            | `item`, once per item         |
+| Collect, `preman/collect@1`     |                                             | `item`            | `list`, in loop order         |
+| Module, `system/module@1`       | `flowId`, a path from this file's folder    | `inputs\|<id>`    | `outputs\|<id>`               |
 
 - A script reads each entry of `variables` by its `key`; the entry looks like one of `requestVariables`. The last
   statement of `tscript` is the result. An `expression` also reads `data`, and may use `pm.test`.
+- An entry of `conditions` is `{ id, title, expression }`; the first true one gets `data`.
 - **A branch not taken skips every block it leads to, also one that another branch feeds.** Give each branch its own
   Output, or join them with OR.
 - Postman may not open a flow with a `preman/…` block.
@@ -161,9 +162,8 @@ preman flow list                             # every flow, its inputs and scenar
 preman flow lint "Create then read"          # wires it without running it
 ```
 
-Lint finds a port or a request that does not exist. **It accepts an unknown block kind, and a path the answer does not
-have**, such as `body.order_id`: compare kinds with `preman flow kinds`, and run the flow. `preman lint` does not read
-flows.
+Lint finds a port or a request that does not exist, and an unknown block kind, a warning when no run reaches it.
+**It accepts a path the answer does not have**, such as `body.order_id`: run the flow. `preman lint` does not read flows.
 
 ## Run it
 
@@ -180,5 +180,5 @@ The run prints a line per block and ends with `Completed in …` or why it stopp
 listed: look for the Output. [Exit codes](running.md#exit-codes) are those of any run.
 
 **A flow run is a live call, so ask first**, unless every request goes to your mock. gRPC, SQL, Kafka and Redis requests
-go to their real servers. What Kafka publishes and Redis writes stays. A SQL write is rolled back, but
-[on MySQL, MariaDB and TiDB not a `DROP` or its like](sql.md#reading-and-writing).
+go to their real servers. What Kafka publishes and Redis writes stays. A SQL write is rolled back,
+and [a `DROP` on MySQL, MariaDB or TiDB is refused](sql.md#reading-and-writing).

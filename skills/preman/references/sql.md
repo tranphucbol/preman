@@ -62,15 +62,21 @@ A statement that changes data needs all three, and each is a decision of the use
 
 A flow rolls back too and cannot commit. preman's MCP tools only read.
 
-**On MySQL, MariaDB and TiDB no rollback undoes `CREATE`, `ALTER`, `DROP`, `RENAME` or `TRUNCATE`.** They take effect at
-once, in `preman run` without `--commit` and in a flow alike, **although preman then says that the transaction rolled
-back and nothing changed**. Never run one there as a trial: tell the user it is final, and ask for that. Postgres does
-roll them back.
+**MySQL, MariaDB and TiDB keep `CREATE`, `ALTER`, `DROP`, `RENAME`, `TRUNCATE`, `GRANT` and others at once**, and no
+rollback undoes them. So `preman run` refuses one with exit `3` and sends nothing, unless `--commit` is passed: tell the
+user it is final, and ask for that. **A flow always refuses one**, so create a table outside it, with `preman run …
+--commit`. `SELECT ... INTO OUTFILE`, `PURGE` and `KILL` count as kept too. `CREATE TEMPORARY TABLE` runs as any write. Postgres and SQLite roll them back.
+
+When it refuses because of a comment that can be read in more than one way, reword the comment; do not reach for `--commit`.
+
+preman cannot see into a `CALL`. When a procedure ended the transaction, the status is `NOT ROLLED BACK`, with a warning:
+the change may be kept. A failed or timed-out statement says the same in its error. Report that; do not call it a
+trial, and do not run it again before the data was checked.
 
 ## Scripts
 
 `pm.response.json()` is the rows, as objects by column name. `columns`, `rowsAffected`, `truncated` and `transaction`
-(`read-only`, `rolled-back` or `committed`) are beside it. Decimals, dates and integers past 2^53 are strings: compare
+(`read-only`, `rolled-back`, `committed` or `not-rolled-back`) are beside it. Decimals, dates and integers past 2^53 are strings: compare
 them as strings.
 
 ## Check and run

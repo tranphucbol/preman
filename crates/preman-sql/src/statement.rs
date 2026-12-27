@@ -39,6 +39,8 @@ const SEQUENCE_FUNCTIONS: [&str; 2] = ["NEXTVAL", "SETVAL"];
 const NEXT_WORD: &str = "NEXT";
 const VALUE_WORD: &str = "VALUE";
 
+const SET_VERB: &str = "SET";
+
 const COMMENT_OPEN: &[u8] = b"/*";
 const COMMENT_CLOSE: &[u8] = b"*/";
 const DASHES: &[u8] = b"--";
@@ -52,11 +54,11 @@ const EXECUTABLE_PUNCTUATION: &[u8] = b"_$.,()[]=<>+-*/%@:!&|^~?";
 /// The space of the servers' grammar; any other control character is suspect.
 const SPACES: [u8; 6] = [b' ', b'\t', b'\n', 0x0b, 0x0c, b'\r'];
 /// The words outside every executable comment.
-const OUTSIDE: usize = 0;
+pub(crate) const OUTSIDE: usize = 0;
 
 /// The quotes in which a backslash escapes: by default, under `ANSI_QUOTES` (a `"` then quotes a
 /// name), and under `NO_BACKSLASH_ESCAPES`. The server's `sql_mode` is not known here.
-const ESCAPING_QUOTES: [&[u8]; 3] = [b"'\"", b"'", b""];
+pub(crate) const ESCAPING_QUOTES: [&[u8]; 3] = [b"'\"", b"'", b""];
 /// The brackets that quote a name under MariaDB's `sql_mode` `MSSQL`, and mean nothing elsewhere.
 const NAME_OPEN: u8 = b'[';
 const NAME_CLOSE: u8 = b']';
@@ -168,15 +170,19 @@ fn locks_rows(words: &[Word], index: usize) -> bool {
 }
 
 /// A bare word, outside quotes and plain comments.
-struct Word {
+pub(crate) struct Word {
     /// In upper case.
-    text: String,
+    pub text: String,
+    /// Where it starts in the text.
+    pub start: usize,
     /// The executable comment it stands in, counted from 1, or [`OUTSIDE`].
-    comment: usize,
+    pub comment: usize,
     /// Only space and comments stand between it and the word before.
-    after_word: bool,
+    pub after_word: bool,
     /// It goes on a name, as in `@for`, `t.for` or `1for`, so it is no keyword.
-    in_name: bool,
+    pub in_name: bool,
+    /// Only a `@` or two may stand between it and a `SET`, or a comma of the list a `SET` takes.
+    pub heads_item: bool,
 }
 
 /// What the names just before a place come to, with only space and comments between. More than one
@@ -189,7 +195,7 @@ struct Before {
 }
 
 /// Why a text has no words to classify.
-enum Stop {
+pub(crate) enum Stop {
     /// Servers may differ on it, or it holds a second statement.
     Unclear,
     /// See [`Reading::Comment`].
@@ -198,22 +204,27 @@ enum Stop {
     Malformed,
 }
 
-struct Scan<'s> {
+pub(crate) struct Scan<'s> {
     sql: &'s [u8],
     escaping: &'static [u8],
     /// `[` opens a quoted name.
     brackets: bool,
-    words: Vec<Word>,
+    pub words: Vec<Word>,
     before: Before,
     moves_a_sequence: bool,
-    comments: usize,
+    /// What stands in each executable comment, its mark first.
+    pub comments: Vec<&'s [u8]>,
     after_word: bool,
+    /// How many parentheses are open.
+    depth: usize,
+    /// The next word [heads an item](Word::heads_item).
+    at_item: bool,
     /// A `;` was read: more code is a second statement.
     ended: bool,
 }
 
 impl<'s> Scan<'s> {
-    fn new(sql: &'s [u8], escaping: &'static [u8], brackets: bool) -> Self {
+    pub fn new(sql: &'s [u8], escaping: &'static [u8], brackets: bool) -> Self {
         Self {
             sql,
             escaping,
@@ -221,13 +232,15 @@ impl<'s> Scan<'s> {
             words: Vec::new(),
             before: Before::default(),
             moves_a_sequence: false,
-            comments: 0,
+            comments: Vec::new(),
             after_word: false,
+            depth: 0,
+            at_item: false,
             ended: false,
         }
     }
 
-    fn whole(&mut self) -> Result<(), Stop> {
+    pub fn whole(&mut self) -> Result<(), Stop> {
         self.code(0, self.sql.len(), OUTSIDE)
     }
 
@@ -245,12 +258,19 @@ impl<'s> Scan<'s> {
     /// Reads what is no name, space or comment.
     fn mark(&mut self, byte: u8) {
         self.after_word = false;
+        match byte {
+            b'(' => self.depth += 1,
+            b')' => self.depth = self.depth.saturating_sub(1),
+            _ => {}
+        }
+        self.at_item = byte == b'@' && self.at_item || byte == b',' && self.depth == 0;
         self.moves_a_sequence |= self.before.sequence_function && byte == b'(';
         self.before = Before::default();
     }
 
     /// Collects the words of `sql[at..end]`, which stands in the executable comment `comment`.
-    fn code(&mut self, mut at: usize, end: usize, comment: usize) -> Result<(), Stop> {
+    fn code(&mut self, start: usize, end: usize, comment: usize) -> Result<(), Stop> {
+        let mut at = start;
         while at < end {
             let byte = self.sql[at];
             let rest = &self.sql[at..end];
@@ -274,6 +294,7 @@ impl<'s> Scan<'s> {
                     self.mark(byte);
                 } else {
                     self.after_word = false;
+                    self.at_item = false;
                     self.name(&rest[1..len - 1]);
                 }
                 at += len;
@@ -291,12 +312,18 @@ impl<'s> Scan<'s> {
                     .iter()
                     .position(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$')))
                     .unwrap_or(rest.len());
+                let text = String::from_utf8_lossy(&rest[..len]).to_ascii_uppercase();
+                let sets = text == SET_VERB;
                 self.words.push(Word {
-                    text: String::from_utf8_lossy(&rest[..len]).to_ascii_uppercase(),
+                    text,
+                    start: at,
                     comment,
                     after_word: self.after_word,
-                    in_name: at > 0 && goes_on_name(self.sql[at - 1]),
+                    // The version of an executable comment ends where its code starts.
+                    in_name: at > start && goes_on_name(self.sql[at - 1]),
+                    heads_item: self.at_item,
                 });
+                self.at_item = sets;
                 self.after_word = true;
                 self.name(&rest[..len]);
                 at += len;
@@ -342,9 +369,9 @@ impl<'s> Scan<'s> {
         }
         if let Some(mark) = mark {
             let code = inner + mark.len() + gate_len(&body[mark.len()..]);
-            self.comments += 1;
+            self.comments.push(body);
             let skipped = self.before;
-            self.code(code, inner + len, self.comments)?;
+            self.code(code, inner + len, self.comments.len())?;
             self.before.sequence_function |= skipped.sequence_function;
             self.before.next |= skipped.next;
             self.before.next_value |= skipped.next_value;
@@ -446,7 +473,7 @@ fn hint_ends_here(body: &[u8]) -> bool {
             && quotes.chunks(2).all(|pair| pair[0] == pair[1]))
 }
 
-fn find(text: &[u8], wanted: &[u8]) -> Option<usize> {
+pub(crate) fn find(text: &[u8], wanted: &[u8]) -> Option<usize> {
     text.windows(wanted.len()).position(|part| part == wanted)
 }
 

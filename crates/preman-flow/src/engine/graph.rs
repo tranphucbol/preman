@@ -13,7 +13,7 @@ use super::Ports;
 use super::loops::{self, Loops};
 use super::view::WorkspaceView;
 use crate::file::{RawFlow, RawNode, Scenario};
-use crate::kind::{Behaviour, CompiledNode, FieldKind, KindDescriptor, NodeKind, Role};
+use crate::kind::{Behaviour, CompiledNode, FieldKind, FireRule, KindDescriptor, NodeKind, Role};
 use crate::nodes::KINDS;
 use crate::wire::{FlowView, NodeView, PortView, ScenarioView};
 
@@ -145,7 +145,19 @@ pub fn compile_with(
 /// error, so a broken flow still draws.
 #[must_use]
 pub fn inspect(flow: &RawFlow, ws: &Workspace) -> FlowView {
-    let built = build(flow, ws, KINDS, Vec::new());
+    let mut built = build(flow, ws, KINDS, Vec::new());
+    let mut when_reached = Vec::new();
+    for block in unknown_blocks(&built.nodes, &built.connections) {
+        if block.reached {
+            let line = format!("{}; a run that reaches it fails", block.line);
+            built.problems[block.at].push(line.clone());
+            when_reached.push(line);
+        } else {
+            built
+                .warnings
+                .push(format!("{}; no run reaches it", block.line));
+        }
+    }
     let problems = built.errors();
     let nodes = built
         .nodes
@@ -166,6 +178,7 @@ pub fn inspect(flow: &RawFlow, ws: &Workspace) -> FlowView {
         graph_hash: graph_hash(&flow.doc),
         nodes,
         problems,
+        when_reached,
         warnings: built.warnings,
         scenarios: flow
             .scenarios()
@@ -177,6 +190,77 @@ pub fn inspect(flow: &RawFlow, ws: &Workspace) -> FlowView {
             .collect(),
         // A preman.yaml that does not read is each request block's problem, said there.
         scripts_write: super::view::scripts_write(ws, &flow.path).unwrap_or_default(),
+    }
+}
+
+/// A block of a kind preman does not know, in the flow or in a flow one of its modules runs.
+struct UnknownBlock {
+    /// The node of this flow it is said on: the block, or the module it is inside.
+    at: usize,
+    line: String,
+    /// A run can bring a packet to it, and then fails there.
+    reached: bool,
+}
+
+/// Such a flow compiles and runs (record 104), so only `inspect` looks for these.
+fn unknown_blocks(nodes: &[CompiledEntry], connections: &[Connection]) -> Vec<UnknownBlock> {
+    let fires = firing_nodes(nodes, connections);
+    let mut found = Vec::new();
+    for (at, node) in nodes.iter().enumerate() {
+        let header = format!("node {} ({})", node.id, node.title);
+        if node.kind.is_none() {
+            found.push(UnknownBlock {
+                at,
+                line: format!("{header}: unknown kind \"{}\"", node.type_id),
+                reached: connections
+                    .iter()
+                    .any(|c| c.target == at && fires[c.source]),
+            });
+        } else if let Some(module) = node.node.as_ref().and_then(|node| node.module()) {
+            for inside in unknown_blocks(&module.nodes, &module.connections) {
+                found.push(UnknownBlock {
+                    at,
+                    line: format!("{header}: in its flow, {}", inside.line),
+                    reached: inside.reached && fires[at],
+                });
+            }
+        }
+    }
+    found
+}
+
+/// Which nodes a run can fire, whatever its branches decide: a node with no wire into it starts by
+/// itself, and any other needs a packet on each of its wired inputs, or on one when its kind fires
+/// on any. A block of an unknown kind never fires.
+fn firing_nodes(nodes: &[CompiledEntry], connections: &[Connection]) -> Vec<bool> {
+    let mut fires = vec![false; nodes.len()];
+    loop {
+        let mut grew = false;
+        for (at, node) in nodes.iter().enumerate() {
+            let Some(kind) = node.kind.filter(|_| !fires[at]) else {
+                continue;
+            };
+            let wired: Vec<&Connection> = connections.iter().filter(|c| c.target == at).collect();
+            let served = |port: &str| {
+                wired
+                    .iter()
+                    .any(|c| c.target_port == port && fires[c.source])
+            };
+            let ready = if wired.is_empty() {
+                kind.behaviour != Behaviour::Sink
+            } else if kind.fire == FireRule::Any || kind.role == Role::LoopClose {
+                wired.iter().any(|c| served(&c.target_port))
+            } else {
+                wired.iter().all(|c| served(&c.target_port))
+            };
+            if ready {
+                fires[at] = true;
+                grew = true;
+            }
+        }
+        if !grew {
+            return fires;
+        }
     }
 }
 

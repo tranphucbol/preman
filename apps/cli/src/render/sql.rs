@@ -56,6 +56,9 @@ pub fn sql_status_label(outcome: &SqlRunOutcome, exit: Exit, ms: &str) -> String
     if outcome.failure.is_some() {
         return format!("{} {}", red(&format!("✗ {label}")), dim(ms));
     }
+    if exit == Exit::Ok && outcome.kept_unasked() {
+        return format!("{} {}", yellow(&format!("! {label}")), dim(ms));
+    }
     if exit == Exit::Ok {
         format!("{} {}", green(&format!("✓ {label}")), dim(ms))
     } else {

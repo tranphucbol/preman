@@ -67,7 +67,7 @@ pub fn AskDialog() -> Element {
             h2 { class: "mb-3 text-sm font-medium text-ink", "{ask.title()}" }
             match &*ask {
                 Ask::Name { .. } => rsx! { NameForm { ask: Rc::clone(&ask) } },
-                Ask::Confirm { .. } => rsx! { ConfirmForm { ask: Rc::clone(&ask) } },
+                Ask::Confirm { .. } | Ask::Kept { .. } => rsx! { ConfirmForm { ask: Rc::clone(&ask) } },
                 Ask::Create { .. } => rsx! { CreateForm { ask: Rc::clone(&ask) } },
                 Ask::GrpcRequest { .. } => rsx! { GrpcRequestForm { ask: Rc::clone(&ask) } },
                 Ask::Example { .. } => rsx! { ExampleForm { ask: Rc::clone(&ask) } },
@@ -150,15 +150,22 @@ fn NameForm(ask: Rc<Ask>) -> Element {
 #[component]
 fn ConfirmForm(ask: Rc<Ask>) -> Element {
     let session = use_context::<SessionStore>();
-    let Ask::Confirm {
+    let (Ask::Confirm {
         body,
         submit,
         on_confirm,
         ..
-    } = &*ask
+    }
+    | Ask::Kept {
+        body,
+        submit,
+        on_confirm,
+        ..
+    }) = &*ask
     else {
         return rsx! {};
     };
+    let unasked = matches!(&*ask, Ask::Kept { .. });
     let on_confirm = Rc::clone(on_confirm);
     let mut asked = session.ask;
     rsx! {
@@ -169,7 +176,7 @@ fn ConfirmForm(ask: Rc<Ask>) -> Element {
                 on_confirm();
             },
             p { class: "text-xs leading-relaxed text-ink-dim", "{body}" }
-            Actions { submit: submit.clone(), disabled: false, danger: true }
+            Actions { submit: submit.clone(), disabled: false, danger: true, unasked }
         }
     }
 }
@@ -240,8 +247,9 @@ fn DeleteActions() -> Element {
     }
 }
 
+/// `unasked` is a dialog nobody opened: a key still held from what led to it must not submit it.
 #[component]
-fn Actions(submit: String, disabled: bool, danger: bool) -> Element {
+fn Actions(submit: String, disabled: bool, danger: bool, #[props(default)] unasked: bool) -> Element {
     let session = use_context::<SessionStore>();
     let mut asked = session.ask;
     let variant = if danger { Variant::Danger } else { Variant::Primary };
@@ -252,6 +260,11 @@ fn Actions(submit: String, disabled: bool, danger: bool) -> Element {
                 r#type: "button",
                 class: button_class(Variant::Neutral, None),
                 onclick: move |_| asked.set(None),
+                onmounted: move |event| {
+                    if unasked {
+                        autofocus(event);
+                    }
+                },
                 "Cancel"
             }
             button {
@@ -260,7 +273,7 @@ fn Actions(submit: String, disabled: bool, danger: bool) -> Element {
                 class: button_class(variant, None),
                 disabled,
                 onmounted: move |event| {
-                    if danger {
+                    if danger && !unasked {
                         autofocus(event);
                     }
                 },

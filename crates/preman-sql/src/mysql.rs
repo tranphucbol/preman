@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use mysql_async::consts::{ColumnFlags, ColumnType};
+use mysql_async::consts::{ColumnFlags, ColumnType, StatusFlags};
 use mysql_async::prelude::{Protocol, Queryable};
 use mysql_async::{
     ClientIdentity, Conn, DriverError, Opts, OptsBuilder, Params, QueryResult, SslOpts,
@@ -15,14 +15,17 @@ use preman_errors::{Exit, PremanError, SourceLocation};
 use serde_json::Value;
 
 use crate::bind::Param;
+use crate::kept::failed_before_a_change;
 use crate::login::log_in;
 use crate::probe::{CertCheck, TlsFacts, engine_label, host_of};
 use crate::statement::{Refusal, moves_a_sequence, refusal};
 use crate::tidb::{Kill, is_mariadb, kill_for, server_label, tidb_version};
 use crate::value::{self, Collector};
 use crate::{
-    Column, Decision, Dialect, Ending, Finish, Query, SqlResult, Stop, WriteMode, ending_for,
-    refused_comment, refused_too_long, refused_write, rejected, timed_out, too_long,
+    Column, Decision, Dialect, ENDED_BEFORE_IT_FAILED, Ending, Finish, Kept, KeptPolicy,
+    KeptStatement, LEFT_ROWS, Query, SqlResult, Stop, UNKNOWN_END, WriteMode, ending_for,
+    kept_statement, left_behind, refused_comment, refused_kept, refused_too_long, refused_unclear,
+    refused_write, rejected, timed_out, too_long,
 };
 
 const MYSQL_SCHEME: &str = "mysql";
@@ -48,6 +51,14 @@ const BOUND_NAME: &str = "preman_bound";
 /// Ends the transaction the check ran in. A server whose `completion_type` is not the default would
 /// close the connection or open another transaction after a bare `ROLLBACK`.
 const END_CHECK: &str = "ROLLBACK AND NO CHAIN NO RELEASE";
+/// Marks the transaction a write runs in. It is gone once the statement, or a procedure it called,
+/// ended that transaction, even when another one was started after it.
+const MARK: &str = "SAVEPOINT preman_start";
+const RELEASE_MARK: &str = "RELEASE SAVEPOINT preman_start";
+/// The server knows no such savepoint.
+const NO_SAVEPOINT_CODE: u16 = 1305;
+/// The rollback left rows in a table whose engine has no transactions, such as MyISAM.
+const NOT_ALL_ROLLED_BACK_CODE: u16 = 1196;
 /// The byte in front of a query's text that says the message is a query.
 const COMMAND_BYTES: u64 = 1;
 /// Makes a session read and print UTF-8, which is all preman sends, whatever `init_connect` or the
@@ -68,6 +79,9 @@ const MARIADB_TLS_PROBE: &str = "SHOW SESSION STATUS LIKE 'Ssl_version'";
 
 /// MySQL makes up a login method for a user it does not know, so that nobody can tell which exist.
 const UNSUPPORTED_LOGIN: &str = "MySQL asked for a login method preman does not support. It also does this for a user that does not exist, so check the user name.";
+
+/// Why a statement someone was asked about did not run.
+const ANSWERED_NO: &str = "you chose not to run it, so it was not sent";
 
 /// The one way a query preman bound can name another number of parameters than it has.
 const OWN_MARK: &str = "each {{variable}} is sent as a ?, so the query cannot hold a ? of its own: write a {{variable}} there";
@@ -173,25 +187,51 @@ pub(crate) async fn execute<F: Finish>(
     let max_packet = opts
         .max_allowed_packet()
         .map_or(server_packet, |own| server_packet.min(own as u64));
+    let confirmed = match confirm_kept(query, &version, stop).await {
+        Ok(confirmed) => confirmed,
+        Err(refusal) => {
+            let _ = conn.disconnect().await;
+            return Err(refusal);
+        }
+    };
+    let query = confirmed.as_ref().unwrap_or(query);
     let ran = stop
         .guard(statement(
             &mut conn, query, &version, max_packet, timeout_ms,
         ))
         .await;
-    let mut result = match ran {
-        Ok(result) => result,
-        Err(error) => {
+    let (mut result, in_transaction) = match ran {
+        Ok(ran) => ran,
+        Err(mut error) => {
+            let writes = query.write != WriteMode::ReadOnly && refusal(&query.bound.sql).is_some();
             if stop.interrupted.is_some() {
                 kill(&opts, &version, connection_id).await;
+                // The connection is still busy with the statement, so nobody can ask it.
+                if writes {
+                    error.details.push(UNKNOWN_END.to_owned());
+                }
             } else {
-                let _ = conn.query_drop("ROLLBACK").await;
+                let rolled_back = conn.query_drop("ROLLBACK").await.is_ok();
+                if writes
+                    && left_behind(&error).is_none()
+                    && rolled_back
+                    && left_rows(&mut conn).await
+                {
+                    error.details.push(LEFT_ROWS.to_owned());
+                }
                 let _ = conn.disconnect().await;
             }
             return Err(error);
         }
     };
     result.duration_ms = stop.elapsed_ms();
-    let decision = finish.decide(&result).await;
+    let decision = if !in_transaction {
+        Decision::Rollback
+    } else if query.write == WriteMode::Commit {
+        Decision::Commit
+    } else {
+        finish.decide(&result).await
+    };
     let end = match decision {
         Decision::Commit => "COMMIT",
         Decision::Rollback => "ROLLBACK",
@@ -199,9 +239,82 @@ pub(crate) async fn execute<F: Finish>(
     conn.query_drop(end)
         .await
         .map_err(|error| failure(&error, query, &result.server, 0))?;
+    result.ending = match ending_for(query.write, decision) {
+        Ending::RolledBack if !in_transaction || left_rows(&mut conn).await => {
+            Ending::NotRolledBack
+        }
+        ending => ending,
+    };
     let _ = conn.disconnect().await;
-    result.ending = ending_for(query.write, decision);
     Ok(result)
+}
+
+/// Settles what becomes of a statement the server keeps at once, before anything of it is sent:
+/// none when `query` runs as it is, the committing query after a yes, or the refusal.
+async fn confirm_kept(
+    query: &Query,
+    version: &str,
+    stop: &mut Stop<'_>,
+) -> Result<Option<Query>, PremanError> {
+    if !may_roll_back(query.write) {
+        return Ok(None);
+    }
+    let name = match kept_statement(&query.bound.sql, version) {
+        Kept::No => return Ok(None),
+        // Nobody can say yes to a statement that preman cannot name.
+        Kept::Unclear(comment) => return Err(refused_unclear(comment.as_deref())),
+        Kept::Yes(name) => name,
+    };
+    let kept = KeptStatement {
+        name,
+        server: server_label(version),
+    };
+    match &query.kept {
+        KeptPolicy::Refuse(advice) => Err(refused_kept(&kept, advice)),
+        KeptPolicy::Ask(ask) => match stop.paused(ask(kept.clone())).await? {
+            Ok(true) => Ok(Some(Query {
+                write: WriteMode::Commit,
+                ..query.clone()
+            })),
+            _ => Err(refused_kept(&kept, ANSWERED_NO)),
+        },
+    }
+}
+
+fn may_roll_back(write: WriteMode) -> bool {
+    matches!(write, WriteMode::Rollback | WriteMode::Hold)
+}
+
+/// Whether the rollback just sent says that it could not undo everything.
+async fn left_rows(conn: &mut Conn) -> bool {
+    if conn.get_warnings() == 0 {
+        return false;
+    }
+    let warnings: Result<Vec<(String, u16, String)>, _> = conn.query("SHOW WARNINGS").await;
+    // A warning that cannot be read may be that one.
+    warnings.map_or(true, |warnings| {
+        warnings
+            .iter()
+            .any(|(_, code, _)| *code == NOT_ALL_ROLLED_BACK_CODE)
+    })
+}
+
+/// Whether the transaction `begin` started is still the one the session is in. `marked` says
+/// whether [`MARK`] was set: TiDB before 6.2 has no savepoints, and there the server's own flag
+/// tells, which misses a transaction that was ended and followed by another.
+async fn in_transaction(conn: &mut Conn, marked: bool) -> Result<bool, mysql_async::Error> {
+    if marked {
+        return match conn.query_drop(RELEASE_MARK).await {
+            Ok(()) => Ok(true),
+            Err(mysql_async::Error::Server(error)) if error.code == NO_SAVEPOINT_CODE => Ok(false),
+            Err(error) => Err(error),
+        };
+    }
+    conn.query_drop("DO 0").await?;
+    Ok(conn.last_ok_packet().is_some_and(|ok| {
+        ok.status_flags()
+            .contains(StatusFlags::SERVER_STATUS_IN_TRANS)
+    }))
 }
 
 /// A connection test (record 134): connect, read the version, and with TLS on the session's TLS
@@ -310,7 +423,7 @@ async fn statement(
     version: &str,
     max_packet: u64,
     timeout_ms: u64,
-) -> Result<SqlResult, PremanError> {
+) -> Result<(SqlResult, bool), PremanError> {
     if query.write == WriteMode::ReadOnly {
         match refusal(&query.bound.sql) {
             Some(Refusal::Write) => return Err(refused_write()),
@@ -324,13 +437,14 @@ async fn statement(
     send(conn, query, version, max_packet, timeout_ms).await
 }
 
+/// The result, and whether the transaction it ran in is still open.
 async fn send(
     conn: &mut Conn,
     query: &Query,
     version: &str,
     max_packet: u64,
     timeout_ms: u64,
-) -> Result<SqlResult, PremanError> {
+) -> Result<(SqlResult, bool), PremanError> {
     let fail = |error: mysql_async::Error, server: &str| failure(&error, query, server, timeout_ms);
     let server = server_label(version);
     let tidb = tidb_version(version).is_some();
@@ -390,29 +504,53 @@ async fn send(
     } else {
         None
     };
+    // A commit sets it too: when the statement fails, it tells whether a change went in before that.
+    let writes = query.write != WriteMode::ReadOnly;
+    let marked = writes && conn.query_drop(MARK).await.is_ok();
     let collected = if let Some(text) = text {
-        let result = conn
-            .query_iter(text)
-            .await
-            .map_err(|error| fail(error, &server))?;
-        collect(result, query.settings.row_limit).await
+        match conn.query_iter(text).await {
+            Ok(result) => collect(result, query.settings.row_limit).await,
+            Err(error) => Err(error),
+        }
     } else {
         let params = Params::Positional(params.iter().map(param).collect());
-        let result = conn
-            .exec_iter(sql.as_str(), params)
-            .await
-            .map_err(|error| fail(error, &server))?;
-        collect(result, query.settings.row_limit).await
+        match conn.exec_iter(sql.as_str(), params).await {
+            Ok(result) => collect(result, query.settings.row_limit).await,
+            Err(error) => Err(error),
+        }
     };
-    let (columns, rows, rows_affected, truncated) =
-        collected.map_err(|error| fail(error, &server))?;
+    let (columns, rows, rows_affected, truncated) = match collected {
+        Ok(collected) => collected,
+        Err(error) => {
+            // The server's own error already says that nothing changed.
+            let harmless = matches!(&error, mysql_async::Error::Server(e)
+                if failed_before_a_change(e.code, sql));
+            let mut failed = fail(error, &server);
+            if writes {
+                let left = match in_transaction(conn, marked).await {
+                    Ok(true) => None,
+                    Ok(false) if harmless => None,
+                    Ok(false) => Some(ENDED_BEFORE_IT_FAILED),
+                    Err(_) => Some(UNKNOWN_END),
+                };
+                failed.details.extend(left.map(str::to_owned));
+            }
+            return Err(failed);
+        }
+    };
+    let still_open = !may_roll_back(query.write)
+        || in_transaction(conn, marked).await.map_err(|error| {
+            let mut failed = fail(error, &server);
+            failed.details.push(UNKNOWN_END.to_owned());
+            failed
+        })?;
     // The timeout is the statement's. MariaDB would hold a commit to it too, which MySQL does not.
-    if limit == Some(TimeLimit::MaxStatementTime) && query.write != WriteMode::ReadOnly {
+    if limit == Some(TimeLimit::MaxStatementTime) && writes {
         conn.query_drop("SET SESSION max_statement_time = DEFAULT")
             .await
             .map_err(|error| fail(error, &server))?;
     }
-    Ok(SqlResult {
+    let result = SqlResult {
         dialect: Dialect::Mysql,
         server,
         columns,
@@ -421,7 +559,8 @@ async fn send(
         truncated,
         ending: Ending::ReadOnly,
         duration_ms: 0,
-    })
+    };
+    Ok((result, still_open))
 }
 
 /// The variable a server ends a slow statement by.
@@ -1423,6 +1562,97 @@ mod tests {
         }
     }
 
+    fn stop() -> Stop<'static> {
+        Stop::new(Box::pin(std::future::pending()), 1_500)
+    }
+
+    #[tokio::test]
+    async fn given_a_statement_the_server_keeps_when_the_run_would_roll_back_then_it_is_refused() {
+        let mut query = read_only("mysql://root:pw@db/shop", "DROP TABLE orders".to_owned());
+        for (write, version, refusal) in [
+            (WriteMode::Rollback, "8.4.13", Some("MySQL 8.4.13")),
+            (WriteMode::Hold, "8.0.11-TiDB-v8.5.1", Some("TiDB v8.5.1")),
+            (
+                WriteMode::Rollback,
+                "11.4.14-MariaDB",
+                Some("MariaDB 11.4.14"),
+            ),
+            (WriteMode::Commit, "8.4.13", None),
+            // Refused by the read-only classification, in its own words.
+            (WriteMode::ReadOnly, "8.4.13", None),
+        ] {
+            query.write = write;
+            let answer = confirm_kept(&query, version, &mut stop()).await;
+            let Some(server) = refusal else {
+                assert!(matches!(answer, Ok(None)), "{write:?}");
+                continue;
+            };
+            let refused = answer.err().expect("the run would roll back");
+            assert_eq!(
+                refused.message,
+                format!("DROP TABLE cannot be rolled back: {server} keeps it at once; commit it")
+            );
+            assert_eq!(refused.exit_code, Exit::Business);
+        }
+    }
+
+    #[tokio::test]
+    async fn given_someone_to_ask_when_the_server_keeps_the_statement_then_only_a_yes_commits_it() {
+        for (answer, commits) in [(Some(true), true), (Some(false), false), (None, false)] {
+            let mut query = read_only("mysql://root:pw@db/shop", "DROP TABLE orders".to_owned());
+            query.write = WriteMode::Hold;
+            query.kept = KeptPolicy::Ask(std::sync::Arc::new(move |kept| {
+                assert_eq!(kept.name, "DROP TABLE");
+                assert_eq!(kept.server, "MySQL 8.4.13");
+                let (reply, answered) = tokio::sync::oneshot::channel();
+                // None: whoever was asked is gone.
+                if let Some(answer) = answer {
+                    reply.send(answer).unwrap();
+                }
+                answered
+            }));
+            let confirmed = confirm_kept(&query, "8.4.13", &mut stop()).await;
+            if commits {
+                let confirmed = confirmed.unwrap().expect("a yes changes how it ends");
+                assert_eq!(confirmed.write, WriteMode::Commit);
+                assert_eq!(confirmed.bound.sql, query.bound.sql);
+            } else {
+                assert!(confirmed.err().unwrap().message.ends_with(ANSWERED_NO));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn given_an_unanswered_question_when_the_run_is_cancelled_then_it_ends_and_costs_no_time()
+    {
+        let mut stop = stop();
+        let before = stop.elapsed_ms();
+        let pause = Duration::from_millis(60);
+        stop.paused(tokio::time::sleep(pause)).await.unwrap();
+        assert!(stop.elapsed_ms() < before + 50, "{}", stop.elapsed_ms());
+
+        let cancel = Box::pin(async { PremanError::new("cancelled") });
+        let mut stop = Stop::new(cancel, 0);
+        let ended = stop.paused(std::future::pending::<()>()).await;
+        assert_eq!(ended.unwrap_err().message, "cancelled");
+    }
+
+    /// The fake server's transactions never count as open: its flags are always none.
+    #[tokio::test]
+    async fn given_a_run_that_may_roll_back_when_its_statement_ran_then_the_transaction_is_checked()
+    {
+        for (write, checked) in [
+            (WriteMode::Rollback, [true, true]),
+            (WriteMode::Hold, [true, true]),
+            (WriteMode::Commit, [true, false]),
+            (WriteMode::ReadOnly, [false, false]),
+        ] {
+            let statements = sent("8.4.3", write).await;
+            let around = [MARK, RELEASE_MARK].map(|mark| statements.iter().any(|sql| sql == mark));
+            assert_eq!(around, checked, "{write:?}: {statements:?}");
+        }
+    }
+
     const LIVE_URLS: [&str; 3] = [
         "PREMAN_SQL_MYSQL_URL",
         "PREMAN_SQL_TIDB_URL",
@@ -1441,6 +1671,7 @@ mod tests {
             settings: crate::Settings::default(),
             write: WriteMode::ReadOnly,
             tls: preman_tls::certs::TlsCertOptions::default(),
+            kept: KeptPolicy::Refuse("commit it".to_owned()),
         }
     }
 
@@ -1486,7 +1717,7 @@ mod tests {
                     "{name}: {sql}: {}",
                     result.map_or_else(
                         |error| format!("{} {:?}", error.message, error.details),
-                        |result| format!("{} row(s)", result.rows.len())
+                        |(result, _)| format!("{} row(s)", result.rows.len())
                     )
                 );
             }

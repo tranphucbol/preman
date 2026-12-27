@@ -76,6 +76,7 @@ use protocol::{
 };
 use serde_json::value::RawValue;
 use tauri::ipc::Response;
+use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, State, WindowEvent};
 
 use crate::diagnostics::{Diagnostics, LOG_TAIL_LINES, Level, LogRecord};
@@ -120,6 +121,8 @@ struct Shell {
     /// The workspace the window talks to: `main.ts`'s `attached`. Its engine's pushes reach the
     /// page; another's are dropped.
     attached: Mutex<Option<String>>,
+    /// The runs that wait for the window's answer, each with its workspace (record 149).
+    asking: Mutex<Vec<(String, String)>>,
     /// Where the window was last, kept as it moves and written when it closes.
     bounds: Mutex<Option<WindowBounds>>,
     started: Instant,
@@ -156,6 +159,29 @@ impl Shell {
         }
         self.hosts.open(root);
         *lock(&self.attached) = Some(root.to_owned());
+        self.leave_unanswered();
+    }
+
+    /// Answers every open question with a no: the page that would have shown it is gone, and a run
+    /// left waiting keeps its workspace's later runs waiting too.
+    fn leave_unanswered(&self) {
+        let asking = std::mem::take(&mut *lock(&self.asking));
+        if asking.is_empty() {
+            return;
+        }
+        let hosts = self.hosts.clone();
+        // Off this thread: it may be the one that reads the engine's answers.
+        std::thread::spawn(move || {
+            for (root, run_id) in asking {
+                let call = EngineCall::SqlKept { run_id, run: false };
+                hosts.call(
+                    &root,
+                    HostCall::Engine {
+                        request: EngineRequest { id: 0, call },
+                    },
+                );
+            }
+        });
     }
 
     fn save_bounds(&self) {
@@ -257,6 +283,7 @@ fn create_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             if let Some(updater) = handle.try_state::<AppUpdater>() {
                 updater.stop();
             }
+            handle.state::<Shell>().leave_unanswered();
         }
         _ => system_mode::on_window_event(&handle, event),
     });
@@ -584,6 +611,12 @@ fn engine(
         }
         EngineCall::StreamClose { run_id } => {
             return raw(&match runs.close(run_id) {
+                Ok(()) => EngineResponse::ok(request.id, &serde_json::Value::Null),
+                Err(error) => EngineResponse::err(request.id, error),
+            });
+        }
+        EngineCall::SqlKept { run_id, run } => {
+            return raw(&match runs.answer_kept(run_id, *run) {
                 Ok(()) => EngineResponse::ok(request.id, &serde_json::Value::Null),
                 Err(error) => EngineResponse::err(request.id, error),
             });
@@ -1580,8 +1613,28 @@ fn deliver<R: Runtime>(app: &AppHandle<R>, event: HostEvent) {
             follow_mock(app, &shell, root, push);
         }
     }
+    match &event {
+        HostEvent::Push {
+            root,
+            push: EnginePush::SqlKept { run_id, .. },
+        } => lock(&shell.asking).push((root.clone(), run_id.clone())),
+        HostEvent::Push {
+            root,
+            push: EnginePush::RunDone { run_id, .. },
+        } => lock(&shell.asking).retain(|(at, run)| (at, run) != (root, run_id)),
+        HostEvent::Stopped { root } => lock(&shell.asking).retain(|(at, _)| at != root),
+        _ => {}
+    }
     let attached = shell.attached();
     let current = |root: &str| attached.as_deref() == Some(root);
+    if let HostEvent::Push {
+        root,
+        push: EnginePush::SqlKept { .. },
+    } = &event
+        && !current(root)
+    {
+        shell.leave_unanswered();
+    }
     let _ = match event {
         HostEvent::Catalog { root, json } if current(&root) => app.emit(workspace::CATALOG_EVENT, json),
         // The window lists calls; it reads a call's bodies when it shows that call (decision 17).
@@ -1830,7 +1883,13 @@ fn main() {
     }
     let history_profile = profile.clone();
     let scratch_profile = profile.clone();
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().on_page_load(|webview, payload| {
+        if payload.event() == PageLoadEvent::Started
+            && let Some(shell) = webview.try_state::<Shell>()
+        {
+            shell.leave_unanswered();
+        }
+    });
     #[cfg(feature = "e2e")]
     let builder = builder
         .plugin(tauri_plugin_wdio::init())
@@ -2051,6 +2110,7 @@ fn main() {
                 diagnostics: log,
                 hosts,
                 attached: Mutex::new(None),
+                asking: Mutex::new(Vec::new()),
                 bounds: Mutex::new(None),
                 started,
                 shown: AtomicBool::new(false),

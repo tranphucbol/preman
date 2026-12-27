@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use indexmap::IndexMap;
 use preman_errors::Exit;
-use preman_flow::engine::compile;
-use preman_flow::wire::{FlowEvent, StopReason, emitted, lineage};
+use preman_flow::engine::{compile, inspect};
+use preman_flow::wire::{FlowEvent, FlowView, StopReason, emitted, lineage};
 use preman_flow::{FlowPorts, FlowRunArgs, read_flow, run_flow};
 use preman_runner::AbortSignal;
 use serde_json::{Value, json};
@@ -80,6 +80,86 @@ fn given_an_unknown_node_type_on_the_run_path_when_run_then_it_fails_naming_the_
         }
         other => panic!("{other:?}"),
     }
+}
+
+fn lint(ws: &Ws, flow: &str) -> FlowView {
+    inspect(
+        &read_flow(&ws.flow_path(flow)).expect("a flow"),
+        &ws.workspace,
+    )
+}
+
+#[test]
+fn given_an_unknown_node_type_off_the_run_path_when_linted_then_it_is_a_warning_only() {
+    let view = lint(&Ws::new(), "with-unknown.flow");
+    assert_eq!(view.problems, Vec::<String>::new());
+    assert_eq!(
+        view.warnings,
+        ["node a1b2c3d4 (task/foo@1): unknown kind \"task/foo@1\"; no run reaches it"]
+    );
+}
+
+#[test]
+fn given_unknown_node_types_when_linted_then_only_the_ones_a_run_reaches_are_problems() {
+    let ws = Ws::new();
+    ws.write_flow(
+        FLOW,
+        &flow_doc(
+            "two unknown kinds",
+            json!({
+                "st4rt001": start(&[("in0url01", "http_url")]),
+                "a1b2c3d4": titled(node("ev/nothing@9", json!({})), "Typo"),
+                // Its one input comes from the unknown block, which never sends.
+                "un5erved": output(&[("out00001", "never")]),
+                "b1b2c3d4": node("task/foo@1", json!({})),
+            }),
+            json!({
+                "c1": connection("st4rt001", "output|in0url01", "a1b2c3d4", "@"),
+                "c2": connection("a1b2c3d4", "out", "un5erved", "outputs|out00001"),
+                "c3": connection("b1b2c3d4", "out", "a1b2c3d4", "@"),
+            }),
+        ),
+    );
+    let view = lint(&ws, FLOW);
+    let typo = "node a1b2c3d4 (Typo): unknown kind \"ev/nothing@9\"; a run that reaches it fails";
+    assert_eq!(view.problems, [typo]);
+    assert_eq!(view.when_reached, [typo]);
+    let node = view.nodes.iter().find(|node| node.id == "a1b2c3d4");
+    assert_eq!(node.expect("the block").problems, [typo]);
+    assert_eq!(
+        view.warnings,
+        ["node b1b2c3d4 (task/foo@1): unknown kind \"task/foo@1\"; no run reaches it"]
+    );
+}
+
+#[test]
+fn given_an_unknown_node_type_inside_a_module_when_linted_then_the_module_names_it() {
+    let ws = Ws::new();
+    ws.write_flow(
+        "inner.flow",
+        &flow_doc(
+            "Inner",
+            json!({
+                "st4rt001": start(&[("in0url01", "http_url")]),
+                "a1b2c3d4": node("task/foo@1", json!({})),
+            }),
+            json!({ "c1": connection("st4rt001", "output|in0url01", "a1b2c3d4", "@") }),
+        ),
+    );
+    ws.write_flow(
+        FLOW,
+        &flow_doc(
+            "Outer",
+            json!({ "m0dule01": node("system/module@1", json!({ "flowId": "inner.flow" })) }),
+            json!({}),
+        ),
+    );
+    assert_eq!(
+        lint(&ws, FLOW).problems,
+        [
+            "node m0dule01 (Inner): in its flow, node a1b2c3d4 (task/foo@1): unknown kind \"task/foo@1\"; a run that reaches it fails"
+        ]
+    );
 }
 
 #[test]

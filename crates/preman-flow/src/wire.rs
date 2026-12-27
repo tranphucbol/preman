@@ -594,6 +594,10 @@ pub struct FlowView {
     pub graph_hash: String,
     pub nodes: Vec<NodeView>,
     pub problems: Vec<String>,
+    /// The ones of `problems` that stop a run only when it gets there, a block of a kind preman
+    /// does not know: the flow still starts, and ends well when a branch keeps clear of the block.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when_reached: Vec<String>,
     pub warnings: Vec<String>,
     pub scenarios: Vec<ScenarioView>,
     /// What a request block with no setting of its own takes for "Allow scripts to update

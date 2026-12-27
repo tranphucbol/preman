@@ -9,7 +9,7 @@ use crate::controls::{Button, IconButton, Variant, hint};
 use crate::dom;
 use crate::grid::{GridIds, ResultGrid};
 use crate::icons::{self, ICON_SIZE, glyph};
-use crate::model::response::{SQL_COMMITTED, SQL_ROLLED_BACK};
+use crate::model::response::{SQL_COMMITTED, SQL_NOT_ROLLED_BACK, SQL_ROLLED_BACK};
 use crate::model::sql::{Hold, OPEN_TRANSACTION, SqlGrid};
 use crate::session::SessionStore;
 
@@ -20,7 +20,9 @@ const COMMIT_LABEL: &str = "Commit";
 const ROLL_BACK_LABEL: &str = "Roll back";
 const COMMITTED_NOTE: &str = "Committed.";
 const ROLLED_BACK_NOTE: &str = "Rolled back. Nothing changed.";
+const NOT_ROLLED_BACK_NOTE: &str = "Not rolled back. What the statement changed may be kept.";
 const ROLLED_BACK_ENDING: &str = "rolled-back";
+const NOT_ROLLED_BACK_ENDING: &str = "not-rolled-back";
 const COMMITTED_ENDING: &str = "committed";
 const GRID: GridIds = GridIds {
     columns: "sql-columns",
@@ -74,11 +76,10 @@ pub fn SqlResultView(grid: SqlGrid, run_id: String, history: Option<i64>) -> Ele
                     }
                 }
             }
-            if grid.columns.is_empty() {
-                if let Some(note) = ending_note(&grid) {
-                    {hint(note)}
-                }
-            } else {
+            if let Some(note) = ending_note(&grid) {
+                {hint(note)}
+            }
+            if !grid.columns.is_empty() {
                 ResultGrid { columns: grid.columns.clone(), rows: grid.rows.clone(), ids: GRID, empty: NO_ROWS }
             }
         }
@@ -103,6 +104,9 @@ fn HoldBar(hold: Hold, run_id: String) -> Element {
             .await;
             let (note, status) = match answer {
                 Ok(ending) if ending == COMMITTED_ENDING => (Finishing::Done(COMMITTED_NOTE.to_owned()), SQL_COMMITTED),
+                Ok(ending) if ending == NOT_ROLLED_BACK_ENDING => {
+                    (Finishing::Done(NOT_ROLLED_BACK_NOTE.to_owned()), SQL_NOT_ROLLED_BACK)
+                }
                 Ok(_) => (Finishing::Done(ROLLED_BACK_NOTE.to_owned()), SQL_ROLLED_BACK),
                 Err(error) => {
                     finishing.set(Finishing::Failed(error.message));
@@ -142,9 +146,11 @@ fn HoldBar(hold: Hold, run_id: String) -> Element {
 }
 
 /// How the transaction ended; the count is already in the toolbar above, and an open one has the
-/// commit bar.
+/// commit bar. Rows a write returned leave no room for it, unless something may be kept.
 fn ending_note(grid: &SqlGrid) -> Option<&'static str> {
     match grid.transaction.as_str() {
+        NOT_ROLLED_BACK_ENDING => Some(NOT_ROLLED_BACK_NOTE),
+        _ if !grid.columns.is_empty() => None,
         ROLLED_BACK_ENDING => Some(ROLLED_BACK_NOTE),
         COMMITTED_ENDING => Some(COMMITTED_NOTE),
         _ => None,

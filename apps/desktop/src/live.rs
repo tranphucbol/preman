@@ -634,6 +634,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn given_a_collection_variable_in_an_unsaved_url_when_copied_then_the_command_has_its_value() {
+        let (_dir, root) = fixture();
+        let payment = Path::new(&root).join("postman/collections/payment");
+        let definition = payment.join(".resources/definition.yaml");
+        let before = std::fs::read_to_string(&definition).unwrap();
+        let variables = "variables:\n  - key: page_path\n    value: profile\n";
+        std::fs::write(&definition, before + variables).unwrap();
+        let page = "$kind: http-request\nname: Page\nmethod: GET\nurl: http://127.0.0.1:1/";
+        std::fs::write(payment.join("Page.request.yaml"), page).unwrap();
+        let (live, _) = live(&root);
+        let plan: serde_json::Value = live
+            .answer(&request(EngineCall::PlanCommand {
+                node_id: "postman/collections/payment/Page.request.yaml".to_owned(),
+                environment: Some(None),
+                draft: Some(protocol::RequestDraft::Text {
+                    text: format!("{page}{{{{page_path}}}}"),
+                }),
+            }))
+            .unwrap()
+            .into_result()
+            .unwrap();
+        assert_eq!(plan["command"], "curl -L http://127.0.0.1:1/profile");
+        assert_eq!(plan["revealed"][0]["scope"], "collection");
+        live.dispose();
+    }
+
+    #[test]
     fn given_a_save_intent_when_answered_then_the_file_is_written_and_reread() {
         let (_dir, root) = fixture();
         let (live, _) = live(&root);

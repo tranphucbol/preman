@@ -5139,6 +5139,7 @@ dependencies = [
  "preman-kafka-fake",
  "preman-mock",
  "preman-mock-js",
+ "preman-mysql-fake",
  "preman-postman",
  "preman-protobuf",
  "preman-redis",
@@ -5257,6 +5258,7 @@ dependencies = [
  "preman-kafka-fake",
  "preman-mock",
  "preman-mock-js",
+ "preman-mysql-fake",
  "preman-postman",
  "preman-protocol",
  "preman-redis-fake",
@@ -5513,6 +5515,10 @@ dependencies = [
  "tempfile",
  "tokio",
 ]
+
+[[package]]
+name = "preman-mysql-fake"
+version = "0.1.0"
 
 [[package]]
 name = "preman-postman"

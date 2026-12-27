@@ -12,10 +12,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use preman_api::PremanError;
-use preman_runner::{AbortSignal, BodyStore, RunEventSink, StreamMessage, StreamPort};
+use preman_runner::{AbortSignal, BodyStore, KeptPort, KeptQuestion, RunEventSink, StreamMessage, StreamPort};
 use protocol::run::{FailureStage, ResponseFailure};
 use protocol::{CatalogNode, CatalogNodeKind, EngineError, EnginePush, RunArgs, RunEvent, SseFrame};
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::oneshot;
 
 use crate::live::engine_error;
 use crate::workspace::lock;
@@ -67,6 +68,8 @@ struct State {
     inbox: Mutex<Inbox>,
     /// Woken when `inbox` leaves `Waiting`.
     inbox_moved: Condvar,
+    /// Where the answer to the run's open question goes; a dropped one is a no.
+    kept: Mutex<Option<oneshot::Sender<bool>>>,
     /// What a cancel aborts: a real run's in-flight request, its waits and its scripts.
     signal: AbortSignal,
     wake: Condvar,
@@ -262,6 +265,27 @@ impl StreamPort for Port {
     }
 }
 
+/// Where the runner asks before a statement the server keeps at once (record 149).
+struct Kept(Arc<State>);
+
+impl KeptPort for Kept {
+    fn ask(&self, question: KeptQuestion) -> oneshot::Receiver<bool> {
+        let (sender, answer) = oneshot::channel();
+        let gate = lock(&self.0.gate);
+        if !gate.cancelled {
+            *lock(&self.0.kept) = Some(sender);
+            (self.0.post)(EnginePush::SqlKept {
+                run_id: self.0.run_id.clone(),
+                node_id: question.node_id,
+                connection: question.connection,
+                statement: question.statement,
+                server: question.server,
+            });
+        }
+        answer
+    }
+}
+
 /// What a [`Runner`] gets for one run: its arguments, and the one way to say anything.
 pub struct Run {
     args: RunArgs,
@@ -309,6 +333,17 @@ impl Run {
         self.args
             .interactive
             .then(|| Arc::new(Port(Arc::clone(&self.state))) as Arc<dyn StreamPort>)
+    }
+
+    /// Where the run asks before a statement the server keeps at once: one request sent by a
+    /// person. A collection run and an agent's run ask nobody, so the engine refuses there.
+    pub fn kept(&self) -> Option<Arc<dyn KeptPort>> {
+        let args = &self.args;
+        let one_request = match &self.node {
+            Some(node) => node.kind == CatalogNodeKind::Request,
+            None => args.draft.is_some(),
+        };
+        (one_request && !args.read_only).then(|| Arc::new(Kept(Arc::clone(&self.state))) as Arc<dyn KeptPort>)
     }
 
     #[cfg(test)]
@@ -360,6 +395,7 @@ impl Runs {
                 Inbox::Closed
             }),
             inbox_moved: Condvar::new(),
+            kept: Mutex::new(None),
             signal: AbortSignal::new(),
             wake: Condvar::new(),
             post: Arc::clone(&self.post),
@@ -395,6 +431,7 @@ impl Runs {
         gate.pending = None;
         gate.generation += 1;
         state.close_inbox();
+        lock(&state.kept).take();
         state.signal.abort();
         (state.post)(EnginePush::RunDone {
             run_id: run_id.to_owned(),
@@ -431,6 +468,19 @@ impl Runs {
             Ok(())
         } else {
             Err(no_open_stream(run_id))
+        }
+    }
+
+    /// Answers the question `run_id` waits on: [`EnginePush::SqlKept`].
+    pub fn answer_kept(&self, run_id: &str, run: bool) -> Result<(), EngineError> {
+        let state = lock(&self.active).get(run_id).cloned();
+        let asked = state.and_then(|state| lock(&state.kept).take());
+        if asked.is_some_and(|asked| asked.send(run).is_ok()) {
+            Ok(())
+        } else {
+            Err(engine_error(PremanError::new(format!(
+                "run {run_id} waits for no answer"
+            ))))
         }
     }
 

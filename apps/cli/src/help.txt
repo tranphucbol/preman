@@ -75,9 +75,9 @@ ${pc.bold("options")}
                         reflection) instead of reading the request's; nothing
                         is written
       --commit          SQL only: commit what a request with mutationsEnabled
-                        changes; without it the transaction rolls back, which
-                        undoes no CREATE, ALTER, DROP or TRUNCATE on MySQL,
-                        MariaDB and TiDB
+                        changes; without it the transaction rolls back, and on
+                        MySQL, MariaDB and TiDB a statement they keep at once is
+                        refused: CREATE, ALTER, DROP, RENAME, TRUNCATE and others
       --bail            in a collection run, stop at the first request that fails
   -r, --reporter <name> reporter to use; repeat or comma-separate (${reporterNames().join(", ")})
       --reporter-json-export <path>

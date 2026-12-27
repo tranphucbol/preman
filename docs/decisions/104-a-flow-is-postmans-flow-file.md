@@ -25,7 +25,9 @@ writes, and keeps every byte of it that preman does not change. There is no prem
   is a `flow.modules["preman"]` entry holding them; it stays documented and unbuilt.
 - **What preman does not know, it keeps.** A node of an unknown type is read, kept byte for byte
   and fails only when a run reaches it: `unsupported node type "task/foo@1" (node a1b2c3d4)`. An
-  unknown key anywhere is kept the same way.
+  unknown key anywhere is kept the same way. `flow lint` names such a node: a problem when a run can
+  reach it, whatever its branches decide, and a warning when none can. A run does not ask the lint,
+  so a flow whose branch keeps clear of the node still runs.
 - **Writes are splices** (record 069's rule for YAML, carried to JSON): an edit replaces the bytes of
   one value at the indentation its line has; a new node or connection is added as the last entry of
   its map, indented like its siblings.

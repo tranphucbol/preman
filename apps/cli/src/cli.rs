@@ -17,8 +17,8 @@ use preman_errors::{Exit, PremanError};
 use preman_protobuf::jsval::{js_trim, number_to_string};
 use preman_report::RunReport;
 use preman_runner::{
-    AbortSignal, RunEventSink, RunPorts, RunSelectionArgs, SharedFaker, SqlWrites, StreamDeadline,
-    run_selection,
+    AbortSignal, Caller, RunEventSink, RunPorts, RunSelectionArgs, SharedFaker, SqlWrites,
+    StreamDeadline, run_selection,
 };
 use preman_tls::certs::TlsCertInput;
 use preman_workspace::discover::find_workspace;
@@ -594,6 +594,7 @@ fn run_command(
         } else {
             SqlWrites::RollBack
         },
+        caller: Caller::CommandLine,
     };
     // The app's history hears the run as the window would; the run itself is unchanged.
     let recording = find_workspace(dir).and_then(|ws| {
@@ -621,6 +622,8 @@ fn run_command(
         signal: Some(signal),
         // A terminal has nothing to type more messages into: every stream half-closes.
         streams: None,
+        // Nor to ask: without --commit such a statement is refused.
+        kept: None,
         // One run asks the server once: a cache across runs has nothing to share.
         reflections: None,
     };

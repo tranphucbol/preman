@@ -9,6 +9,7 @@ pub mod bind;
 pub mod dialect;
 pub mod format;
 mod hold;
+mod kept;
 mod login;
 mod mysql;
 mod postgres;
@@ -21,6 +22,7 @@ mod value;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use preman_errors::{Exit, PremanError};
@@ -30,6 +32,7 @@ use serde_json::{Map, Value, json};
 pub use bind::{Bound, Param, TokenKind, TokenUse};
 pub use dialect::{Brand, Dialect, MASKED_PASSWORD, mask_password};
 pub use hold::{HOLD_SECONDS, finish_hold, hold_is_open};
+pub use kept::{Kept, kept_statement};
 pub use preman_sql_url::ResolvedUrl;
 pub use probe::{CertCheck, Probe, ProbeOutcome, TlsFacts, probe};
 pub use value::MAX_RESULT_BYTES;
@@ -68,7 +71,29 @@ impl Default for Settings {
     }
 }
 
-/// What happens to what the statement changed.
+/// A statement that is about to run and that the server keeps at once, whatever preman does after.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptStatement {
+    /// Its verb and the kind of object it works on: `DROP TABLE`.
+    pub name: String,
+    /// The server, as [`SqlResult::server`] names it.
+    pub server: String,
+}
+
+/// Asks someone whether a [`KeptStatement`] may run. The answer is a yes only when it is `true`.
+pub type AskKept = Arc<dyn Fn(KeptStatement) -> tokio::sync::oneshot::Receiver<bool> + Send + Sync>;
+
+/// What a run that would roll back does with a [`KeptStatement`].
+#[derive(Clone)]
+pub enum KeptPolicy {
+    /// Refuses it, with this advice on how to run it.
+    Refuse(String),
+    Ask(AskKept),
+}
+
+/// What happens to what the statement changed. A statement the server keeps at once
+/// ([`kept_statement`]) runs under `Rollback` and `Hold` only after a yes to [`KeptPolicy::Ask`],
+/// and is committed then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteMode {
     /// A statement that changes data is refused (the default: `mutationsEnabled` off).
@@ -82,7 +107,7 @@ pub enum WriteMode {
 }
 
 /// One statement to run.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Query {
     /// The connection url with its variables resolved.
     pub url: ResolvedUrl,
@@ -93,6 +118,8 @@ pub struct Query {
     pub write: WriteMode,
     /// The run's `--ssl-*` layers, which a TLS connection trusts as HTTP and gRPC do.
     pub tls: TlsCertOptions,
+    /// What becomes of a [`KeptStatement`] unless `write` commits.
+    pub kept: KeptPolicy,
 }
 
 impl Query {
@@ -142,6 +169,9 @@ pub enum Ending {
     /// A read in a read-only transaction.
     ReadOnly,
     RolledBack,
+    /// It was to be rolled back, but the statement ended it by itself, or the server could not undo
+    /// all of it: what the statement changed may be kept.
+    NotRolledBack,
     Committed,
     /// Still open: commit or roll back with [`finish_hold`] before `seconds` pass.
     Held {
@@ -156,6 +186,7 @@ impl Ending {
         match self {
             Self::ReadOnly => "read-only",
             Self::RolledBack => "rolled-back",
+            Self::NotRolledBack => "not-rolled-back",
             Self::Committed => "committed",
             Self::Held { .. } => "open",
         }
@@ -343,6 +374,23 @@ impl<'a> Stop<'a> {
         }
     }
 
+    /// Runs `wait`, someone's answer, until the run is cancelled. It takes nothing off the
+    /// statement's time.
+    pub async fn paused<T>(&mut self, wait: impl Future<Output = T>) -> Result<T, PremanError> {
+        let asked = Instant::now();
+        let answer = tokio::select! {
+            answer = wait => Ok(answer),
+            error = &mut self.cancel => {
+                self.interrupted = Some(Interrupt::Cancelled);
+                Err(error)
+            }
+        };
+        let waited = asked.elapsed();
+        self.started += waited;
+        self.deadline = self.deadline.map(|deadline| deadline + waited);
+        answer
+    }
+
     pub fn elapsed_ms(&self) -> u64 {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
@@ -378,11 +426,72 @@ pub(crate) fn refused_write() -> PremanError {
     )
 }
 
+/// A statement the server keeps at once, in a run that would roll it back, refused before it is
+/// sent. `advice` says how to run it, or why it did not.
+/// The advice is in the message: a flow shows no details of a request that failed.
+pub(crate) fn refused_kept(kept: &KeptStatement, advice: &str) -> PremanError {
+    rejected(
+        &format!(
+            "{} cannot be rolled back: {} keeps it at once; {advice}",
+            kept.name, kept.server
+        ),
+        Vec::new(),
+    )
+}
+
+/// A statement whose kind preman cannot read, in a run that would roll it back, refused before it is
+/// sent: it may be one the server keeps. `comment` is the one that hides it.
+pub(crate) fn refused_unclear(comment: Option<&str>) -> PremanError {
+    let message = match comment {
+        Some(comment) => {
+            let line = comment.split_whitespace().collect::<Vec<_>>().join(" ");
+            format!(
+                "servers may read a comment in the statement in more than one way, so preman cannot \
+                 tell whether a rollback would undo it; take the comment out or reword it: {}",
+                cut_comment(&line)
+            )
+        }
+        None => {
+            "preman cannot tell which statement this is, so nor whether a rollback would undo it; \
+                 take out the ; or the control character before it"
+                .to_owned()
+        }
+    };
+    rejected(&message, Vec::new())
+}
+
+/// What a failed statement may have left, as the last of its details.
+pub(crate) const LEFT_BEHIND: [&str; 3] = [
+    "it ended the transaction before it failed, so what it had changed by then may be kept",
+    "it changed a table that has no transactions, so what it had changed by then is kept",
+    "preman could not see what became of its transaction, so a change it made may be kept",
+];
+pub(crate) const ENDED_BEFORE_IT_FAILED: &str = LEFT_BEHIND[0];
+pub(crate) const LEFT_ROWS: &str = LEFT_BEHIND[1];
+pub(crate) const UNKNOWN_END: &str = LEFT_BEHIND[2];
+
+/// What the statement that failed with `error` may have changed all the same, or none when nothing
+/// says that it did.
+pub fn left_behind(error: &PremanError) -> Option<&str> {
+    let mut details = error.details.iter().map(String::as_str);
+    details.find(|detail| LEFT_BEHIND.contains(detail))
+}
+
 /// How much of a comment a refusal shows.
 const SHOWN_COMMENT_CHARS: usize = 80;
 
 /// A read whose `comment` may hide a write, refused before it is sent.
 pub(crate) fn refused_comment(comment: &str) -> PremanError {
+    rejected(
+        "servers may read a comment in the statement in more than one way, and this request is read-only",
+        vec![format!(
+            "take the comment out or reword it: {}",
+            cut_comment(comment)
+        )],
+    )
+}
+
+fn cut_comment(comment: &str) -> String {
     let mut shown = comment
         .chars()
         .take(SHOWN_COMMENT_CHARS)
@@ -390,10 +499,7 @@ pub(crate) fn refused_comment(comment: &str) -> PremanError {
     if shown.len() < comment.len() {
         shown.push('…');
     }
-    rejected(
-        "servers may read a comment in the statement in more than one way, and this request is read-only",
-        vec![format!("take the comment out or reword it: {shown}")],
-    )
+    shown
 }
 
 /// A read of `length` bytes whose check does not fit in a message of `max_packet` bytes, refused

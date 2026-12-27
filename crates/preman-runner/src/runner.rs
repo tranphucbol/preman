@@ -46,6 +46,7 @@ use crate::outcome::{
     aggregate_tests,
 };
 use crate::schema_override::SchemaOverride;
+use crate::sql::KeptPort;
 use crate::{grpc, http, kafka, redis, sql};
 
 /// `RUNNABLE_KINDS`.
@@ -96,6 +97,9 @@ pub struct RunOptions<'a> {
     /// What a SQL write's transaction becomes (record 131). A Redis write has none: it is sent as
     /// it is unless this is `Refuse` (record 138).
     pub sql_writes: crate::run::SqlWrites,
+    /// Set, a statement the server keeps at once waits for a yes instead of being refused.
+    pub kept: Option<Arc<dyn KeptPort>>,
+    pub caller: crate::run::Caller,
 }
 
 /// What a run owns for as long as it runs: the sandbox its scripts share (so a library one

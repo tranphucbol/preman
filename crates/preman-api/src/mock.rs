@@ -11,7 +11,6 @@ use preman_mock::{
     AnswerKind, BodyEncoding, CapturedCall, Conflict, RouteTable, build_routes, conflicts,
 };
 use preman_workspace::collections::{RequestEntry, RunTarget, list_requests};
-use preman_workspace::definitions::{GroupDefinition, collection_variables_of};
 use preman_workspace::discover::require_workspace;
 use preman_workspace::environments::load_globals;
 use preman_workspace::examples::{ExampleEntry, write_example};
@@ -23,6 +22,7 @@ use preman_yaml::value::Map;
 
 use crate::select::FAIL_ON_AMBIGUITY;
 use crate::selection::{EnvironmentChoice, select_environment, select_target};
+use crate::variables::collection_variables;
 
 /// A workspace's routes as one listener start or one reload reads them.
 #[derive(Debug)]
@@ -325,13 +325,4 @@ fn origin_of(url: &str) -> &str {
         return "";
     }
     url.find('/').map_or(url, |at| &url[..at])
-}
-
-fn collection_variables(entry: &RequestEntry) -> IndexMap<String, String> {
-    let ancestors: Vec<GroupDefinition> = entry
-        .ancestors
-        .iter()
-        .map(|ancestor| GroupDefinition::clone(ancestor))
-        .collect();
-    collection_variables_of(&ancestors)
 }

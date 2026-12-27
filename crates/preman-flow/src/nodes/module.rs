@@ -151,6 +151,10 @@ impl CompiledNode for ModuleNode {
         Some(self.flow.name.clone())
     }
 
+    fn module(&self) -> Option<&Compiled> {
+        Some(&self.flow)
+    }
+
     fn fire<'a>(
         &'a self,
         ctx: &'a NodeCtx,

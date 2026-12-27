@@ -5,11 +5,13 @@
 //! Every engine call here runs in `spawn_forever`: the menu or the row that asked for it may be
 //! gone before the answer arrives, and a task owned by it would be dropped with it.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
+use futures_channel::oneshot;
 use protocol::flow::{KindDescriptor, PacketId};
 use protocol::{
     EngineCall, EngineError, EnginePush, FieldEdit, Intent, MethodChoice, MutateOp, MutateResult, NodeDocument,
@@ -32,6 +34,9 @@ use crate::workspace::WorkspaceStore;
 
 /// When the last response body reached the page, for the e2e budget on opening one.
 const BODY_RECEIVED_KEY: &str = "bodyReceivedMs";
+
+/// The yes to a statement its server keeps at once.
+const KEPT_SUBMIT: &str = "Run and keep";
 
 /// What the `+` can make: one of the two request kinds, or a group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +70,15 @@ pub enum Ask {
         title: String,
         body: String,
         submit: String,
+        on_confirm: Rc<dyn Fn()>,
+    },
+    /// What the run `run_id` waits on: a statement its server keeps at once (record 149). It opens
+    /// on its own after a Run, so Cancel has the focus.
+    Kept {
+        title: String,
+        body: String,
+        submit: String,
+        run_id: String,
         on_confirm: Rc<dyn Fn()>,
     },
     Create {
@@ -115,6 +129,7 @@ impl Ask {
         match self {
             Self::Name { title, .. }
             | Self::Confirm { title, .. }
+            | Self::Kept { title, .. }
             | Self::Create { title, .. }
             | Self::GrpcRequest { title, .. }
             | Self::Example { title, .. }
@@ -417,10 +432,23 @@ impl SessionStore {
                 warnings,
                 cancelled,
                 error,
-            } => self
-                .runs
-                .write()
-                .finish(&run_id, &warnings, cancelled, error.as_ref(), dom::epoch_ms()),
+            } => {
+                self.runs
+                    .write()
+                    .finish(&run_id, &warnings, cancelled, error.as_ref(), dom::epoch_ms());
+                let asked =
+                    matches!(self.ask.peek().as_deref(), Some(Ask::Kept { run_id: asking, .. }) if *asking == run_id);
+                if asked {
+                    self.ask.set(None);
+                }
+            }
+            EnginePush::SqlKept {
+                run_id,
+                connection,
+                statement,
+                server,
+                ..
+            } => self.ask_kept(run_id, &connection, &statement, &server),
             EnginePush::ExternalChange { node_ids } => external_change(workspace, &node_ids),
             EnginePush::GitStatus { status } => workspace.apply_git(Some(status)),
             EnginePush::Degraded { message } => self.degraded.set(Some(message)),
@@ -520,6 +548,34 @@ impl SessionStore {
                 self.runs.write().drop_send(&node_id);
                 self.fail_on(&node_id, error);
             }
+        });
+    }
+
+    /// Asks before `statement` runs, and answers the run that waits. The dialog holds the sender,
+    /// so every way of closing it other than its button is a no.
+    fn ask_kept(self, run_id: String, connection: &str, statement: &str, server: &str) {
+        let (sender, answer) = oneshot::channel::<()>();
+        let sender = RefCell::new(Some(sender));
+        let title = if connection.is_empty() {
+            format!("Run {statement}?")
+        } else {
+            format!("Run {statement} on {connection}?")
+        };
+        self.ask(Ask::Kept {
+            title,
+            body: format!("{server} keeps the change at once. It cannot be rolled back."),
+            submit: KEPT_SUBMIT.to_owned(),
+            run_id: run_id.clone(),
+            on_confirm: Rc::new(move || {
+                if let Some(sender) = sender.take() {
+                    let _ = sender.send(());
+                }
+            }),
+        });
+        spawn_forever(async move {
+            let run = answer.await.is_ok();
+            // A run that ended meanwhile waits for no answer, and its own end is on screen.
+            let _ = bridge::engine::<Value>(EngineCall::SqlKept { run_id, run }).await;
         });
     }
 

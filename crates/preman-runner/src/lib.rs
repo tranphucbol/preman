@@ -71,9 +71,11 @@ pub use preman_grpc::reflection::ReflectionCache;
 pub use preman_http::transport::AbortSignal;
 #[cfg(feature = "engine")]
 pub use run::{
-    RunDraft, RunPorts, RunSelectionArgs, RunSelectionResult, RunThread, ServerReflection,
+    Caller, RunDraft, RunPorts, RunSelectionArgs, RunSelectionResult, RunThread, ServerReflection,
     SqlWrites, kafka_topics, reflect_methods, reflected_message_shape, reflected_message_skeleton,
     run_selection,
 };
 #[cfg(feature = "engine")]
 pub use schema_override::SchemaOverride;
+#[cfg(feature = "engine")]
+pub use sql::{KeptPort, KeptQuestion};

@@ -221,6 +221,12 @@ impl Served {
                     Err(error) => EngineResponse::err(request.id, error),
                 };
             }
+            EngineCall::SqlKept { run_id, run } => {
+                return match self.runs.answer_kept(run_id, *run) {
+                    Ok(()) => EngineResponse::ok(request.id, &serde_json::Value::Null),
+                    Err(error) => EngineResponse::err(request.id, error),
+                };
+            }
             EngineCall::FlowRun { args } => {
                 return match self.flows.start(args) {
                     Ok(run_id) => EngineResponse::ok(request.id, &RunAcknowledgement { run_id }),

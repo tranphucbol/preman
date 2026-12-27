@@ -12,7 +12,7 @@ use preman_api::catalog::{Catalog, NodeKind};
 use preman_api::host::EngineHost;
 use preman_api::selection::EnvironmentChoice;
 use preman_runner::{
-    FAIL_ON_AMBIGUITY, ReflectionCache, RunDraft, RunPorts, RunSelectionArgs, RunSelectionResult, RunThread,
+    Caller, FAIL_ON_AMBIGUITY, ReflectionCache, RunDraft, RunPorts, RunSelectionArgs, RunSelectionResult, RunThread,
     SelectionPort, ServerReflection, SqlWrites,
 };
 use preman_workspace::collections::RunTarget;
@@ -104,6 +104,7 @@ impl LiveRunner {
             } else {
                 SqlWrites::RollBack
             },
+            caller: Caller::Window,
             ..RunSelectionArgs::default()
         })
     }
@@ -221,6 +222,7 @@ impl Runner for LiveRunner {
             bodies: Some(run.bodies()),
             signal: Some(run.signal()),
             streams: run.streams(),
+            kept: run.kept(),
             reflections: Some(Arc::clone(&self.reflections)),
         };
         let result = self.thread.run_selection(&selection, ports).map_err(engine_error)?;
@@ -311,6 +313,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use preman_grpc_fake::{FakeGrpc, FakeOptions, Reflection};
+    use preman_mysql_fake::FakeMysql;
     use protocol::{CatalogNode, EnginePush, RunEvent};
 
     use super::*;
@@ -571,6 +574,197 @@ mod tests {
         assert_eq!(shape.root, "test.echo.ChatMessage");
         let example = runner.reflected_skeleton(REFLECTED, None, None).unwrap();
         assert!(example.starts_with('['), "{example}");
+    }
+
+    const SHOP: &str = "postman/collections/shop";
+    const DROP_ORDERS: &str = "postman/collections/shop/Drop Orders.request.yaml";
+    const ADD_ORDER: &str = "postman/collections/shop/Add Order.request.yaml";
+    const CALL_DROP: &str = "postman/collections/shop/Call Drop.request.yaml";
+    const COMMITTED: &str = "COMMITTED";
+
+    /// A collection of statements against `url`, whose server has a table `orders` and a
+    /// procedure `drop_orders`.
+    fn shop(root: &Path, url: &str) {
+        std::fs::write(
+            root.join(".postman/connections.yaml"),
+            format!("shop:\n  kind: sql\n  url: {url}\n"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join(SHOP).join(".resources")).unwrap();
+        std::fs::write(
+            root.join(SHOP).join(".resources/definition.yaml"),
+            "$kind: collection\nname: shop\n",
+        )
+        .unwrap();
+        for (file, name, query) in [
+            (DROP_ORDERS, "Drop Orders", "DROP TABLE orders"),
+            (ADD_ORDER, "Add Order", "INSERT INTO orders (id) VALUES (1)"),
+            (CALL_DROP, "Call Drop", "CALL drop_orders()"),
+        ] {
+            std::fs::write(
+                root.join(file),
+                format!(
+                    "$kind: sql-request\nname: {name}\nconnection: shop\nquery: {query}\nsettings:\n  mutationsEnabled: true\n"
+                ),
+            )
+            .unwrap();
+        }
+    }
+
+    fn mysql() -> FakeMysql {
+        FakeMysql::start(0, "8.4.13", &["orders"]).unwrap()
+    }
+
+    fn from_editor(node_id: &str) -> RunArgs {
+        let mut args = RunArgs::new(node_id);
+        args.interactive = true;
+        args
+    }
+
+    fn status(seen: &[EnginePush]) -> Option<String> {
+        seen.iter().find_map(|push| match push {
+            EnginePush::RunEvent { event } => serde_json::to_value(event).unwrap()["status"]
+                .as_str()
+                .map(str::to_owned),
+            _ => None,
+        })
+    }
+
+    fn failure(seen: &[EnginePush]) -> Option<String> {
+        seen.iter().find_map(|push| match push {
+            EnginePush::RunEvent {
+                event: RunEvent::ResponseFailure { failure, .. },
+            } => Some(failure.message.clone()),
+            _ => None,
+        })
+    }
+
+    impl Harness {
+        /// Up to the run's question, which is not among what was `seen` before it.
+        fn until_asked(&self) -> (String, String, String) {
+            loop {
+                match self.next() {
+                    EnginePush::SqlKept {
+                        connection,
+                        statement,
+                        server,
+                        ..
+                    } => return (connection, statement, server),
+                    EnginePush::RunDone { error, .. } => panic!("asked nothing: {error:?}"),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn given_a_statement_the_server_keeps_when_the_answer_is_yes_then_it_runs_and_is_committed() {
+        for args in [from_editor(DROP_ORDERS), RunArgs::new(DROP_ORDERS)] {
+            let server = mysql();
+            let harness = Harness::new(|root| shop(root, &server.url()));
+            let run_id = harness.send(args);
+            assert_eq!(
+                harness.until_asked(),
+                ("shop".to_owned(), "DROP TABLE".to_owned(), "MySQL 8.4.13".to_owned())
+            );
+            assert!(!server.statements().iter().any(|it| it.starts_with("DROP")));
+
+            assert_eq!(harness.runs.answer_kept(&run_id, true), Ok(()));
+
+            let seen = harness.until_done();
+            assert_eq!(status(&seen).as_deref(), Some(COMMITTED), "{seen:?}");
+            assert!(server.tables().is_empty());
+            let again = harness.runs.answer_kept(&run_id, true).unwrap_err();
+            assert_eq!(again.message, format!("run {run_id} waits for no answer"));
+        }
+    }
+
+    #[test]
+    fn given_a_statement_the_server_keeps_when_the_answer_is_no_then_it_is_not_sent() {
+        let server = mysql();
+        let harness = Harness::new(|root| shop(root, &server.url()));
+        let run_id = harness.send(from_editor(DROP_ORDERS));
+        harness.until_asked();
+
+        assert_eq!(harness.runs.answer_kept(&run_id, false), Ok(()));
+
+        let seen = harness.until_done();
+        assert_eq!(
+            failure(&seen).as_deref(),
+            Some(
+                "DROP TABLE cannot be rolled back: MySQL 8.4.13 keeps it at once; you chose not to run it, so it was not sent"
+            )
+        );
+        assert!(server.tables().contains_key("orders"));
+        assert!(!server.statements().iter().any(|it| it.starts_with("DROP")));
+    }
+
+    #[test]
+    fn given_an_open_question_when_the_run_is_cancelled_then_it_ends_and_nothing_is_sent() {
+        let server = mysql();
+        let harness = Harness::new(|root| shop(root, &server.url()));
+        let run_id = harness.send(from_editor(DROP_ORDERS));
+        harness.until_asked();
+
+        harness.runs.cancel(&run_id);
+
+        assert_eq!(label(&harness.next()), "done:cancelled");
+        harness
+            .returned
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the run returns");
+        assert!(server.tables().contains_key("orders"));
+    }
+
+    #[test]
+    fn given_a_collection_or_an_agent_when_the_server_keeps_a_statement_then_nobody_is_asked() {
+        let server = mysql();
+        let harness = Harness::new(|root| shop(root, &server.url()));
+        let mut agent = RunArgs::new(DROP_ORDERS);
+        agent.read_only = true;
+        for (args, message) in [
+            (
+                RunArgs::new(SHOP),
+                "DROP TABLE cannot be rolled back: MySQL 8.4.13 keeps it at once; a collection run cannot commit, so run the request on its own, and preman asks first",
+            ),
+            (agent, "the statement changes data, and this request is read-only"),
+        ] {
+            harness.send(args);
+            let seen = harness.until_done();
+            assert!(!seen.iter().any(|push| matches!(push, EnginePush::SqlKept { .. })));
+            let messages: Vec<_> = seen
+                .iter()
+                .filter_map(|push| failure(std::slice::from_ref(push)))
+                .collect();
+            assert!(messages.iter().any(|it| it == message), "{messages:?}");
+        }
+        assert!(!server.statements().iter().any(|it| it.starts_with("DROP")));
+    }
+
+    #[test]
+    fn given_an_ordinary_insert_when_sent_from_the_editor_then_it_waits_for_commit_unasked() {
+        let server = mysql();
+        let harness = Harness::new(|root| shop(root, &server.url()));
+        harness.send(from_editor(ADD_ORDER));
+        let seen = harness.until_done();
+        assert_eq!(status(&seen).as_deref(), Some("OPEN"), "{seen:?}");
+    }
+
+    #[test]
+    fn given_a_call_that_drops_a_table_when_sent_from_the_editor_then_no_rollback_is_offered() {
+        let server = mysql();
+        let harness = Harness::new(|root| shop(root, &server.url()));
+        harness.send(from_editor(CALL_DROP));
+        let seen = harness.until_done();
+        assert_eq!(status(&seen).as_deref(), Some("NOT ROLLED BACK"), "{seen:?}");
+        let Some(EnginePush::RunDone { warnings, .. }) = seen.last() else {
+            panic!("the run did not finish");
+        };
+        assert!(
+            warnings.iter().any(|it| it.starts_with("not rolled back: ")),
+            "{warnings:?}"
+        );
+        assert!(server.tables().is_empty());
     }
 
     #[test]
