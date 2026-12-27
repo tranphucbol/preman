@@ -1,6 +1,14 @@
 //! The part of zod 3 preman's schemas use, written out: objects that pass unknown keys through,
 //! arrays, records, unions, literals, enums and primitives, with zod's issue messages, paths and
 //! order (ADR-013). A schema is a `static` tree of `Schema` values.
+//!
+//! A tree also says what each field is for ([`Field::about`]), which `preman schema` and the JSON
+//! Schemas print (record 151). The check never looks at that.
+
+#[cfg(debug_assertions)]
+use std::collections::HashSet;
+#[cfg(debug_assertions)]
+use std::sync::{Mutex, PoisonError};
 
 use crate::value::{Map, Other, Value};
 
@@ -19,11 +27,100 @@ pub enum Schema {
     Union(&'static [Schema]),
 }
 
+impl Schema {
+    /// The fields of an object; none for anything else.
+    pub fn fields(&self) -> &'static [Field] {
+        match self {
+            Schema::Object(fields) => fields,
+            _ => &[],
+        }
+    }
+
+    /// The object's field `key`.
+    pub fn field(&self, key: &str) -> Option<&'static Field> {
+        self.fields().iter().find(|field| field.key == key)
+    }
+}
+
 #[derive(Debug)]
 pub struct Field {
     pub key: &'static str,
     pub schema: Schema,
     pub presence: Presence,
+    /// What the field is for, in a sentence.
+    pub about: &'static str,
+    /// The values preman knows for a text. The check takes any text.
+    pub values: &'static [&'static str],
+    /// The keys preman knows under a value the check leaves loose.
+    pub known: &'static [Field],
+    /// Nothing reads the field: it is kept as written.
+    pub unread: bool,
+}
+
+impl Field {
+    const fn new(key: &'static str, schema: Schema, presence: Presence) -> Field {
+        Field {
+            key,
+            schema,
+            presence,
+            about: "",
+            values: &[],
+            known: &[],
+            unread: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn about(mut self, about: &'static str) -> Field {
+        self.about = about;
+        self
+    }
+
+    #[must_use]
+    pub const fn values(mut self, values: &'static [&'static str]) -> Field {
+        self.values = values;
+        self
+    }
+
+    #[must_use]
+    pub const fn known(mut self, known: &'static [Field]) -> Field {
+        self.known = known;
+        self
+    }
+
+    #[must_use]
+    pub const fn unread(mut self) -> Field {
+        self.unread = true;
+        self
+    }
+}
+
+/// The fields read so far, by address: what the test that looks for a field nobody reads asks.
+#[cfg(debug_assertions)]
+static READ: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
+
+/// Starts keeping which declared fields are read. Debug builds only.
+#[cfg(debug_assertions)]
+pub fn watch_reads() {
+    READ.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_default();
+}
+
+/// Whether anything read `field` since [`watch_reads`]. Debug builds only.
+#[cfg(debug_assertions)]
+pub fn was_read(field: &'static Field) -> bool {
+    READ.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|read| read.contains(&std::ptr::from_ref(field).addr()))
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn note_read(field: &'static Field) {
+    if let Some(read) = READ.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        read.insert(std::ptr::from_ref(field).addr());
+    }
 }
 
 #[derive(Debug)]
@@ -43,27 +140,15 @@ pub enum Default {
 
 /// `field(key, schema)` is required; see `optional` and `default`.
 pub const fn field(key: &'static str, schema: Schema) -> Field {
-    Field {
-        key,
-        schema,
-        presence: Presence::Required,
-    }
+    Field::new(key, schema, Presence::Required)
 }
 
 pub const fn optional(key: &'static str, schema: Schema) -> Field {
-    Field {
-        key,
-        schema,
-        presence: Presence::Optional,
-    }
+    Field::new(key, schema, Presence::Optional)
 }
 
 pub const fn default(key: &'static str, schema: Schema, value: Default) -> Field {
-    Field {
-        key,
-        schema,
-        presence: Presence::Default(value),
-    }
+    Field::new(key, schema, Presence::Default(value))
 }
 
 /// One zod issue: where, and zod's message.
@@ -248,7 +333,7 @@ fn parse(
             let mut out = Map::new();
             let mut ok = true;
             for f in fields.iter() {
-                let given = input.get(f.key);
+                let given = input.peek(f.key);
                 path.push(f.key.to_string());
                 let result = match (&f.presence, given) {
                     (Presence::Optional, None) => Out::Undefined,
@@ -261,7 +346,7 @@ fn parse(
                 path.pop();
                 match result {
                     Out::Value(v) => out.insert(f.key, v),
-                    Out::Undefined if input.contains_key(f.key) => out.insert(f.key, Value::Null),
+                    Out::Undefined if given.is_some() => out.insert(f.key, Value::Null),
                     Out::Undefined => {}
                     Out::Invalid => ok = false,
                 }
@@ -271,6 +356,8 @@ fn parse(
                     out.insert(k.clone(), v.clone());
                 }
             }
+            #[cfg(debug_assertions)]
+            out.declare(fields);
             if ok {
                 Out::Value(Value::Map(out))
             } else {
@@ -362,5 +449,24 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(keys, ["$kind", "type", "name", "extra"]);
         assert_eq!(out.get("type"), Some(&Value::Str("text".into())));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "\"extra\" is read here, but its check tree does not declare it")]
+    fn given_a_checked_map_when_an_undeclared_key_is_read_then_it_panics() {
+        let value = yaml("{$kind: grpc-request, name: n, extra: 1}", Mode::Strict);
+        let out = safe_parse(&GROUP, &value.unwrap_or(Value::Null)).unwrap_or(Value::Null);
+        let _ = out.clone().get("extra");
+    }
+
+    #[test]
+    fn given_a_checked_map_when_checked_again_and_compared_then_the_first_check_does_not_matter() {
+        let value = yaml("{type: text, code: x, own: 1}", Mode::Strict).unwrap_or(Value::Null);
+        let once = safe_parse(&SCRIPT, &value).unwrap_or(Value::Null);
+        assert_eq!(once, value);
+        assert_eq!(format!("{once:?}"), format!("{value:?}"));
+        static OTHER: Schema = Schema::Object(&[field("own", Schema::Num)]);
+        assert!(safe_parse(&OTHER, &once).is_ok());
     }
 }

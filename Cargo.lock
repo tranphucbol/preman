@@ -5652,6 +5652,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "preman-schema"
+version = "0.1.0"
+dependencies = [
+ "jsonschema",
+ "preman-api",
+ "preman-auth",
+ "preman-connection",
+ "preman-golden",
+ "preman-http",
+ "preman-kafka-fake",
+ "preman-mock",
+ "preman-runner",
+ "preman-scripts",
+ "preman-workspace",
+ "preman-yaml",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "preman-scripts"
 version = "0.1.0"
 dependencies = [

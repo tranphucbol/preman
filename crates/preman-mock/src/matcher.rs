@@ -20,7 +20,7 @@ const HEADER_LIST_SEPARATOR: char = ',';
 const MEDIA_TYPE_END: char = ';';
 /// A saved request `body.type`'s content type, as `preman-http` sends it, for an example whose
 /// headers name none.
-const REQUEST_BODY_TYPES: [(&str, &str); 7] = [
+pub const REQUEST_BODY_TYPES: [(&str, &str); 7] = [
     ("json", "application/json"),
     ("graphql", "application/json"),
     ("text", "text/plain"),

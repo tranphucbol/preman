@@ -27,8 +27,10 @@ use preman_workspace::path;
 use preman_workspace::paths::node_id_for;
 use preman_workspace::request_file::{Protocol, RUNNABLE_KINDS, parse_request_file};
 use preman_workspace::resources::{load_resources, resolve_declared_spec};
+use preman_workspace::schemas::REDIS_REQUEST;
 use preman_workspace::text::{exists, trim};
 use preman_yaml::Value;
+use preman_yaml::check::Field;
 use serde::Serialize;
 
 use preman_redis::classify::{Access, refusal_as_written};
@@ -922,10 +924,9 @@ fn lint_request(entry: &RequestEntry, root: &str, specs: &DeclaredSpecs) -> Vec<
     };
 
     let request = &parsed.request;
-    let auth = request.get("auth");
     match parsed.protocol {
         Protocol::Grpc => {
-            let mut findings = lint_auth(auth, request.get("metadata"));
+            let mut findings = lint_auth(request.get("auth"), request.get("metadata"));
             findings.extend(lint_grpc_schema(request, &entry.file_path, specs));
             let message = request.get("message").and_then(|m| m.get(CONTENT_FIELD));
             if let Some(text) = message.and_then(Value::as_str) {
@@ -935,7 +936,7 @@ fn lint_request(entry: &RequestEntry, root: &str, specs: &DeclaredSpecs) -> Vec<
             findings
         }
         Protocol::Http => {
-            let mut findings = lint_auth(auth, request.get("headers"));
+            let mut findings = lint_auth(request.get("auth"), request.get("headers"));
             findings.extend(lint_body(request, root));
             findings.extend(lint_scripts(request, chain::Protocol::Http));
             findings
@@ -1057,18 +1058,6 @@ fn lint_redis(request: &Value, root: &str) -> Vec<LintFinding> {
 const MAX_COUNT: f64 = 9_007_199_254_740_991.0;
 const SQL_COUNTS: [&str; 2] = ["queryTimeoutMs", "rowLimit"];
 const REDIS_COUNTS: [&str; 1] = ["timeoutMs"];
-const REDIS_KEYS: [&str; 9] = [
-    "$kind",
-    "id",
-    "name",
-    "description",
-    "connection",
-    "command",
-    "settings",
-    "scripts",
-    "order",
-];
-const REDIS_SETTINGS: [&str; 2] = ["timeoutMs", "mutationsEnabled"];
 
 /// Settings that count something and hold a number a run cannot count with. The run goes on
 /// without a word, so lint is the one place that tells.
@@ -1097,7 +1086,8 @@ fn lint_counts(request: &Value, names: &[&str]) -> Vec<LintFinding> {
 /// Keys no Redis request has, such as `url` or `body`: the schema lets them through, and a run
 /// never reads them.
 fn lint_redis_keys(request: &Value) -> Vec<LintFinding> {
-    let unknown = |value: Option<&Value>, known: &[&str], prefix: &str| {
+    let unknown = |value: Option<&Value>, fields: &'static [Field], prefix: &str| {
+        let known: Vec<&str> = fields.iter().map(|field| field.key).collect();
         value
             .and_then(Value::as_map)
             .into_iter()
@@ -1114,10 +1104,12 @@ fn lint_redis_keys(request: &Value) -> Vec<LintFinding> {
             })
             .collect::<Vec<_>>()
     };
-    let mut findings = unknown(Some(request), &REDIS_KEYS, "");
+    let mut findings = unknown(Some(request), REDIS_REQUEST.fields(), "");
     findings.extend(unknown(
         request.get("settings"),
-        &REDIS_SETTINGS,
+        REDIS_REQUEST
+            .field("settings")
+            .map_or(&[], |settings| settings.schema.fields()),
         "settings.",
     ));
     findings

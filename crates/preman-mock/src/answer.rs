@@ -49,7 +49,7 @@ const DROPPED_EXAMPLE_HEADERS: [&str; 4] = [
     "connection",
 ];
 /// A saved `body.type`'s content type, for an example whose headers name none.
-const BODY_TYPES: [(&str, &str); 4] = [
+pub const BODY_TYPES: [(&str, &str); 4] = [
     ("json", JSON_TYPE),
     ("xml", "application/xml"),
     ("html", "text/html; charset=utf-8"),

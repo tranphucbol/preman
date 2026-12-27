@@ -1,6 +1,9 @@
 //! A JS value as `Document#toJS()` builds it, and the parts of JS object semantics that reach
 //! preman's output: property order and `String(n)`.
 
+#[cfg(debug_assertions)]
+use crate::check::{Field, note_read};
+
 /// What a YAML node turns into in JS. `Other` stands for the objects that are neither a plain
 /// object nor an array, which zod tells apart only by their parsed type.
 #[derive(Clone, Debug, PartialEq)]
@@ -24,67 +27,120 @@ pub enum Other {
 }
 
 /// A plain JS object: one value per key, a repeated key overwriting in place.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Map(Vec<(String, Value)>);
+#[derive(Clone, Default)]
+pub struct Map {
+    entries: Vec<(String, Value)>,
+    /// The fields of the check tree this map passed. Debug builds only: a read of any other key
+    /// panics, so no reader uses a field its tree does not describe (record 151).
+    #[cfg(debug_assertions)]
+    declared: Option<&'static [Field]>,
+}
+
+#[cfg(not(debug_assertions))]
+const _: () = assert!(size_of::<Map>() == size_of::<Vec<(String, Value)>>());
+
+impl PartialEq for Map {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+    }
+}
+
+/// As `derive` writes it for the entries alone, so a debug and a release build print the same.
+impl std::fmt::Debug for Map {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Map").field(&self.entries).finish()
+    }
+}
 
 impl Map {
     pub fn new() -> Self {
         Self::default()
     }
 
+    #[cfg_attr(debug_assertions, track_caller)]
     pub fn get(&self, key: &str) -> Option<&Value> {
-        self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+        #[cfg(debug_assertions)]
+        self.check_declared(key);
+        self.peek(key)
     }
 
+    #[cfg_attr(debug_assertions, track_caller)]
     pub fn contains_key(&self, key: &str) -> bool {
-        self.0.iter().any(|(k, _)| k == key)
+        self.get(key).is_some()
+    }
+
+    /// [`Map::get`] for the check itself, which may be given a map that passed another tree.
+    pub(crate) fn peek(&self, key: &str) -> Option<&Value> {
+        self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn declare(&mut self, fields: &'static [Field]) {
+        self.declared = Some(fields);
+    }
+
+    #[cfg(debug_assertions)]
+    #[track_caller]
+    fn check_declared(&self, key: &str) {
+        let Some(fields) = self.declared else {
+            return;
+        };
+        match fields.iter().find(|field| field.key == key) {
+            Some(field) => note_read(field),
+            None => panic!("\"{key}\" is read here, but its check tree does not declare it"),
+        }
     }
 
     /// `object[key] = value`.
     pub fn insert(&mut self, key: impl Into<String>, value: Value) {
         let key = key.into();
-        match self.0.iter_mut().find(|(k, _)| *k == key) {
+        match self.entries.iter_mut().find(|(k, _)| *k == key) {
             Some(slot) => slot.1 = value,
-            None => self.0.push((key, value)),
+            None => self.entries.push((key, value)),
         }
     }
 
     pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
-        self.0.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v)
+        self.entries
+            .iter_mut()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v)
     }
 
     /// `delete object[key]`.
     pub fn remove(&mut self, key: &str) -> Option<Value> {
-        let at = self.0.iter().position(|(k, _)| k == key)?;
-        Some(self.0.remove(at).1)
+        let at = self.entries.iter().position(|(k, _)| k == key)?;
+        Some(self.entries.remove(at).1)
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.entries.is_empty()
     }
 
     /// The keys in the order JS enumerates them: array indexes ascending, then the rest in
     /// insertion order.
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
         let mut indexed: Vec<(u32, usize)> = self
-            .0
+            .entries
             .iter()
             .enumerate()
             .filter_map(|(i, (k, _))| array_index(k).map(|n| (n, i)))
             .collect();
         indexed.sort_unstable();
         let named = self
-            .0
+            .entries
             .iter()
             .enumerate()
             .filter(|(_, (k, _))| array_index(k).is_none())
             .map(|(i, _)| i);
         let order: Vec<usize> = indexed.into_iter().map(|(_, i)| i).chain(named).collect();
-        order.into_iter().map(|i| (&self.0[i].0, &self.0[i].1))
+        order
+            .into_iter()
+            .map(|i| (&self.entries[i].0, &self.entries[i].1))
     }
 }
 
@@ -109,6 +165,7 @@ pub fn array_index(key: &str) -> Option<u32> {
 }
 
 impl Value {
+    #[cfg_attr(debug_assertions, track_caller)]
     pub fn get(&self, key: &str) -> Option<&Value> {
         match self {
             Value::Map(map) => map.get(key),
