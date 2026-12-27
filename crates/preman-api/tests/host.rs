@@ -102,7 +102,12 @@ fn given_every_fixture_request_when_read_node_then_it_matches_the_typescript_doc
             .iter()
             .position(|row| row["nodeId"] == expected["nodeId"])
         {
-            for (at, value) in known.remove(at)["replaced"].as_object().unwrap() {
+            let row = known.remove(at);
+            let replaced = row["replaced"]
+                .as_object()
+                .filter(|replaced| !replaced.is_empty())
+                .unwrap_or_else(|| panic!("a known difference replaces nothing: {row}"));
+            for (at, value) in replaced {
                 let old = expected.pointer_mut(at).unwrap();
                 assert_ne!(old, value, "{at} no longer differs");
                 *old = value.clone();

@@ -201,7 +201,11 @@ fn apply_known_diffs(recorded: &mut [Value]) -> Result<(), Failure> {
             .iter_mut()
             .find(|record| record["name"] == *name)
             .ok_or_else(|| format!("a known difference names no recorded scenario: {name}"))?;
-        for (at, value) in known["replaced"].as_object().into_iter().flatten() {
+        let replaced = known["replaced"]
+            .as_object()
+            .filter(|replaced| !replaced.is_empty())
+            .ok_or_else(|| format!("{name}: a known difference replaces nothing"))?;
+        for (at, value) in replaced {
             let old = record
                 .pointer_mut(at)
                 .ok_or_else(|| format!("{name}: nothing was recorded at {at}"))?;
