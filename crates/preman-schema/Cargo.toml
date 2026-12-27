@@ -1,0 +1,30 @@
+[package]
+name = "preman-schema"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The YAML files of a workspace, each with its fields, an example and a JSON Schema, all from the trees that check them (record 151)"
+
+[dependencies]
+preman-workspace.workspace = true
+preman-yaml.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+
+[dev-dependencies]
+preman-api.workspace = true
+preman-auth.workspace = true
+preman-connection.workspace = true
+preman-golden.workspace = true
+preman-http.workspace = true
+preman-kafka-fake.workspace = true
+preman-mock.workspace = true
+preman-runner.workspace = true
+preman-scripts.workspace = true
+tempfile.workspace = true
+# What the Validate block uses already.
+jsonschema = { version = "0.64", default-features = false }
+
+[lints]
+workspace = true
