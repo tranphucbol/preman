@@ -3,14 +3,16 @@
 //! touched: a path written by hand may name a folder that holds more.
 
 use preman_errors::PremanError;
+use preman_workspace::discover::find_workspace;
 use preman_workspace::messages::{MESSAGES_KEY, free_messages_folder, message_files};
 use preman_workspace::path;
-use preman_workspace::paths::RESOURCES_DIR;
+use preman_workspace::paths::{RESOURCES_DIR, collections_dir_for};
 use preman_workspace::request_file::WEBSOCKET_KIND;
 use preman_yaml::Value;
 
-use super::{exists, io_error, is_request_file, is_within, mkdir_p, read_dir, rename_path};
-use super::{read_document, set_field, to_js};
+use super::journal::Journal;
+use super::{exists, io_error, is_request_file, is_within, read_dir, usage};
+use super::{read_document, set_field, to_js, validate_request};
 
 /// The request's own `messages`, when it is a WebSocket request that names a folder.
 fn named(text: &str) -> Option<String> {
@@ -27,28 +29,82 @@ fn folder(dir: &str, named: &str) -> String {
     path::join(&[dir, named])
 }
 
-/// Whether the folder is this request's alone: beside it under `.resources`, and no other request
-/// there names it. Anything else is shared, and stays where it is.
-fn is_own(request: &str, messages: &str) -> Result<bool, PremanError> {
-    let dir = path::dirname(request);
-    let resources = path::join(&[&dir, RESOURCES_DIR]);
-    if !is_within(&resources, messages) || path::relative(&resources, messages).is_empty() {
-        return Ok(false);
+/// The messages folder another request of the workspace names.
+enum Uses {
+    Nothing,
+    Folder(String),
+    /// The file does not read, so it may name any.
+    Unknown,
+}
+
+fn uses_of(file: &str) -> Uses {
+    let Ok(text) = read_document(file) else {
+        return Uses::Unknown;
+    };
+    let document = to_js(&text);
+    match document.get("$kind") {
+        Some(Value::Str(kind)) if kind != WEBSOCKET_KIND => return Uses::Nothing,
+        _ => {}
     }
-    for (name, kind) in read_dir(&dir)? {
-        let other = path::join(&[&dir, &name]);
-        if !kind.is_file() || !is_request_file(&other) || other == request {
+    match document.get(MESSAGES_KEY) {
+        None | Some(Value::Null) => Uses::Nothing,
+        Some(Value::Str(named)) if named.is_empty() => Uses::Nothing,
+        Some(Value::Str(named)) => Uses::Folder(folder(&path::dirname(file), named)),
+        Some(_) => Uses::Unknown,
+    }
+}
+
+fn requests_under(dir: &str, out: &mut Vec<String>) -> Result<(), PremanError> {
+    for (name, kind) in read_dir(dir)? {
+        let full = path::join(&[dir, &name]);
+        if name.starts_with('.') {
             continue;
         }
-        let shared = read_document(&other)
-            .ok()
-            .and_then(|text| named(&text))
-            .is_some_and(|theirs| path::relative(&folder(&dir, &theirs), messages).is_empty());
-        if shared {
-            return Ok(false);
+        if kind.is_dir() {
+            requests_under(&full, out)?;
+        } else if is_request_file(&full) {
+            out.push(full);
         }
     }
-    Ok(true)
+    Ok(())
+}
+
+/// Every request of the workspace `node` is in, but the ones at or under `node`. `None` when they
+/// cannot all be found.
+fn others(node: &str) -> Option<Vec<String>> {
+    let workspace = find_workspace(&path::dirname(node))?;
+    let mut all = Vec::new();
+    requests_under(&collections_dir_for(&workspace.root), &mut all).ok()?;
+    all.retain(|file| !is_within(node, file));
+    Some(all)
+}
+
+/// Whether `child` is `parent` or inside it, links and the case of a name included.
+fn holds(parent: &str, child: &str) -> bool {
+    is_within(parent, child)
+        || match (std::fs::canonicalize(parent), std::fs::canonicalize(child)) {
+            (Ok(parent), Ok(child)) => child.starts_with(parent),
+            _ => false,
+        }
+}
+
+fn is_same(one: &str, other: &str) -> bool {
+    holds(one, other) && holds(other, one)
+}
+
+/// Whether the folder is this request's alone: beside it under `.resources`, and no other request of
+/// the workspace names it. A folder that may be shared is not: its messages are never taken away.
+fn is_own(request: &str, messages: &str) -> bool {
+    let resources = path::join(&[&path::dirname(request), RESOURCES_DIR]);
+    is_within(&resources, messages)
+        && !path::relative(&resources, messages).is_empty()
+        && others(request).is_some_and(|others| {
+            others.iter().all(|other| match uses_of(other) {
+                Uses::Nothing => true,
+                Uses::Folder(theirs) => !is_same(&theirs, messages),
+                Uses::Unknown => false,
+            })
+        })
 }
 
 /// Empties out a folder whose messages are gone, and the request's folder above it.
@@ -58,53 +114,82 @@ fn remove_if_empty(messages: &str) {
         std::fs::remove_dir(messages).and_then(|()| std::fs::remove_dir(path::dirname(messages)));
 }
 
-/// Gives each message to `each` with the place it gets beside `file`, and names that folder.
-fn placed(
-    text: &str,
-    messages: &str,
-    file: &str,
-    each: impl Fn(&str, &str) -> Result<(), PremanError>,
-) -> Result<String, PremanError> {
-    let next = free_messages_folder(file)?;
-    let to = folder(&path::dirname(file), &next);
-    mkdir_p(&to)?;
-    for message in message_files(messages)? {
-        each(&message, &path::join(&[&to, &path::basename(&message)]))?;
+/// The messages of one request on their way to a folder beside `file`.
+pub(super) struct Transfer {
+    from: String,
+    to: String,
+}
+
+impl Transfer {
+    /// The transfer, and the request's text once it names the new folder. Nothing is touched yet.
+    fn plan(text: &str, from: String, file: &str) -> Result<(String, Self), PremanError> {
+        let next = free_messages_folder(file)?;
+        let to = folder(&path::dirname(file), &next);
+        let text = set_field(text, MESSAGES_KEY, Value::Str(next))?;
+        Ok((text, Self { from, to }))
     }
-    set_field(text, MESSAGES_KEY, Value::Str(next))
+
+    fn each(
+        &self,
+        journal: &mut Journal,
+        step: impl Fn(&mut Journal, &str, &str) -> Result<(), PremanError>,
+    ) -> Result<(), PremanError> {
+        journal.make_dir(&self.to)?;
+        for message in message_files(&self.from)? {
+            let to = path::join(&[&self.to, &path::basename(&message)]);
+            step(journal, &message, &to)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn copy(&self, journal: &mut Journal) -> Result<(), PremanError> {
+        self.each(journal, Journal::copy)
+    }
+
+    pub(super) fn carry(&self, journal: &mut Journal) -> Result<(), PremanError> {
+        self.each(journal, Journal::rename)
+    }
+
+    /// Removes the folder a carry left behind.
+    pub(super) fn tidy(&self) {
+        remove_if_empty(&self.from);
+    }
 }
 
 /// The text of a copy at `file` of the request at `source`, with messages of its own: two requests on
 /// one folder would edit each other's.
-pub(super) fn copied(source: &str, text: &str, file: &str) -> Result<String, PremanError> {
-    let Some(named) = named(text) else {
-        return Ok(text.to_owned());
+pub(super) fn copied(
+    source: &str,
+    text: &str,
+    file: &str,
+) -> Result<(String, Option<Transfer>), PremanError> {
+    let messages = named(text)
+        .map(|named| folder(&path::dirname(source), &named))
+        .filter(|messages| exists(messages));
+    let Some(messages) = messages else {
+        return Ok((text.to_owned(), None));
     };
-    let messages = folder(&path::dirname(source), &named);
-    if !exists(&messages) {
-        return Ok(text.to_owned());
-    }
-    placed(text, &messages, file, |from, to| {
-        std::fs::copy(from, to)
-            .map(drop)
-            .map_err(|e| io_error(&e, "copy", from))
-    })
+    let (text, transfer) = Transfer::plan(text, messages, file)?;
+    Ok((text, Some(transfer)))
 }
 
-/// The text of a request that moved from `was` to `file`: its own messages come along, a shared
+/// The text of a request that moves from `was` to `file`: its own messages come along, a shared
 /// folder is named from the new place.
-pub(super) fn carried(was: &str, text: &str, file: &str) -> Result<String, PremanError> {
+pub(super) fn carried(
+    was: &str,
+    text: &str,
+    file: &str,
+) -> Result<(String, Option<Transfer>), PremanError> {
     let (from, to) = (path::dirname(was), path::dirname(file));
     let Some(named) = named(text) else {
-        return Ok(text.to_owned());
+        return Ok((text.to_owned(), None));
     };
     let messages = folder(&from, &named);
-    if path::relative(&from, &to).is_empty() || !exists(&messages) || !is_own(was, &messages)? {
-        return rebased(text, &from, &to, None);
+    if path::relative(&from, &to).is_empty() || !exists(&messages) || !is_own(was, &messages) {
+        return Ok((rebased(text, &from, &to, None)?, None));
     }
-    let text = placed(text, &messages, file, rename_path)?;
-    remove_if_empty(&messages);
-    Ok(text)
+    let (text, transfer) = Transfer::plan(text, messages, file)?;
+    Ok((text, Some(transfer)))
 }
 
 /// `messages` from the request's new folder. One inside `moved_group` moved with the request.
@@ -129,19 +214,97 @@ pub(super) fn rebased(
     )
 }
 
-/// Removes the messages only the request at `target` has. A request that does not parse says nothing
-/// about its messages, so they stay.
-pub(super) fn delete_of(target: &str) -> Result<(), PremanError> {
-    let Some(named) = read_document(target).ok().and_then(|text| named(&text)) else {
+/// The requests outside `group` that name a messages folder inside it, with the text that names it
+/// once the group is at `next`.
+pub(super) fn followers(group: &str, next: &str) -> Result<Vec<(String, String)>, PremanError> {
+    let mut out = Vec::new();
+    if !holds_messages(group)? {
+        return Ok(out);
+    }
+    for file in others(group).unwrap_or_default() {
+        let Uses::Folder(messages) = uses_of(&file) else {
+            continue;
+        };
+        if !is_within(group, &messages) {
+            continue;
+        }
+        let moved = path::join(&[next, &path::relative(group, &messages)]);
+        let named = path::relative(&path::dirname(&file), &moved);
+        let text = set_field(&read_document(&file)?, MESSAGES_KEY, Value::Str(named))?;
+        // One that does not validate could not run before the move either.
+        if validate_request(&file, &text).is_ok() {
+            out.push((file, text));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a message file is anywhere in the directory, the hidden folders included.
+fn holds_messages(dir: &str) -> Result<bool, PremanError> {
+    if !message_files(dir)?.is_empty() {
+        return Ok(true);
+    }
+    for (name, kind) in read_dir(dir)? {
+        if kind.is_dir() && holds_messages(&path::join(&[dir, &name]))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Refuses to delete a group whose saved messages a request outside it may send.
+pub(super) fn refuse_if_used_outside(group: &str) -> Result<(), PremanError> {
+    if !holds_messages(group)? {
         return Ok(());
+    }
+    let name = path::basename(group);
+    let Some(others) = others(group) else {
+        return Err(usage(
+            format!("{name} holds saved messages, and who else sends them is not known"),
+            ["the other requests of the workspace could not be listed"],
+        ));
+    };
+    let users: Vec<String> = others
+        .iter()
+        .filter_map(|file| match uses_of(file) {
+            Uses::Folder(messages) if holds(group, &messages) => {
+                Some(format!("{file} sends messages saved in it"))
+            }
+            Uses::Unknown => Some(format!("{file} does not read, so it may send them")),
+            _ => None,
+        })
+        .collect();
+    if users.is_empty() {
+        return Ok(());
+    }
+    Err(usage(
+        format!("{name} holds saved messages that a request outside it may send"),
+        users.into_iter().chain([
+            "duplicate such a request to give the copy messages of its own, or correct the file"
+                .to_owned(),
+        ]),
+    ))
+}
+
+/// The message files only the request at `target` has. A request that does not parse says nothing
+/// about its messages, so they stay.
+pub(super) fn own_files(target: &str) -> Result<Vec<String>, PremanError> {
+    let Some(named) = read_document(target).ok().and_then(|text| named(&text)) else {
+        return Ok(Vec::new());
     };
     let messages = folder(&path::dirname(target), &named);
-    if !exists(&messages) || !is_own(target, &messages)? {
-        return Ok(());
+    if !exists(&messages) || !is_own(target, &messages) {
+        return Ok(Vec::new());
     }
-    for message in message_files(&messages)? {
-        std::fs::remove_file(&message).map_err(|e| io_error(&e, "unlink", &message))?;
+    message_files(&messages)
+}
+
+pub(super) fn delete(files: &[String]) -> Result<(), PremanError> {
+    for file in files {
+        std::fs::remove_file(file).map_err(|e| io_error(&e, "unlink", file))?;
     }
-    remove_if_empty(&messages);
+    if let Some(file) = files.first() {
+        remove_if_empty(&path::dirname(file));
+    }
     Ok(())
 }
