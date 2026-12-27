@@ -47,7 +47,7 @@ Where Postman recorded the path to the `.proto` it was built from, the migration
 exactly as recorded and lists it in `.postman/resources.yaml`, so on the machine that authored
 the request it runs against the live file, which is the better source anyway. Where it did not, or
 where the file is not on this machine, the request is still written and says which `.proto` it wants
-when you run it. Request kinds `preman` cannot run, websockets among them, are skipped and named one
+when you run it. Request kinds the migration does not convert, WebSocket among them, are skipped and named one
 line each, so it is clear what stayed behind.
 
 When gRPC requests were migrated, the report ends with the way to a `.proto`: try one with

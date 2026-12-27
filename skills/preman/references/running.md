@@ -21,7 +21,7 @@ preman run "Orders/Get Order" -e LOCAL --no-save
 - A request is named by its path in `preman list`, by a name only it has, or by its file. When several match, preman
   sends nothing, lists them and exits `1`: run it again with one line of that list. Without a selector it lists all.
 - `-e` may be left out when there is one environment. `--var key=value` wins over it.
-- `--url` replaces the target of an HTTP or gRPC request. **SQL, Kafka and Redis ignore it** and go to their connection.
+- `--url` replaces the target of an HTTP, gRPC or WebSocket request. **SQL, Kafka and Redis ignore it** and go to their connection.
 - `-v` adds headers, bodies and script logs, `--json` prints the run as one object. Both show tokens.
 - `--no-save` keeps what scripts set out of the environment file.
 - `--timeout-request 5000` limits one call, ten minutes by default.
@@ -61,13 +61,13 @@ Reporters are `cli`, `json` and `junit`. Only one may print; give the others a f
 
 ## Exit codes
 
-| Code | Means                                                                                              |
-| ---- | -------------------------------------------------------------------------------------------------- |
-| `0`  | it worked, and every test passed                                                                   |
-| `1`  | a file, a variable, a selector or a script is wrong; usually nothing was sent                      |
-| `2`  | no answer: connection, TLS, timeout, a gRPC status other than `OK`, a Kafka read that kept nothing |
-| `3`  | the server said no: HTTP outside 2xx, a gRPC `return_code`, a SQL or Redis error, a refused write  |
-| `4`  | the call worked and a `pm.test` failed                                                             |
+| Code | Means                                                                                                                                |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `0`  | it worked, and every test passed                                                                                                     |
+| `1`  | a file, a variable, a selector or a script is wrong; usually nothing was sent                                                        |
+| `2`  | no answer: connection, TLS, timeout, a gRPC status other than `OK`, a Kafka read that kept nothing, a WebSocket lost without a close |
+| `3`  | the server said no: HTTP outside 2xx, a gRPC `return_code`, a SQL or Redis error, a refused write, a WebSocket closed for a fault    |
+| `4`  | the call worked and a `pm.test` failed                                                                                               |
 
 A group or a flow ends with the worst of its requests, in the order 1, 2, 3, 4.
 
@@ -96,7 +96,7 @@ preman copy "Orders/Create Order" -e LOCAL --var api_version=v1
 
 It sends nothing and prints the command **with every value in clear**, and lists which values it filled in. Scripts do
 not run, so a signature they add is missing. A `{{name}}` left in a header or body has no value: a run fails on it unless a
-script sets it. SQL, Kafka and Redis have no such command.
+script sets it. SQL, Kafka, Redis and WebSocket have no such command.
 
 ## Bringing a Postman workspace over
 

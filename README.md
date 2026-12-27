@@ -6,7 +6,7 @@
 
 **A lightweight API client that keeps your requests in Git**
 
-Send gRPC, HTTP, Kafka, SQL and Redis requests from a desktop app or the terminal. Requests, environments
+Send gRPC, HTTP, WebSocket, Kafka, SQL and Redis requests from a desktop app or the terminal. Requests, environments
 and tests are plain files in your repository, so you share them with a commit and review them in a
 pull request. It needs no server and no account.
 
@@ -35,7 +35,7 @@ does the rest: history, branches and review. There is nothing to host and nothin
 ## Features
 
 - [gRPC](docs/guide/protos.md), unary and streaming, from a `.proto` or server reflection
-- [HTTP](docs/guide/cli.md#what-runs), Kafka, and [SQL](docs/guide/sql.md) on MySQL, TiDB,
+- [HTTP](docs/guide/cli.md#what-runs), [WebSocket](docs/guide/websocket.md) from the terminal, Kafka, and [SQL](docs/guide/sql.md) on MySQL, TiDB,
   Postgres and SQLite, and [Redis](docs/guide/redis.md)
 - [Saved connections](docs/guide/connections.md) for databases, Kafka clusters and Redis servers, shared by the
   requests that name them
@@ -132,6 +132,7 @@ changes only the value you touched, so comments and formatting in the YAML stay 
 - [Saved connections](docs/guide/connections.md): databases, Kafka clusters and Redis servers, and testing them.
 - [Querying a database](docs/guide/sql.md): connections, SQL requests and transactions.
 - [Sending a Redis command](docs/guide/redis.md): one command, its reply, and allowing writes.
+- [Talking to a WebSocket](docs/guide/websocket.md): saved messages, when a run ends, and its tests.
 - [The skill for coding agents](docs/guide/skill.md): teaching Claude Code, Codex, Cursor or OpenCode to write requests.
 
 **The desktop app**

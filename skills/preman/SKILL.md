@@ -1,14 +1,14 @@
 ---
 name: preman
-description: Write, check and run preman workspaces, which keep API requests as Postman YAML files under postman/ in a repository. Covers HTTP, gRPC, SQL (MySQL, MariaDB, TiDB, Postgres, SQLite), Kafka and Redis requests, saved connections, test and signing scripts, flows that chain requests, and a local mock server. Use when asked to create, add or sync requests for an API, service, proto, topic, table or cache; to chain requests into a .flow; to mock an API or write example responses; to write or fix a .request.yaml, .example.yaml, definition.yaml, environment or .postman/connections.yaml file; to run or check requests with the preman command; or to turn a curl or grpcurl command into a request or back. Reads the contract from the source, shows a plan before it writes, and sends nothing without approval.
+description: Write, check and run preman workspaces, which keep API requests as Postman YAML files under postman/ in a repository. Covers HTTP, gRPC, SQL (MySQL, MariaDB, TiDB, Postgres, SQLite), Kafka, Redis and WebSocket requests, saved connections, test and signing scripts, flows that chain requests, and a local mock server. Use when asked to create, add or sync requests for an API, service, proto, topic, table or cache; to chain requests into a .flow; to mock an API or write example responses; to write or fix a .request.yaml, .example.yaml, definition.yaml, environment or .postman/connections.yaml file; to run or check requests with the preman command; or to turn a curl or grpcurl command into a request or back. Reads the contract from the source, shows a plan before it writes, and sends nothing without approval.
 license: GPL-3.0-or-later
 ---
 
 # preman
 
 preman runs requests that live as files: Postman's Local View YAML under `postman/`, with
-preman's own settings under `.postman/`. Write and update those files from what the repository
-says about its API, and check them with the `preman` command.
+preman's own settings under `.postman/`. Write those files from what the repository says about
+its API, and check them with the `preman` command.
 
 ## Read only what the work needs
 
@@ -22,6 +22,7 @@ which field, and how to verify. Then read the row of the work.
 | MySQL, TiDB, Postgres, SQLite  | `<Name>.request.yaml`  | [sql.md](references/sql.md)                                     | `preman lint --strict`  |
 | Kafka, publish and read        | `<Name>.request.yaml`  | [kafka.md](references/kafka.md)                                 | `preman lint --strict`  |
 | Redis                          | `<Name>.request.yaml`  | [redis.md](references/redis.md)                                 | `preman lint --strict`  |
+| WebSocket                      | `<Name>.request.yaml`  | [websocket.md](references/websocket.md)                         | `preman lint --strict`  |
 | Saved connections              | `connections.yaml`     | [connections.md](references/connections.md)                     | `preman connections`    |
 | A `{{variable}}` or a secret   | `*.environment.yaml`   | [variables-and-secrets.md](references/variables-and-secrets.md) | compare names by hand   |
 | Tests and pre-request scripts  | inside the request     | [scripts.md](references/scripts.md)                             | `preman lint --strict`  |
@@ -30,9 +31,9 @@ which field, and how to verify. Then read the row of the work.
 | Run, data rows, reports, curl  | none                   | [running.md](references/running.md)                             | `preman list`           |
 | preman's MCP tools are offered | drafts in the app      | [mcp.md](references/mcp.md)                                     | `lint_flow`, `read_tab` |
 
-`preman schema <type>` has every field of a YAML file: `http`, `grpc`, `kafka`, `sql`, `redis`, `collection`, `connections`
+`preman schema <type>` has every field of a YAML file: `http`, `grpc`, `kafka`, `websocket`, `collection`
 and more; for a flow's blocks, `preman flow kinds --json`. Look there before you write a field no example here has. `preman --help`, and `--help` after `flow`, `mock`,
-`connections` or `schema`, describe the version installed here. When one of them and this skill disagree, the command is right.
+`connections` or `schema`, describe the installed version. When one disagrees with this skill, the command is right.
 
 ## What a command does to the world
 
@@ -47,7 +48,7 @@ and more; for a flow's blocks, `preman flow kinds --json`. Look there before you
 | `preman connections add`, `edit`, `rename`, `delete`                                    | Changes the connections file. Part of the plan                         |
 
 A flow is written as a file by hand: no command creates one. The canvas, and MCP, need the desktop
-app open. SQL, Kafka and Redis have no mock: without a server, only their files can be checked.
+app open. SQL, Kafka, Redis and WebSocket have no mock: without a server, only check their files.
 
 ## Rules
 
@@ -76,7 +77,7 @@ app open. SQL, Kafka and Redis have no mock: without a server, only their files 
 
 ```text
 .postman/resources.yaml                               the .proto files requests use
-.postman/connections.yaml                             saved databases, Kafka clusters, Redis servers
+.postman/connections.yaml                             saved databases, Kafka and Redis servers
 .postman/preman.yaml                                  preman's own settings; only when one is needed
 postman/environments/LOCAL.environment.yaml           shared values, committed
 postman/collections/<Collection>/.resources/definition.yaml

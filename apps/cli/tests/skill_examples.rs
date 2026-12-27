@@ -180,6 +180,7 @@ fn given_every_example_file_when_checked_as_one_workspace_then_preman_accepts_th
         "sql-request",
         "redis-request",
         "kafka-request",
+        "websocket-request",
     ] {
         assert!(list.contains(kind), "no {kind} in\n{list}");
     }

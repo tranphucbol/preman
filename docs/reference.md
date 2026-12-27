@@ -243,7 +243,7 @@ payment  5 requests
 
 ✓ payment/Ping              OK / OK 3ms 1/1 tests
 ✓ payment/Echo              OK / OK 2ms 2/2 tests
-- payment/Legacy Socket     skipped: websocket-request is not supported yet
+- payment/Legacy Socket     skipped: socket.io-request is not supported yet
 ✗ payment/Descriptor Only   UNIMPLEMENTED 3ms
 ✓ payment/nested/Deep Echo  OK / OK 4ms
 
@@ -554,7 +554,7 @@ What is not:
 
 - The `.proto` files themselves are never copied. The request points at where Postman said the file
   is; a copy would be a snapshot going stale behind a request that claims to be built from it.
-- Request kinds with no runner, such as websockets, are skipped. Every skipped item is printed by its
+- Request kinds the migration does not convert, WebSocket and Socket.IO among them, are skipped. Every skipped item is printed by its
   full path.
 - Monitors, mocks, APIs, and specifications are not migrated.
 
@@ -1046,12 +1046,17 @@ be reached at the address the cluster announces, and `3` when the nodes send the
 five times or back to a node that has already answered it. A command that keeps the connection open,
 such as `SUBSCRIBE`, and a second command in one request are `1`.
 
+A WebSocket request uses `2` when it cannot connect, the connection is lost without a close frame, the
+server sends what cannot be taken, or a message was not sent before the end; and `3` when the server
+refuses the handshake or closes with a code other than 1000, 1001 or none. A run that ends by its own limit is
+`0`. See [Talking to a WebSocket](guide/websocket.md#exit-codes).
+
 `import` uses only `0` and `1`. A refused paste, an unfenced one, an unknown format, a missing or
 ambiguous `--into`, and a workspace with no collection are all `1`. Nothing is written on a `1`.
 
 `copy` uses only `0` and `1`, and for a stronger reason: it never sends, so there is no transport
 outcome for a `2`, `3` or `4` to describe. An ambiguous selector, a group selector, a request kind
-with no runner, an unresolved `{{token}}`, and a method whose schema will not load are all `1`.
+with no such command, an unresolved `{{token}}`, and a method whose schema will not load are all `1`.
 
 `flow run` uses all five, for the worst outcome of any node: `1` when the flow cannot be read or
 does not wire, a node is stuck on an input nothing will feed, or a loop reached `--max-loop`; `2` a transport failure, which
@@ -1552,11 +1557,11 @@ from Postman, which leaves an unknown token unchanged, so unresolved braces neve
 Scripts run in a QuickJS sandbox embedded in preman
 ([record 070](decisions/070-scripts-run-in-quickjs-on-bundled-library-builds.md)), in this order:
 
-| Request event type                                       | When it runs                   |
-| -------------------------------------------------------- | ------------------------------ |
-| `beforeInvoke`, `prerequest`, `pre-request`              | Before the request             |
-| `onMessage`                                              | Once per received gRPC message |
-| `afterResponse`, `test`, `postResponse`, `post-response` | After the response             |
+| Request event type                                       | When it runs                                |
+| -------------------------------------------------------- | ------------------------------------------- |
+| `beforeInvoke`, `prerequest`, `pre-request`              | Before the request                          |
+| `onMessage`                                              | Once per received gRPC or WebSocket message |
+| `afterResponse`, `test`, `postResponse`, `post-response` | After the response                          |
 
 ### Collection and folder scripts
 
@@ -1566,13 +1571,16 @@ request inherits them — including when that request is run on its own, not as 
 Above the request level the event type must be prefixed with the protocol it applies to, because a
 group usually holds both gRPC and HTTP requests:
 
-| Group event type     | Equivalent request event |
-| -------------------- | ------------------------ |
-| `grpc:beforeInvoke`  | `beforeInvoke`           |
-| `grpc:onMessage`     | `onMessage`              |
-| `grpc:afterResponse` | `afterResponse`          |
-| `http:beforeRequest` | `prerequest`             |
-| `http:afterResponse` | `afterResponse`          |
+| Group event type          | Equivalent request event |
+| ------------------------- | ------------------------ |
+| `grpc:beforeInvoke`       | `beforeInvoke`           |
+| `grpc:onMessage`          | `onMessage`              |
+| `grpc:afterResponse`      | `afterResponse`          |
+| `http:beforeRequest`      | `prerequest`             |
+| `http:afterResponse`      | `afterResponse`          |
+| `websocket:beforeRequest` | `prerequest`             |
+| `websocket:onMessage`     | `onMessage`              |
+| `websocket:afterResponse` | `afterResponse`          |
 
 A prefix that names the other protocol is skipped silently — that is the point of the prefix. An
 _unprefixed_ type at group level is skipped with a warning, since it cannot be attributed to either
@@ -1728,7 +1736,8 @@ contains the first received message. For a stream, `afterResponse` runs once at 
 `pm.response.messages` holds every message the response kept, while each `onMessage` run sees the
 message it was run for as `pm.message` and as the one entry of `pm.response.messages`
 ([Streaming methods](#streaming-methods)). For HTTP it contains `code`, `status`, `message`,
-`responseTime`, `responseSize`, `headers`, `text()`, and `json()`.
+`responseTime`, `responseSize`, `headers`, `text()`, and `json()`. For a WebSocket request, see
+[its scripts](guide/websocket.md#scripts-and-tests).
 
 ```js
 const message = pm.response.messages.idx(0);

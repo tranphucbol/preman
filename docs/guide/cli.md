@@ -180,7 +180,7 @@ example, and a field's path what is below it. For the fields of a `.flow` file's
 `preman flow kinds --json`.
 
 ```sh
-preman schema                          # http, grpc, kafka, sql, redis, collection, example, …
+preman schema                          # http, grpc, kafka, sql, redis, websocket, collection, example, …
 preman schema kafka                    # every field of a Kafka request; kafka-request works too
 preman schema http body.graphql        # one field and those below it
 preman schema connections kafka.sasl   # a connection's fields start with its kind
@@ -242,11 +242,13 @@ preman does not write this setting. After an update of preman, print the schema 
   MariaDB and TiDB [keep at once](sql.md#what-a-rollback-does-not-undo), is refused without it. See [Querying a database](sql.md)
 - [Redis requests](redis.md), one command each, on a [saved connection](connections.md#redis). A request with
   `mutationsEnabled` may change data, and there is no rollback: `--commit` does not apply
+- [WebSocket requests](websocket.md): the saved messages a request names are sent, and what comes back is read until a
+  limit, silence or the server ends it
 - Collections and folders in Postman order
 - Repeated collection runs with JSON or CSV iteration data
 - Postman environments, globals, collection variables, and the
   [dynamic variable set](../reference.md#variables)
-- Pre-request, post-response, and gRPC `onMessage` scripts, which run once per received message
+- Pre-request, post-response, and `onMessage` scripts, which run once per message a gRPC call or a WebSocket receives
 - Collection- and folder-level scripts and authentication, inherited by descendant requests
 - `bearer`, `basic`, and `apikey` authentication for both HTTP and gRPC
 - `pm.test`, `pm.expect`, cookies, `pm.sendRequest`, mutable `pm.request`, and sandbox `require()`
@@ -255,7 +257,7 @@ preman does not write this setting. After an update of preman, print the schema 
 - Environment writeback and JSON output for CI
 - JUnit reports for GitLab, Jenkins, and other CI test-report consumers
 
-Request kinds other than gRPC, HTTP, Kafka, SQL and Redis are not supported. Unsupported items in a
+Request kinds other than gRPC, HTTP, Kafka, SQL, Redis and WebSocket are not supported. Unsupported items in a
 collection run are reported instead of being executed.
 
 See [the reference](../reference.md) for selection rules, variable precedence, protocol behavior,

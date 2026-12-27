@@ -28,6 +28,7 @@ const EMBEDDED: &[(&str, &str)] = embedded![
     "references/scripts.md",
     "references/sql.md",
     "references/variables-and-secrets.md",
+    "references/websocket.md",
     "references/workflow.md",
 ];
 

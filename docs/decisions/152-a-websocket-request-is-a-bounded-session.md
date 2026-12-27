@@ -85,5 +85,6 @@ preman cannot read.
 - A sixth ending, `error`, stands beside messages, idle, time, server and cancelled: what the server sent
   could not be taken.
 - Compression, proxies and HTTP/2 are not supported.
+- The release `preman` for macOS on Apple silicon grows by 231,792 bytes, from 26,175,120 to 26,406,912 (0.9 %).
 - Tests run against `preman-websocket-fake`, whose frames are written by hand, so it cannot share a
   mistake with tungstenite. The endings by time are tested on tokio's paused clock.
