@@ -41,6 +41,7 @@ pub mod response;
 pub mod runs;
 pub mod search;
 pub mod settings;
+pub mod sidebar;
 pub mod skill;
 pub mod sql;
 pub mod stream;

@@ -1,12 +1,13 @@
 //! The MCP chip at the right of the status bar (record 099): a fact, not a warning, so it is
 //! drawn as the bar's other facts are, with one dot carrying the state. It never opens anything on
-//! its own; a click shows the agents, or the settings when the server failed.
+//! its own; a click shows the agents, or the settings when the server failed or Agents is hidden.
 
 use dioxus::prelude::*;
 
 use crate::agent_window::AgentsStore;
 use crate::layout::LayoutStore;
 use crate::model::agents::ChipTone;
+use crate::model::sidebar::Section;
 use crate::session::{Overlay, SessionStore};
 
 const CHIP: &str = "flex h-control shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-2xs hover:bg-hover";
@@ -39,7 +40,8 @@ pub fn McpChip() -> Element {
             // The label is the visible text, so speech input can say what it reads.
             title: "{chip.title}",
             onclick: move |_| {
-                if failed {
+                // Hidden is a choice only the person takes back, and the settings list the calls too.
+                if failed || layout.arrangement.peek().is_hidden(Section::Agents) {
                     let mut on_mcp = session.settings_on_mcp;
                     on_mcp.set(true);
                     let mut overlay = session.overlay;

@@ -12,10 +12,11 @@ use crate::icons::{self, ICON_SIZE, glyph};
 use crate::layout::LayoutStore;
 use crate::menu::{ContextMenu, Entry};
 use crate::model::connection::{NEW_TITLE, is_new_tab, place_meta, tab_id};
+use crate::model::sidebar::Section;
 use crate::popover::{Align, Anchor};
 use crate::session::SessionStore;
 use crate::sidebar_sections::{
-    EMPTY, HEADER, LEAD, LEAD_WIDTH, LIST, LIST_MOVING, LOWER_FOLDED, NEW_FLOW_BUTTON, ROW, Section, SectionToggle,
+    EMPTY, HEADER, LEAD, LEAD_WIDTH, LIST, LIST_MOVING, NEW_FLOW_BUTTON, ROW, SectionToggle, section_class,
 };
 use crate::workspace::WorkspaceStore;
 
@@ -24,11 +25,6 @@ const NO_CONNECTIONS: &str = "No connections yet.";
 const NAME_MONO: &str = "min-w-0 flex-1 truncate font-mono text-xs text-ink";
 const NAME_NEW: &str = "min-w-0 flex-1 truncate text-xs text-ink-faint";
 const META_WARN: &str = "shrink-0 text-2xs text-warn";
-/// Capped like Environments, but the first to give up height: a long list scrolls here rather
-/// than squeezing Agents under its own header. It keeps its header and two rows, or Agents would
-/// draw over it when the tree above is long.
-const OPEN: &str =
-    "flex max-h-[30%] min-h-[calc(var(--spacing-tab)+var(--spacing-row)*2)] shrink-[8] flex-col border-t border-line";
 
 #[derive(Clone, PartialEq)]
 struct ConnectionMenu {
@@ -85,7 +81,7 @@ pub fn ConnectionsSection() -> Element {
     rsx! {
         section {
             id: "sidebar-connections",
-            class: if fold.present() { OPEN } else { LOWER_FOLDED },
+            class: section_class(Section::Connections, fold.present(), Section::Collections.open(layout)),
             aria_label: "Connections",
             div { class: HEADER,
                 SectionToggle { section: Section::Connections, label: "Connections" }

@@ -130,6 +130,9 @@ fn toned_icon_button_class(active: bool, tone: IconTone) -> String {
 pub fn IconButton(
     label: String,
     #[props(default)] active: Option<bool>,
+    /// For a button that opens a dialog: whether it is open. Drawn as `active`.
+    #[props(default)]
+    expanded: Option<bool>,
     #[props(default)] disabled: bool,
     #[props(default)] id: Option<String>,
     #[props(default)] tone: IconTone,
@@ -140,9 +143,11 @@ pub fn IconButton(
         button {
             r#type: "button",
             id,
-            class: toned_icon_button_class(active == Some(true), tone),
+            class: toned_icon_button_class(active == Some(true) || expanded == Some(true), tone),
             "aria-label": "{label}",
             "aria-pressed": active.map(|active| active.to_string()),
+            "aria-haspopup": expanded.is_some().then_some("dialog"),
+            "aria-expanded": expanded.map(|expanded| expanded.to_string()),
             title: "{label}",
             disabled,
             onclick: move |event| onclick.call(event),

@@ -75,6 +75,7 @@ mod shell;
 mod shortcuts;
 mod sidebar;
 mod sidebar_connections;
+mod sidebar_customize;
 mod sidebar_flows;
 mod sidebar_sections;
 mod skill_row;
