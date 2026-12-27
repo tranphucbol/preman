@@ -73,6 +73,11 @@ pub fn problems(view: &FlowView, kinds: &[KindDescriptor]) -> Vec<Problem> {
         .collect()
 }
 
+/// Whether the engine starts the flow: every problem left is one a run meets only when it gets there.
+pub fn starts(view: &FlowView) -> bool {
+    view.problems.iter().all(|problem| view.when_reached.contains(problem))
+}
+
 /// One problem or warning, its node named by title and a missing field by what it asks.
 pub fn readable(problem: &str, view: &FlowView, kinds: &[KindDescriptor]) -> String {
     problem_of(problem, view, kinds).line()
@@ -191,6 +196,21 @@ mod tests {
         let (view, kinds) = view();
         let problem = "node ltu8rk2i (Request): required field \"element\" is missing";
         assert_eq!(readable(problem, &view, &kinds), "Request: pick a request to run");
+    }
+
+    #[test]
+    fn given_an_unknown_kind_a_run_may_reach_when_run_then_it_starts_unless_something_else_is_wrong() {
+        let (mut view, kinds) = view();
+        let line = "node ltu8rk2i (Request): unknown kind \"task/foo@1\"; a run that reaches it fails".to_owned();
+        view.problems = vec![line.clone()];
+        view.when_reached = vec![line];
+        assert!(starts(&view));
+        assert_eq!(
+            problems(&view, &kinds)[0].line(),
+            "Request: unknown kind \"task/foo@1\"; a run that reaches it fails"
+        );
+        view.problems.push("cycle without a way out".to_owned());
+        assert!(!starts(&view));
     }
 
     #[test]

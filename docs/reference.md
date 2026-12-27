@@ -552,7 +552,7 @@ the runs that history kept (record 105).
 | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `flow run <file or name>`         | Run a flow. Prints one line as each node's firing ends, a line every 5 s for a node still waiting, then the sentence that says why the run stopped. |
 | `flow list`                       | Every flow in the workspace with its file, node count, whether it wires, its Start inputs and its scenarios.                                        |
-| `flow lint [<file or name>]`      | Wire one flow, or every flow, without running it. Prints each problem and warning.                                                                  |
+| `flow lint [<file or name>]`      | Wire one flow, or every flow, without running it. Prints each problem and warning, a block of an unknown kind included.                             |
 | `flow kinds`                      | The node kinds preman runs, with their ports and fields; a node of any other kind is drawn but does not run.                                        |
 | `flow runs [<file or name>]`      | The kept runs, newest first: id, start, flow, how it stopped, exit code, duration, and who ran it.                                                  |
 | `flow log <run-id \| id \| last>` | One kept run's log, as `flow run` printed it. `last` is the newest run of the workspace.                                                            |
@@ -1041,7 +1041,7 @@ does not wire, a node is stuck on an input nothing will feed, or a loop reached 
 includes a run that timed out or was cancelled; `3` a business `return_code`; `4` a failed
 `pm.test`. A run that ends idle, with only listening nodes left, is `0`. `flow list`, `kinds`, `runs`
 and `log` use only `0` and `1`; `flow lint` is `1` when any flow it reads has a problem, and a
-warning alone keeps `0`.
+warning alone keeps `0`. A block of an unknown kind is a problem when a run can reach it, else a warning.
 
 `mock` uses `0`, `1` and `2`: `0` when Ctrl-C stopped it, `1` for a bad selector, example file,
 environment or option, and `2` when the port is in use or the address is not available on this

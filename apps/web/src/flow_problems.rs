@@ -7,7 +7,7 @@ use dioxus::prelude::*;
 use crate::flow_canvas::{SceneMemo, reveal};
 use crate::flow_editor::{FlowState, Popup, run_flow};
 use crate::icons::{self, MARK_SIZE, glyph};
-use crate::model::flow::problem::{Concern, Problem, plural, problems};
+use crate::model::flow::problem::{Concern, Problem, plural, problems, starts};
 use crate::model::flow::view::Scene;
 use crate::session::SessionStore;
 
@@ -46,10 +46,17 @@ pub fn show_problem(state: FlowState, scene: &Scene, problem: &Problem) {
 }
 
 /// Run, from the button or Cmd+Enter: a flow with a problem left is not sent to the engine,
-/// which would only refuse it; the problems open over Run and the first one's block is shown.
+/// which would only refuse it; the problems open over Run and the first one's block is shown. One
+/// a run meets only when it gets there does not hold Run back.
 pub fn try_run(mut state: FlowState, session: SessionStore, scene: &Scene) {
     let found = flow_problems(state, session);
-    if found.is_empty() {
+    let starts = state
+        .draft
+        .peek()
+        .as_ref()
+        .and_then(|draft| draft.view.as_ref())
+        .is_some_and(starts);
+    if found.is_empty() || starts {
         state.popup.set(None);
         run_flow(session, &state.node_id.peek());
         return;

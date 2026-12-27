@@ -275,6 +275,37 @@ fn given_lint_on_a_flow_with_a_dangling_port_then_exit_1_and_the_port_is_named()
 }
 
 #[test]
+fn given_a_block_of_an_unknown_kind_when_linted_then_it_is_named_and_exits_1_only_when_a_run_reaches_it()
+ {
+    let case = Case::new();
+    let kept = case.preman(&["flow", "lint", "with-unknown"]);
+    let text = stdout(&kept);
+    assert_eq!(code(&kept), 0, "{text}");
+    assert!(
+        text.contains(
+            "warn   node a1b2c3d4 (task/foo@1): unknown kind \"task/foo@1\"; no run reaches it"
+        ),
+        "{text}"
+    );
+
+    std::fs::write(
+        case.flow("typo.flow"),
+        r#"{"version":1,"name":"Typo","flow":{"nodes":{
+            "start001":{"type":"ev/endpoint@3","pos":{"x":0,"y":0},"config":{"inputs":[]}},
+            "output01":{"type":"ev/nothing@9","pos":{"x":350,"y":0},"config":{}}},
+            "connections":{"wire0001":{"source":"start001","sourcePort":"success","target":"output01","targetPort":"@"}}}}"#,
+    )
+    .expect("write the flow");
+    let typo = case.preman(&["flow", "lint", "typo"]);
+    let text = stdout(&typo);
+    assert_eq!(code(&typo), 1, "{text}");
+    assert!(
+        text.contains("error  node output01 (ev/nothing@9): unknown kind \"ev/nothing@9\"; a run that reaches it fails"),
+        "{text}"
+    );
+}
+
+#[test]
 fn given_a_run_when_logged_to_a_file_then_every_event_is_one_ndjson_line_in_order() {
     let case = Case::new();
     let log = case.root.join("run.ndjson");

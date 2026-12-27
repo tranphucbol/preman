@@ -567,6 +567,43 @@ fn given_a_flow_when_read_and_linted_then_its_graph_and_kind_catalog_are_availab
     assert!(!error, "{lint}");
     assert_eq!(lint["valid"], true);
     assert_eq!(lint["problems"], json!([]));
+
+    let (lint, error) = serving.tool("lint_flow", json!({ "flow": "with-unknown" }));
+    assert!(!error, "{lint}");
+    assert_eq!(lint["valid"], true);
+    assert_eq!(
+        lint["warnings"],
+        json!(["node a1b2c3d4 (task/foo@1): unknown kind \"task/foo@1\"; no run reaches it"])
+    );
+}
+
+#[test]
+fn given_a_wire_to_a_block_of_an_unknown_kind_when_linted_then_the_flow_is_not_valid() {
+    let serving = serving_in(true, http_fixture());
+    serving.mcp.apply(McpSettings {
+        write_collection: true,
+        ..serving.mcp.settings()
+    });
+    let (created, error) = serving.tool("create_flow", json!({ "name": "Typo" }));
+    assert!(!error, "{created}");
+    let at = json!({ "x": 0.0, "y": 0.0 });
+    let (edited, error) = serving.tool(
+        "edit_flow",
+        json!({
+            "flow": created["id"],
+            "ops": [
+                { "op": "add-node", "id": "start001", "typeId": "ev/endpoint@3", "pos": at },
+                { "op": "add-node", "id": "output01", "typeId": "ev/nothing@9", "pos": at },
+                { "op": "connect", "source": "start001", "sourcePort": "success", "target": "output01", "targetPort": "@" },
+            ]
+        }),
+    );
+    assert!(!error, "{edited}");
+    let (lint, error) = serving.tool("lint_flow", json!({ "flow": created["id"] }));
+    assert!(!error, "{lint}");
+    assert_eq!(lint["valid"], false, "{lint}");
+    let line = "node output01 (ev/nothing@9): unknown kind \"ev/nothing@9\"; a run that reaches it fails";
+    assert_eq!(lint["problems"], json!([line]));
 }
 
 #[test]

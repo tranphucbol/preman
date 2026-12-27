@@ -359,7 +359,7 @@ mod engine_traits {
     use preman_errors::PremanError;
 
     use super::KindDescriptor;
-    use crate::engine::{Inputs, NodeCtx, NodeError, Ports, WorkspaceView};
+    use crate::engine::{Compiled, Inputs, NodeCtx, NodeError, Ports, WorkspaceView};
     use crate::file::RawNode;
 
     /// A node type. Adding one is a file under `nodes/` and a line in [`crate::nodes::KINDS`].
@@ -404,6 +404,10 @@ mod engine_traits {
         /// entry.
         fn flow_outputs(&self) -> Vec<FlowPort> {
             Vec::new()
+        }
+        /// The flow the node runs inside this one, when it is a module.
+        fn module(&self) -> Option<&Compiled> {
+            None
         }
         fn fire<'a>(
             &'a self,

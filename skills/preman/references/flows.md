@@ -162,9 +162,8 @@ preman flow list                             # every flow, its inputs and scenar
 preman flow lint "Create then read"          # wires it without running it
 ```
 
-Lint finds a port or a request that does not exist. **It accepts an unknown block kind, and a path the answer does not
-have**, such as `body.order_id`: compare kinds with `preman flow kinds`, and run the flow. `preman lint` does not read
-flows.
+Lint finds a port or a request that does not exist, and an unknown block kind, a warning when no run reaches it.
+**It accepts a path the answer does not have**, such as `body.order_id`: run the flow. `preman lint` does not read flows.
 
 ## Run it
 
