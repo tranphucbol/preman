@@ -264,7 +264,7 @@ interface Shared {
 }
 
 /** The fixture with more of everything than a sidebar has room for. */
-function fullWorkspace(): string {
+function fullWorkspace(connected = CONNECTIONS): string {
   const root = workspaceCopy();
   const flows = join(root, "postman", "flows");
   mkdirSync(flows, { recursive: true });
@@ -272,7 +272,7 @@ function fullWorkspace(): string {
   // The fixture brings the first one.
   for (let at = 2; at <= ENVIRONMENTS; at += 1)
     writeFileSync(join(root, "postman", "environments", `ENV-${at}.environment.yaml`), `name: ENV-${at}\nvalues: []\n`);
-  const connections = Array.from({ length: CONNECTIONS }, (_, at) => `db_${at + 1}:\n  url: sqlite:db-${at + 1}.db\n`);
+  const connections = Array.from({ length: connected }, (_, at) => `db_${at + 1}:\n  url: sqlite:db-${at + 1}.db\n`);
   writeFileSync(join(root, ".postman", "connections.yaml"), connections.join(""));
   return root;
 }
@@ -323,6 +323,25 @@ describe("how a full sidebar shares its height", () => {
       if (bounds !== LEAST && !whole) throw new Error(`Flows or Environments is cut at ${said}`);
       // Where even these two have to scroll, Connections has nothing left to give.
       if (!whole && shared.connections > SLACK_PX) throw new Error(`Connections still shows rows at ${said}`);
+    }
+  });
+
+  it("givenNoConnections_whenTheSidebarIsFull_thenTheNoteIsWholeAndNoHeaderIsCutOff", async () => {
+    const { browser } = await start({ [PROFILE_ENV]: throwawayProfile(), [WORKSPACE_ENV]: fullWorkspace(0) });
+    await expect(browser.$$("#sidebar-environments [data-environment]")).toBeElementsArrayOfSize({ gte: ENVIRONMENTS });
+    await expect(browser.$("#sidebar-connections")).toHaveText(expect.stringContaining("No connections yet."));
+    for (const bounds of [ROOMY, LEAST]) {
+      await invoke(browser, "e2e_set_bounds", bounds);
+      await browser.waitUntil(
+        async () => Math.abs((await browser.execute(() => window.innerHeight)) - bounds.height) < FRAME_PX,
+        { timeoutMsg: `the window never was ${bounds.height} high` },
+      );
+      const shared = await shareOut(browser);
+      const said = `${bounds.height}: ${JSON.stringify(shared)}`;
+      if (process.env.PREMAN_SCREENSHOT_DIR)
+        await browser.saveScreenshot(join(process.env.PREMAN_SCREENSHOT_DIR, `no-connections-${bounds.height}.png`));
+      if (shared.hidden.connections > 0) throw new Error(`the note is cut at ${said}`);
+      if (Math.max(...shared.cut) > SLACK_PX) throw new Error(`a header is cut off at ${said}`);
     }
   });
 });

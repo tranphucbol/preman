@@ -79,8 +79,8 @@ Measured on an M4, release builds.
 | longest task in any of those               | ≤ 50ms          | within                       | `tests/e2e/specs/editor-perf.e2e.ts`  |
 | a 5MiB response, click to its first window | < 1000ms        | within                       | `tests/e2e/specs/editor-perf.e2e.ts`  |
 | total idle RSS, every process of the app   | ≤ 350MB\*\*     | 188-267MB in five processes  | `tests/e2e/perf/launch.e2e.ts`        |
-| the embedded page's wasm                   | ≤ 5.5MiB†       | 5,535,305B                   | `tests/e2e/perf/launch.e2e.ts`        |
-| the whole embedded page                    | ≤ 6.25MiB†      | 6,513,180B                   | `tests/e2e/perf/launch.e2e.ts`        |
+| the embedded page's wasm                   | ≤ 5.5MiB†       | 5,535,332B                   | `tests/e2e/perf/launch.e2e.ts`        |
+| the whole embedded page                    | ≤ 6.25MiB†      | 6,513,205B                   | `tests/e2e/perf/launch.e2e.ts`        |
 | theme switch                               | ≤ 16ms          | not asserted\*\*\*           |                                       |
 | density switch                             | ≤ 50ms          | not asserted\*\*\*           |                                       |
 | resource sampling, Resources tab shut      | zero reads      | not asserted\*\*\*           |                                       |
@@ -174,9 +174,9 @@ The same bar on Windows ([decision 143](decisions/143-one-bar-on-windows.md)) ad
 3,244B in all, measured between two builds on Windows. Both lines hold.
 
 The sidebar a person arranges ([decision 150](decisions/150-a-person-arranges-the-sidebar.md)) adds
-35,897B of wasm, 5,535,305B, and 36,333B in all, 6,513,180B, measured on macOS against the build of
+35,924B of wasm, 5,535,332B, and 36,358B in all, 6,513,205B, measured on macOS against the build of
 main it started from, which had grown to 5,499,408B and 6,476,847B since the figures above. Both
-lines hold, but little is left: 231,863B under the wasm line and 40,420B under the whole page, about
+lines hold, but little is left: 231,836B under the wasm line and 40,395B under the whole page, about
 one more change of this size.
 
 The mock's route table has no row for a workspace with no examples, which is the common case: a

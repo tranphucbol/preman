@@ -77,8 +77,8 @@ const FOLDED: &str = "flex shrink-0 flex-col border-t border-line first:border-t
 /// column, and each of the others gives way down to its header and scrolls. At zero height a header
 /// would still paint, over the section under it. Flows and Environments, whose rows are pressed all
 /// day, are the last to give way: every section shrinks by its weight at once, so the others weigh a
-/// thousand times as much and reach their headers before these two lose a pixel. The caps are what leaves the tree its room, so a folded tree
-/// lifts them.
+/// thousand times as much and reach their headers before these two lose a pixel. The caps are what
+/// leaves the tree its room, so a folded tree lifts them.
 pub(crate) fn section_class(section: Section, open: bool, tree_open: bool) -> &'static str {
     if !open {
         return FOLDED;

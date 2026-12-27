@@ -78,10 +78,12 @@ pub fn ConnectionsSection() -> Element {
         (tabs.active.clone(), drafts)
     };
     let creating = active.as_deref().is_some_and(is_new_tab);
+    // As in Agents, a one-line note keeps its height: shrunk, it would show half a line.
+    let note = closed || (places.is_empty() && drafts.is_empty());
     rsx! {
         section {
             id: "sidebar-connections",
-            class: section_class(Section::Connections, fold.present(), Section::Collections.open(layout)),
+            class: section_class(Section::Connections, fold.present() && !note, Section::Collections.open(layout)),
             aria_label: "Connections",
             div { class: HEADER,
                 SectionToggle { section: Section::Connections, label: "Connections" }
