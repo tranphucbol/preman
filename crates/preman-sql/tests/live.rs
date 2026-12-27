@@ -1373,6 +1373,34 @@ fn given_a_call_that_leaves_a_change_when_it_times_out_or_fails_then_the_error_s
     }
 }
 
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_a_schema_change_that_fails_when_committed_then_only_one_that_may_be_half_done_says_so() {
+    let (table, missing) = ("preman_live_half", "preman_live_half_missing");
+    for (name, url) in mysql_urls() {
+        for (sql, told) in [
+            (format!("CREATE TABLE {table} (id INT)"), false),
+            (format!("DROP TABLE {missing}"), false),
+            (format!("ALTER TABLE {table} ADD COLUMN id INT"), false),
+            (format!("DROP TABLE {table}, {missing}"), true),
+        ] {
+            seed(&url, table);
+            let error = runtime()
+                .block_on(run(query(&url, &sql, &[], WriteMode::Commit)))
+                .expect_err("the server refuses it");
+            let kept = error
+                .details
+                .iter()
+                .any(|line| line.contains("may be kept"));
+            assert_eq!(kept, told, "{name} {sql}: {:?}", error.details);
+            // Only a list may lose its first table: MariaDB and TiDB drop it, MySQL does not.
+            if !told {
+                assert_eq!(rows_of(&url, table), Some(json!(3)), "{name} {sql}");
+            }
+        }
+    }
+}
+
 /// Postgres and SQLite roll a schema change back.
 #[test]
 #[ignore = "needs a live Postgres; set PREMAN_SQL_POSTGRES_URL"]
