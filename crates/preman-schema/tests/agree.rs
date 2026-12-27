@@ -204,7 +204,8 @@ impl Reader {
                     .and_then(Value::as_str)
                     .is_some_and(|kind| !RUNNABLE_KINDS.contains(&kind))
                 {
-                    // Listed, not run: only its name and order are looked at.
+                    // preman lists the file whatever else it holds and cannot run it, so no reader
+                    // decides this case: the schema is held to the tree itself.
                     return safe_parse(&OTHER_REQUEST, &raw).is_ok();
                 }
                 parse_request_document(&raw, &self.request()).is_ok()
@@ -317,6 +318,13 @@ fn validators() -> BTreeMap<&'static str, Validator> {
         .collect()
 }
 
+/// Whether the file is as somebody wrote it, or changed by this test.
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    AsWritten,
+    Changed,
+}
+
 /// The disagreement about `value`, if there is one.
 fn difference(
     reader: &Reader,
@@ -324,10 +332,11 @@ fn difference(
     file: &FileType,
     text: &str,
     value: &serde_json::Value,
+    origin: Origin,
 ) -> Option<String> {
     let (taken, valid) = (reader.takes(file, text), schema.is_valid(value));
-    // A mock with a wrong value is listed with a warning; the schema marks the value.
-    let agree = taken == valid || (file.name == "mock" && taken);
+    // preman lists a mock with a wrong value, mostly without a word; the schema marks the value.
+    let agree = taken == valid || (file.name == "mock" && taken && origin == Origin::Changed);
     (!agree).then(|| format!("{} reader={taken} schema={valid} {value}", file.name))
 }
 
@@ -349,7 +358,14 @@ fn given_each_file_and_its_mutants_when_checked_then_the_schema_and_the_reader_a
         };
         files += 1;
         let schema = &schemas[sample.file.name];
-        if let Some(found) = difference(&reader, schema, sample.file, &sample.text, &value) {
+        if let Some(found) = difference(
+            &reader,
+            schema,
+            sample.file,
+            &sample.text,
+            &value,
+            Origin::AsWritten,
+        ) {
             differences.push(format!("{}: {found}", sample.from));
         }
         for mutant in mutants(&raw)
@@ -364,7 +380,9 @@ fn given_each_file_and_its_mutants_when_checked_then_the_schema_and_the_reader_a
                 continue;
             }
             broken += 1;
-            if let Some(found) = difference(&reader, schema, sample.file, &text, &value) {
+            if let Some(found) =
+                difference(&reader, schema, sample.file, &text, &value, Origin::Changed)
+            {
                 differences.push(format!("{}, changed: {found}", sample.from));
             }
         }

@@ -112,6 +112,7 @@ const READ_ELSEWHERE: &[(&str, &[&str])] = &[
             "redis order",
         ],
     ),
+    ("preman-http/src/headers.rs", &["http headers."]),
     ("preman-http/src/body.rs", &["http body."]),
     ("preman-flow/src/nodes/request.rs", &["http pathVariables"]),
     (

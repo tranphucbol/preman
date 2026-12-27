@@ -18,7 +18,8 @@ const NOTES: &str = "Notes for people. No run reads it.";
 const POSTMAN_ID: &str = "Postman's id. Kept, not read.";
 const REQUEST_NAME: &str = "Shown name.";
 const REQUEST_ORDER: &str = "Place in its folder, low first. Without one it comes last, by name.";
-const REQUEST_SCRIPTS: &str = "Run around the request, after its folders' scripts.";
+const REQUEST_SCRIPTS: &str =
+    "Run around the request, after the scripts of its collection and folders.";
 const REQUEST_AUTH: &str = "Login. Default: the nearest folder's, then the collection's.";
 const SCRIPT_LANGUAGE: &str = "Kept, not read: every script is JavaScript.";
 const SCRIPT_CODE: &str = "JavaScript, with pm. An empty script is skipped.";
@@ -60,8 +61,8 @@ pub static PREMAN_CONFIG: Schema = Object(&[
             optional("clientCert", Str)
                 .about("PEM file of the client certificate. Path from .postman/."),
             optional("clientKey", Str)
-                .about("PEM file of its private key. Default: the clientCert file."),
-            optional("clientPassphrase", Str).about("Passphrase of an encrypted private key."),
+                .about("PEM file of its private key. Default: the clientCert file, but MySQL, MariaDB and TiDB need this one."),
+            optional("clientPassphrase", Str).about("Passphrase of an encrypted private key. MySQL, MariaDB and TiDB do not use it."),
             optional("insecure", Bool).about("true: the server's certificate is not checked."),
         ]),
     )
@@ -164,7 +165,7 @@ static SCRIPT: Schema = script!(
     &HTTP_EVENTS
 );
 static GRPC_SCRIPT: Schema = script!(
-    "When it runs: beforeInvoke, onMessage for each message of a stream, or afterResponse.",
+    "When it runs: beforeInvoke, onMessage for each message received, once for a unary call, or afterResponse.",
     &GRPC_EVENTS
 );
 static KAFKA_SCRIPT: Schema = script!(
@@ -286,6 +287,11 @@ static KEY_VALUE_ROW: Schema = key_value_rows!(
     "Value. Empty when left out. {{variables}} allowed.",
     "true: not sent."
 );
+static HEADER_ROW: Schema = key_value_rows!(
+    "Name.",
+    "Value. {{variables}} allowed. A header whose value is empty is not sent.",
+    "true: not sent."
+);
 static EXAMPLE_ROW: Schema = key_value_rows!(
     "Name.",
     "Value. Empty when left out.",
@@ -313,7 +319,7 @@ pub static GRPC_REQUEST: Schema = Object(&[
     optional(
         "message",
         Object(&[optional("content", Str).about(
-            "The message as JSON text. {{variables}} allowed; comments are taken out.",
+            "The message as JSON, or a list of them when the method takes a stream. {{variables}} allowed; comments are taken out.",
         )]),
     )
     .about("What is sent."),
@@ -386,22 +392,22 @@ pub static HTTP_REQUEST: Schema = Object(&[
     default("method", Str, DefaultStr("GET"))
         .about("GET, POST, PUT, PATCH, DELETE, HEAD or OPTIONS. Another method is an error.")
         .values(&["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]),
-    optional("headers", key_value_source!(KEY_VALUE_ROW))
-        .about("Headers to send. auth wins over a header of the same name."),
+    optional("headers", key_value_source!(HEADER_ROW))
+        .about("Headers to send, without the empty ones. auth wins over a header of the same name."),
     optional("queryParams", key_value_source!(KEY_VALUE_ROW))
         .about("Added to the url. One the url already has is not added."),
     optional(
         "body",
         Object(&[
             optional("type", Str)
-                .about("Which body this is. It also gives the Content-Type; raw gives none.")
+                .about("Which body this is. It also gives the Content-Type: file by the file's extension, raw none.")
                 .values(&BODY_TYPES),
             optional(
                 "content",
                 Union(&[Str, Record(&SCALAR), Array(&BODY_CONTENT_ROW)]),
             )
             .about(
-                "The text to send, as written; fields for urlencoded, a list of parts for formdata.",
+                "The text to send, {{variables}} filled and comments kept; fields for urlencoded, a list of parts for formdata.",
             ),
             optional("formdata", Array(&FORM_DATA_ENTRY))
                 .about("Older form of content for type formdata. It wins over content."),
@@ -440,7 +446,7 @@ pub static HTTP_REQUEST: Schema = Object(&[
 /// A `kafka-message` key or value, as Postman writes it.
 static KAFKA_CONTENT: &[Field] = &[
     optional("contentType", Enum(&["text", "json", "hex", "base64"]))
-        .about("How content is written. text and json are sent as written. Default: text."),
+        .about("How content is written. text and json are sent as that text, hex and base64 as its bytes. Default: text."),
     field("content", Str).about("What is sent. {{variables}} allowed."),
 ];
 
@@ -560,7 +566,7 @@ pub static KAFKA_REQUEST: Schema = Object(&[
         "startPosition",
         Object(&[
             field("type", Enum(&["beginning", "end", "timestamp"]))
-                .about("The oldest record, only new ones, or the first at a time."),
+                .about("beginning: the oldest record. end: only new ones. timestamp: the first written at that time or later."),
             optional("timestamp", Num).about("type timestamp: milliseconds since 1970."),
         ]),
     )
@@ -570,7 +576,7 @@ pub static KAFKA_REQUEST: Schema = Object(&[
         Object(&[
             optional("maxRecords", Num).about("Stop after this many records. Default: 1000."),
             optional("maxDurationMs", Num).about(
-                "Stop after this long, at most the request timeout. Default: 30000; 0 means the same.",
+                "Stop after this long, at most the request timeout. Default, also for 0: 30000, or that timeout with preman.stopAfter never.",
             ),
             optional("idleMs", Num)
                 .about("Stop when no record came for this long. Default: never; 0 means the same."),
@@ -631,15 +637,15 @@ pub static SQL_REQUEST: Schema = Object(&[
     optional("description", Str).about(NOTES).unread(),
     field("connection", Str).about(SAVED_CONNECTION),
     default("query", Str, DefaultStr(""))
-        .about("One statement. A {{variable}} is sent as a parameter, never pasted in as text."),
+        .about("One statement. A {{variable}} becomes a parameter, or a quoted name after FROM and the like. Comments keep it as typed."),
     optional(
         "settings",
         Object(&[
-            optional("rowLimit", Num).about("Rows to read at most. Default: 1000."),
+            optional("rowLimit", Num).about("Rows to read at most. Default: 1000; 0 means no limit."),
             optional("queryTimeoutMs", Num)
-                .about("How long the statement may take, in milliseconds. Default: 30000."),
+                .about("How long the statement may take, in milliseconds. Default: 30000; 0 means no limit."),
             optional("mutationsEnabled", Bool).about(
-                "true: writes are allowed, and rolled back unless --commit. Default: false, read-only.",
+                "true: writes may run. Without --commit the CLI undoes them and refuses one the server keeps at once. The app asks.",
             ),
             optional("schema", Str)
                 .about("Postgres: the schema of names without one. It wins over the connection's."),
@@ -664,7 +670,7 @@ pub static SQL_CONNECTION: Schema = Object(&[
         .about(CONNECTION_KIND)
         .values(&CONNECTION_KINDS),
     field("url", Str)
-        .about("Address with its login: mysql://, mariadb://, tidb://, postgres:// or sqlite:. {{variables}} allowed."),
+        .about("Address with its login: mysql://, mariadb://, tidb://, postgres://, postgresql:// or sqlite:. {{variables}} allowed."),
     optional("label", Str).about(CONNECTION_LABEL),
 ]);
 
@@ -729,8 +735,9 @@ pub static REDIS_REQUEST: Schema = Object(&[
     optional(
         "settings",
         Object(&[
-            optional("timeoutMs", Num)
-                .about("How long the command may take, in milliseconds. Default: 30000."),
+            optional("timeoutMs", Num).about(
+                "How long the command may take, in milliseconds. Default: 30000; 0 means no limit.",
+            ),
             optional("mutationsEnabled", Bool)
                 .about("true: commands that write may run. Default: false, read-only."),
         ]),
@@ -752,12 +759,12 @@ pub static HTTP_EXAMPLE: Schema = Object(&[
         Object(&[
             optional("method", Str).about("Method a call must have. Default: the request's own."),
             optional("url", Str).about(
-                "The mock matches its path and query. {{variables}} and :id match anything. Needed to be served.",
+                "Its path and query are matched. :id, or a {{variable}} without a value, matches one path segment. A mock needs a url.",
             ),
             optional("headers", key_value_source!(EXAMPLE_ROW))
                 .about("Compared for the names a call lists in x-mock-match-request-headers."),
             optional("queryParams", key_value_source!(EXAMPLE_ROW))
-                .about("Query parameters a call must have."),
+                .about("Query parameters a call must have. A {{variable}} without a value matches any value."),
             optional("body", Record(&Unknown))
                 .about("Compared when a call sends x-mock-match-request-body: true.")
                 .known(&[
@@ -820,7 +827,7 @@ pub static ENVIRONMENT: Schema = Object(&[
 ]);
 
 /// A code mock's `config.yaml`. It only describes the file: `mocks::read_mock` reads it by itself,
-/// so that a mock with a wrong value is still listed, with a warning.
+/// so that a mock with a wrong value is still listed. Most wrong values are ignored without a word.
 pub static MOCK_MANIFEST: Schema = Object(&[
     field("name", Str).about("Shown name. A mock without one is not listed."),
     optional("slug", Str).about("Name to start it by. Default: the folder's name."),
@@ -830,7 +837,7 @@ pub static MOCK_MANIFEST: Schema = Object(&[
         .unread(),
     optional("port", Num).about("Port to listen on, 1 to 65535. Default: a free one from 4500."),
     optional("enableSession", Bool).about(
-        "true: calls with an x-mock-session header each keep their own pm.state. Default: false.",
+        "true: pm.state is kept apart for each x-mock-session a call names. Default: false, one for all.",
     ),
     optional("scenarios", Array(&MOCK_SCENARIO))
         .about("The scripts it can answer with. Default: one, default.js."),
