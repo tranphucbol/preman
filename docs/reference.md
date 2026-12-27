@@ -254,6 +254,9 @@ The group shares one variable store and one in-memory cookie jar. A variable or 
 one request is available to later requests. Environment writeback happens once after the group
 finishes.
 
+A [WebSocket request](guide/websocket.md) was skipped before preman could run it. It now opens a
+connection, takes up to 30 seconds unless its file says otherwise, and can fail the run.
+
 An unsupported request kind is skipped and does not fail the run. A request that should be
 supported but cannot be prepared, such as one with a missing schema or unresolved variable, is an
 error. `--bail` stops after the first non-successful request; skipped requests do not trigger it.
@@ -1047,7 +1050,7 @@ five times or back to a node that has already answered it. A command that keeps 
 such as `SUBSCRIBE`, and a second command in one request are `1`.
 
 A WebSocket request uses `2` when it cannot connect, the connection is lost without a close frame, the
-server sends what cannot be taken, or a message was not sent before the end; and `3` when the server
+server sends what cannot be taken, or a message was not sent before the end, unless the run was cancelled; and `3` when the server
 refuses the handshake or closes with a code other than 1000, 1001 or none. A run that ends by its own limit is
 `0`. See [Talking to a WebSocket](guide/websocket.md#exit-codes).
 

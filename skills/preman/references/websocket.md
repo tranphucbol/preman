@@ -3,6 +3,9 @@
 One session: connect, send saved messages, read until something ends it, close. The file is Postman's, plus one key of
 preman's own, `preman`, which says what an unattended run sends and when it stops.
 
+**A collection run used to skip these requests. It now connects, takes up to 30 seconds for each by default, and can fail.**
+Tell the user before you add one to a collection that runs in CI.
+
 ```yaml
 # postman/collections/Orders/Order Updates.request.yaml
 $kind: websocket-request
@@ -80,5 +83,5 @@ preman run "Orders/Order Updates" -e LOCAL --no-save
 ```
 
 A run is a live call, and preman's mock server has no WebSocket. It exits `2` when it cannot connect, the connection is lost
-without a close, or a message could not be sent; `3` when the server refuses the handshake or closes with a code other than
-1000 or 1001; `4` when a test failed.
+without a close, or a message was not sent; `3` when the server refuses the handshake or closes with a code other than
+1000 and 1001 (a close without a code is fine); `4` when a test failed.

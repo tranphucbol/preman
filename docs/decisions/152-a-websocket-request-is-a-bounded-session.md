@@ -33,7 +33,8 @@ the handshake, the limits and the codes are preman's, in the engine crate `prema
 
 - **The exit code says whose end it was.** A run that ends by its own limit is `0`, and so is a server's close
   with 1000, 1001 or no code. `2` is no connection, a connection lost without a close frame, an ending
-  `error`, and a message not sent before the end. `3` is a refused handshake or any other close code, and `4` a
+  `error`, and a message not sent before the end, unless a cancel ended it: that passes with a warning that
+  counts them. `3` is a refused handshake or any other close code, and `4` a
   failed `pm.test`.
 - **Auth and scripts are those of an HTTP request**, inherited from the collection and its folders. A login set
   there is sent to the WebSocket's host. Group scripts carry the prefix `websocket:`.
@@ -69,9 +70,10 @@ preman cannot read.
 - A collection that held such a request went on past it as skipped. It now opens a connection, takes up to
   30 seconds, and can fail.
 - The request timeout covers the handshake and the session. After the connection opens it only shortens the session,
-  which is then a normal end.
-- A saved message follows its request: a copy gets messages of its own, a move takes them along. A folder that two
-  requests name stays where it is.
+  which is then a normal end, with a warning.
+- A saved message follows its request: a copy gets messages of its own, a move takes them along. A folder that
+  another request of the workspace names, or may name because its file does not read, stays where it is. A
+  group is not deleted while a request outside it uses, or may use, messages inside it.
 - A server that answers slower than `idleMs` looks like one that does not answer.
 - After preman ends a session for a fault it reads on for up to a second and throws that away. Closing
   the socket with bytes left to read would reset it, and the server would never see the code.

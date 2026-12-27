@@ -2,6 +2,10 @@
 
 A WebSocket request opens a connection, sends saved messages, and reads what the server sends until
 something ends the session. It runs with `preman run`, alone or in a collection.
+
+**A collection run used to skip these requests. It now connects to their servers, takes up to 30 seconds for each
+unless the file says otherwise, and fails when one fails.**
+
 [Decision 152](../decisions/152-a-websocket-request-is-a-bounded-session.md) explains why it is built this
 way. The file is Postman's own; the keys that Postman may drop [are named below](#in-postman).
 
@@ -89,8 +93,9 @@ preman then closes with 1000 and waits up to a second for the server's answer. A
   kept.
 - The silence is counted once everything is sent. Pings are answered, and are neither messages nor a break in the
   silence.
-- `--timeout-request` covers the handshake and the session. When it is shorter than a `maxDurationMs` in the file, the
-  run warns and closes then.
+- `--timeout-request` covers the handshake and the session. When it is what ends an open session, the run warns and
+  `endedBy` is `time`.
+- A cancelled run passes with a warning, which also counts the messages that were not sent.
 - When messages were sent and none came back, the run still passes, with a warning. A server slower than two seconds
   needs a longer `idleMs`.
 
@@ -112,8 +117,8 @@ ended by messages
 ```
 
 Messages print as they arrive: a JSON object or array laid out, other text as it is, bytes as base64. `--verbose`
-adds the messages sent, with `↑ sent` and `↓ received` above each, and the headers. Control characters from the server
-are printed as `\u001b` and the like, so a message cannot clear your screen.
+adds the messages sent, with `↑ sent` and `↓ received` above each, and the headers. Control characters in the messages
+preman prints are shown as `\u001b` and the like.
 
 `--json` holds `messages`, `sent`, `received`, `leftOut`, `close` and any `warnings`. The newest 10,000 messages that
 fit in 10 MiB are kept, as for a [gRPC stream](../reference.md#streaming-methods).
@@ -131,14 +136,14 @@ pm.test("two updates came", () => {
 });
 ```
 
-| In a script                       | Is                                                                                   |
-| --------------------------------- | ------------------------------------------------------------------------------------ |
-| `pm.message.data`, in `onMessage` | the message: read when it is a JSON object or array, else its text; base64 for bytes |
-| `pm.message.type`, in `onMessage` | `text` or `binary`                                                                   |
-| `pm.response.messages`            | the messages kept so far as a list of those; in `onMessage` only the one it runs for |
-| `pm.response.json()`              | the `data` of each message, as a list                                                |
-| `pm.response.close`               | `{code, reason, endedBy}`, in `afterResponse`                                        |
-| `pm.response.code`                | `101`, or the status of a server that refused, with its body in `pm.response.text()` |
+| In a script                       | Is                                                                                            |
+| --------------------------------- | --------------------------------------------------------------------------------------------- |
+| `pm.message.data`, in `onMessage` | the message: read when it is a JSON object or array, else its text; base64 for bytes          |
+| `pm.message.type`, in `onMessage` | `text` or `binary`                                                                            |
+| `pm.response.messages`            | those messages, by `.idx(0)`, `.count()` or `.all()`; in `onMessage` only the one it runs for |
+| `pm.response.json()`              | the `data` of each message, as a list                                                         |
+| `pm.response.close`               | `{code, reason, endedBy}`, in `afterResponse`                                                 |
+| `pm.response.code`                | `101`, or the status of a server that refused, with its body in `pm.response.text()`          |
 
 Nothing is read while a script runs, and that time is not silence. A script cannot send a message or end the run.
 
@@ -150,13 +155,13 @@ folder they are safe.
 
 ## Exit codes
 
-| Code | When                                                                                                                                                  |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`  | the run ended by itself, or the server closed with 1000, 1001 or no code                                                                              |
-| `1`  | the url, a header, a limit, a message or its name is wrong; nothing was sent                                                                          |
-| `2`  | no connection, TLS failed, the handshake took too long, the connection was lost without a close, an `error`, or a message was not sent before the end |
-| `3`  | the server refused the handshake, or closed with any other code                                                                                       |
-| `4`  | the session was fine and a `pm.test` failed                                                                                                           |
+| Code | When                                                                                                                                                                                               |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | the run ended by itself, or the server closed with 1000, 1001 or no code                                                                                                                           |
+| `1`  | the url, a limit, a message or its name is wrong, or a variable has no value; nothing was sent                                                                                                     |
+| `2`  | no connection, TLS failed, the handshake took too long, the connection was lost without a close, an `error`, a header is not valid, or a message was not sent before the end, unless you cancelled |
+| `3`  | the server refused the handshake, or closed with any other code                                                                                                                                    |
+| `4`  | the session was fine and a `pm.test` failed                                                                                                                                                        |
 
 ## What it does not do
 
