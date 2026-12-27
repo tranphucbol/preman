@@ -5270,6 +5270,7 @@ dependencies = [
  "preman-runner",
  "preman-scripts",
  "preman-skill",
+ "preman-websocket-fake",
  "preman-workspace",
  "preman-yaml",
  "ring",

@@ -961,7 +961,7 @@ impl Server {
 
     #[tool(
         name = "read_history",
-        description = "One entry of `list_history` whole: the request exactly as it was sent (secrets masked), the response's status, headers and body (cut at 32 KiB), test results and console.",
+        description = "One entry of `list_history` whole: the request exactly as it was sent (secrets masked), the response's status, headers and body (cut at 32 KiB), a stream's first messages as `frames`, how a WebSocket closed as `close`, test results and console.",
         annotations(read_only_hint = true)
     )]
     async fn read_history(
@@ -1414,7 +1414,7 @@ impl Server {
 
     #[tool(
         name = "run",
-        description = "Sends a request, or every request in a folder or collection, with its scripts and tests, as the window's Send does; the run shows in the window. Answers each request's status, headers, timings, body (cut at 32 KiB; read the rest with `read_body`), test results and console. A gRPC stream's messages are its `frames`, each with event `sent` or `received` and the message as JSON; its body is the array of the messages received. A client or bidi stream sends the request's message, each item of an array as one message, then ends its side.",
+        description = "Sends a request, or every request in a folder or collection, with its scripts and tests, as the window's Send does; the run shows in the window. Answers each request's status, headers, timings, body (cut at 32 KiB; read the rest with `read_body`), test results and console. A gRPC stream's messages are its `frames`, each with event `sent` or `received` and the message as JSON; its body is the array of the messages received. A WebSocket request's are the same, a binary one in base64, and `close` has the code, the reason and what ended it. A client or bidi stream sends the request's message, each item of an array as one message, then ends its side.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = true)
     )]
     async fn run(
@@ -1461,7 +1461,7 @@ impl Server {
 
     #[tool(
         name = "cancel_run",
-        description = "Stops a run in flight.",
+        description = "Stops a run an agent started. A run or a connection the user started is theirs to stop.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn cancel_run(
@@ -1472,6 +1472,9 @@ impl Server {
         let called = Called::new(&self.shared, &parts, args.workspace.clone(), Some(args.run_id.clone()));
         self.serve("cancel_run", called, move |shared| {
             let root = workspace(shared, args.workspace.as_deref())?;
+            if !shared.runs.knows(&root, &args.run_id) {
+                return Err(unknown_run(&args.run_id));
+            }
             let call = if args.run_id.starts_with(crate::flows::FLOW_RUN_PREFIX) {
                 EngineCall::FlowCancel { run_id: args.run_id }
             } else {
@@ -1600,7 +1603,7 @@ impl Server {
 #[tool_handler(
     router = self.tool_router,
     name = "preman",
-    instructions = "preman runs the HTTP, gRPC, Kafka, SQL and Redis requests of Postman workspaces saved as files. Start with list_workspaces and list_requests; name a request by the id list_requests gives. For flows, start with list_flows, list_flow_kinds, read_flow and lint_flow; create_flow and edit_flow write workspace files and are offered only when editing is allowed. SQL, Kafka and Redis requests run on the saved connections list_connections gives. run sends a request as the window would and shows it there. A SQL or Redis request runs read-only here: a statement or command that changes data is refused."
+    instructions = "preman runs the HTTP, gRPC, WebSocket, Kafka, SQL and Redis requests of Postman workspaces saved as files. Start with list_workspaces and list_requests; name a request by the id list_requests gives. For flows, start with list_flows, list_flow_kinds, read_flow and lint_flow; create_flow and edit_flow write workspace files and are offered only when editing is allowed. SQL, Kafka and Redis requests run on the saved connections list_connections gives. run sends a request as the window would and shows it there. A WebSocket request sends the messages its preman.send names and ends by its stopAfter; no tool reaches a connection the user opened. A SQL or Redis request runs read-only here: a statement or command that changes data is refused."
 )]
 impl ServerHandler for Server {}
 
@@ -1718,13 +1721,18 @@ fn flow_titles(shared: &Shared, root: &str, file: &str) -> super::flows::Titles 
         .unwrap_or_default()
 }
 
+fn unknown_run(run_id: &str) -> Refusal {
+    Refusal::new(format!(
+        "no run \"{run_id}\" started by an agent in this workspace is remembered"
+    ))
+}
+
 pub(super) fn waited(shared: &Shared, root: &str, run_id: &str, wait_seconds: Option<u64>) -> Answer {
     let wait = Duration::from_secs(wait_seconds.unwrap_or(DEFAULT_WAIT_SECONDS).min(MAX_WAIT_SECONDS));
-    let run = shared.runs.wait(root, run_id, wait).ok_or_else(|| {
-        Refusal::new(format!(
-            "no run \"{run_id}\" started by an agent in this workspace is remembered"
-        ))
-    })?;
+    let run = shared
+        .runs
+        .wait(root, run_id, wait)
+        .ok_or_else(|| unknown_run(run_id))?;
     let titles = run
         .flow_file()
         .map(|file| flow_titles(shared, root, file))

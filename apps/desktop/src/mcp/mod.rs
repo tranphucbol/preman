@@ -18,6 +18,8 @@ mod mock;
 pub mod runs;
 mod tools;
 pub mod ui;
+#[cfg(test)]
+mod websocket_tests;
 mod window;
 
 use std::net::Ipv4Addr;

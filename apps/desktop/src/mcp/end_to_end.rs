@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-use protocol::history::{FlowRunQuery, FlowRunRow, HistoryAgent, HistoryVia};
+use protocol::history::{FlowRunQuery, FlowRunRow, HistoryAgent, HistoryEntry, HistoryQuery, HistoryRow, HistoryVia};
 use protocol::mcp::{MCP_CLIENT_HEADER, McpActivity, McpOutcome, McpSettings, McpState, McpUiAnswer, McpUiRequest};
 use serde_json::{Value, json};
 
@@ -25,6 +25,8 @@ pub(super) struct Fixture {
     activity: Mutex<Vec<McpActivity>>,
     attributed: Mutex<Vec<(String, HistoryAgent)>>,
     flow_run_rows: Mutex<Vec<FlowRunRow>>,
+    /// What the history holds, each entry with its body.
+    pub(super) history: Mutex<Vec<(HistoryEntry, String)>>,
     /// The unsaved text the window's tabs hold; without one there is no window.
     pub(super) tab_text: Mutex<Option<String>>,
 }
@@ -71,6 +73,26 @@ impl Backend for Arc<Fixture> {
             rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         }
         Ok(rows)
+    }
+
+    fn history(&self, _query: &HistoryQuery) -> Result<Vec<HistoryRow>, String> {
+        let kept = self.history.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(kept.iter().map(|(entry, _)| entry.row.clone()).collect())
+    }
+
+    fn history_entry(&self, id: i64) -> Result<Option<HistoryEntry>, String> {
+        let kept = self.history.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(kept
+            .iter()
+            .find(|(entry, _)| entry.row.id == id)
+            .map(|(entry, _)| entry.clone()))
+    }
+
+    fn history_body(&self, id: i64, _length: u64) -> Option<String> {
+        let kept = self.history.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.iter()
+            .find(|(entry, _)| entry.row.id == id)
+            .map(|(_, body)| body.clone())
     }
 
     fn window(&self, request: McpUiRequest) -> Option<McpUiAnswer> {
@@ -126,7 +148,7 @@ pub(super) fn http_fixture() -> (tempfile::TempDir, String) {
     fixture_named("http-ws")
 }
 
-fn fixture_named(name: &str) -> (tempfile::TempDir, String) {
+pub(super) fn fixture_named(name: &str) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures")
@@ -147,6 +169,7 @@ pub(super) fn serving_in(allow_edit: bool, (dir, root): (tempfile::TempDir, Stri
         activity: Mutex::new(Vec::new()),
         attributed: Mutex::new(Vec::new()),
         flow_run_rows: Mutex::new(Vec::new()),
+        history: Mutex::new(Vec::new()),
         tab_text: Mutex::new(None),
     });
     let mcp = Mcp::new(Box::new(Arc::clone(&fixture)), TOKEN.to_owned());
