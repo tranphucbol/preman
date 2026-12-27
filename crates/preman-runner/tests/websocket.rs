@@ -486,30 +486,98 @@ fn given_a_limit_that_is_no_number_when_run_then_exit_1_names_the_field() -> Res
 #[test]
 fn given_the_request_timeout_when_shorter_than_the_limit_then_it_ends_the_session_as_time()
 -> Result<(), Failure> {
+    // Also when the file leaves the limit out, or asks for more than any run gets.
+    for (limit, own) in [
+        ("", 30_000),
+        ("    maxDurationMs: 60000\n", 60_000),
+        ("    maxDurationMs: 99999999\n", 1_800_000),
+    ] {
+        let orders = Orders::start()?;
+        let selector = orders.add(
+            "Long",
+            "/silent",
+            &format!("preman:\n  stopAfter:\n    idleMs: 60000\n{limit}"),
+            &[],
+        )?;
+        let started = Instant::now();
+
+        let ran = run_selection(
+            &RunSelectionArgs {
+                timeout_ms: 300,
+                ..orders.args(&selector)
+            },
+            RunPorts::default(),
+        )?;
+
+        assert_eq!(ran.exit_code, Exit::Ok, "{:?}", ran.outcome);
+        assert_eq!(close(&ran), (1000, "", "time"));
+        assert_eq!(
+            socket(&ran).report.warnings,
+            [format!(
+                "the request timeout of 300 ms closed the connection before preman.stopAfter.maxDurationMs ({own} ms)"
+            )]
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_session_that_ends_by_itself_when_the_timeout_was_shorter_then_nothing_is_said_of_it()
+-> Result<(), Failure> {
     let orders = Orders::start()?;
-    let selector = orders.add(
-        "Long",
+    let own_time = orders.add(
+        "Own Time",
         "/silent",
-        "preman:\n  stopAfter:\n    idleMs: 60000\n    maxDurationMs: 60000\n",
+        "preman:\n  stopAfter:\n    idleMs: 60000\n    maxDurationMs: 100\n",
         &[],
     )?;
-    let started = Instant::now();
+    let quiet = orders.add(
+        "Quiet",
+        "/silent",
+        "preman:\n  stopAfter:\n    idleMs: 50\n    maxDurationMs: 60000\n",
+        &[],
+    )?;
+
+    for (selector, by) in [(own_time, "time"), (quiet, "idle")] {
+        let ran = orders.run(&selector);
+        assert_eq!(close(&ran).2, by);
+        assert!(socket(&ran).report.warnings.is_empty(), "{by}");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_cancel_before_everything_is_sent_when_run_then_the_warning_counts_the_rest()
+-> Result<(), Failure> {
+    let orders = Orders::start()?;
+    let selector = orders.add(
+        "Three",
+        "/echo",
+        "preman:\n  send: [One, One, One]\n",
+        &[("One", "text", "1")],
+    )?;
+    let signal = AbortSignal::new();
 
     let ran = run_selection(
-        &RunSelectionArgs {
-            timeout_ms: 300,
-            ..orders.args(&selector)
+        &orders.args(&selector),
+        RunPorts {
+            signal: Some(signal.clone()),
+            sink: Some(Arc::new(CancelWhen {
+                signal,
+                now: |event| matches!(event, RunEvent::ResponseHead { .. }),
+            })),
+            ..RunPorts::default()
         },
-        RunPorts::default(),
     )?;
 
     assert_eq!(ran.exit_code, Exit::Ok, "{:?}", ran.outcome);
-    assert_eq!(close(&ran), (1000, "", "time"));
+    assert_eq!(close(&ran).2, "cancelled");
+    assert_eq!(socket(&ran).sent, 0);
     assert!(warned(
         &ran,
-        "preman.stopAfter.maxDurationMs is 60000 ms, past the request timeout: the connection closes after 300 ms"
+        "the connection was closed by a cancel after 0 messages, with 3 messages not sent"
     ));
-    assert!(started.elapsed() < Duration::from_secs(10));
     Ok(())
 }
 
@@ -559,18 +627,19 @@ fn given_messages_left_when_the_time_is_up_then_exit_2_counts_them() -> Result<(
     Ok(())
 }
 
-/// Cancels the run at its first received message.
-struct CancelOnMessage {
+/// Cancels the run at the first event that `now` picks.
+struct CancelWhen {
     signal: AbortSignal,
+    now: fn(&RunEvent) -> bool,
 }
 
-impl RunEventSink for CancelOnMessage {
+impl RunEventSink for CancelWhen {
     fn run_id(&self) -> &str {
         "run-1"
     }
 
     fn emit(&self, event: RunEvent) {
-        if let RunEvent::ResponseFrames { .. } = event {
+        if (self.now)(&event) {
             self.signal.abort();
         }
     }
@@ -591,7 +660,10 @@ fn given_a_cancel_while_open_when_run_then_it_passes_with_a_warning() -> Result<
         &orders.args(&selector),
         RunPorts {
             signal: Some(signal.clone()),
-            sink: Some(Arc::new(CancelOnMessage { signal })),
+            sink: Some(Arc::new(CancelWhen {
+                signal,
+                now: |event| matches!(event, RunEvent::ResponseFrames { .. }),
+            })),
             ..RunPorts::default()
         },
     )?;

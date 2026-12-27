@@ -90,8 +90,22 @@ struct Plan {
     limits: Limits,
     /// The whole handshake, redirects included.
     handshake_ms: u64,
-    /// What `--timeout-request` leaves the session, less what the handshake took of it.
+    /// The request timeout. The handshake and the session share it.
     run_ms: Option<u64>,
+}
+
+impl Plan {
+    /// Why the session closed before its own time: the request timeout was up.
+    fn cut_by_timeout(&self, end: &End, total: Option<Duration>) -> Option<String> {
+        let (run_ms, own) = (self.run_ms?, self.limits.total?);
+        (end.by == EndedBy::Time && total? < own).then(|| {
+            format!(
+                "the request timeout of {run_ms} ms closed the connection before {} ({} ms)",
+                WEBSOCKET_MAX_DURATION.path,
+                own.as_millis()
+            )
+        })
+    }
 }
 
 fn plan(
@@ -103,28 +117,20 @@ fn plan(
         .read(request)?
         .and_then(|count| usize::try_from(count).ok());
     let idle_ms = span(&WEBSOCKET_IDLE, request)?.unwrap_or(DEFAULT_IDLE_MS);
-    let authored = span(&WEBSOCKET_MAX_DURATION, request)?;
     let payload = WEBSOCKET_MAX_PAYLOAD
         .read(request)?
         .and_then(|megabytes| usize::try_from(megabytes).ok());
     let handshake = span(&WEBSOCKET_HANDSHAKE, request)?;
 
     let run_ms = (options.timeout_ms > 0).then_some(options.timeout_ms);
-    let mut total_ms = authored.unwrap_or(DEFAULT_READ_MS);
-    if let (Some(authored), Some(run_ms)) = (authored, run_ms)
-        && run_ms < authored
-    {
-        warnings.push(format!(
-            "{} is {authored} ms, past the request timeout: the connection closes after {run_ms} ms",
-            WEBSOCKET_MAX_DURATION.path
-        ));
-        total_ms = run_ms;
-    }
+    let mut total_ms = span(&WEBSOCKET_MAX_DURATION, request)?.unwrap_or(DEFAULT_READ_MS);
     if total_ms > READ_CEILING_MS {
-        warnings.push(format!(
-            "a WebSocket stays open at most {READ_CEILING_MS} ms; this one closes then"
-        ));
         total_ms = READ_CEILING_MS;
+        if run_ms.is_none_or(|run_ms| run_ms >= READ_CEILING_MS) {
+            warnings.push(format!(
+                "a WebSocket stays open at most {READ_CEILING_MS} ms; this one closes then"
+            ));
+        }
     }
     Ok(Plan {
         limits: Limits {
@@ -358,15 +364,18 @@ fn ms_since(started: Instant) -> f64 {
     started.elapsed().as_secs_f64() * 1000.0
 }
 
+/// `n messages not sent`, when there are any.
+fn left_unsent(unsent: usize) -> Option<String> {
+    let count = u64::try_from(unsent).unwrap_or(u64::MAX);
+    (count > 0).then(|| format!("{} not sent", messages(count)))
+}
+
 /// Why a session that ended this way failed; `None` when it did not.
 fn failure_of(end: &End, unsent: usize) -> Option<PremanError> {
     if end.by == EndedBy::Cancelled {
         return None;
     }
-    let left = (unsent > 0).then(|| {
-        let unsent = messages(u64::try_from(unsent).unwrap_or(u64::MAX));
-        format!("{unsent} not sent")
-    });
+    let left = left_unsent(unsent);
     let dropped = end.by == EndedBy::Server && end.code == DROPPED;
     if let Some(fault) = &end.fault
         && (dropped || end.by == EndedBy::Fault)
@@ -403,7 +412,12 @@ fn failure_of(end: &End, unsent: usize) -> Option<PremanError> {
 }
 
 /// What the outcome warns of beyond the handshake's own warnings.
-fn session_warnings(conversation: &Conversation<'_>, end: &End, failed: bool) -> Vec<String> {
+fn session_warnings(
+    conversation: &Conversation<'_>,
+    end: &End,
+    unsent: usize,
+    failed: bool,
+) -> Vec<String> {
     let mut warnings = Vec::new();
     if conversation.left_out > 0 {
         warnings.push(format!(
@@ -414,8 +428,9 @@ fn session_warnings(conversation: &Conversation<'_>, end: &End, failed: bool) ->
     }
     if end.by == EndedBy::Cancelled {
         warnings.push(format!(
-            "the connection was closed by a cancel after {}",
-            messages(conversation.received)
+            "the connection was closed by a cancel after {}{}",
+            messages(conversation.received),
+            left_unsent(unsent).map_or_else(String::new, |left| format!(", with {left}"))
         ));
     } else if conversation.sent > 0 && conversation.received == 0 && !failed {
         warnings.push(format!(
@@ -570,6 +585,7 @@ pub(crate) fn run_websocket_request(
                 .run_ms
                 .map(|ms| Duration::from_millis(ms).saturating_sub(started.elapsed()));
             limits.total = limits.total.into_iter().chain(left).min();
+            let total = limits.total;
             let mut session =
                 machine
                     .runtime
@@ -591,7 +607,13 @@ pub(crate) fn run_websocket_request(
                 started,
             )?;
             let failure = failure_of(&end, unsent);
-            warnings.extend(session_warnings(&conversation, &end, failure.is_some()));
+            warnings.extend(plan.cut_by_timeout(&end, total));
+            warnings.extend(session_warnings(
+                &conversation,
+                &end,
+                unsent,
+                failure.is_some(),
+            ));
             close = Some(WebSocketClose {
                 code: end.code,
                 reason: end.reason,
