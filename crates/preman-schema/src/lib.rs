@@ -7,6 +7,7 @@
 
 mod examples;
 pub mod json;
+pub mod words;
 
 use preman_workspace::schemas::{
     ENVIRONMENT, GROUP_DEFINITION, GRPC_REQUEST, HTTP_EXAMPLE, HTTP_REQUEST, KAFKA_CONNECTION,

@@ -28,6 +28,16 @@ pub fn of_field(field: &Field) -> Value {
     headed("", property(field))
 }
 
+/// The schema of a key the check leaves loose, one of a field's `known`.
+pub fn of_known(field: &Field) -> Value {
+    headed("", described(field))
+}
+
+/// The schema of one tree a [`Pick`] chooses from.
+pub fn of_tree(title: &str, schema: &Schema) -> Value {
+    headed(title, node(schema))
+}
+
 fn headed(title: &str, body: Value) -> Value {
     let mut out = Map::new();
     out.insert("$schema".to_owned(), DRAFT.into());

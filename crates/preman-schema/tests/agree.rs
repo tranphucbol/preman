@@ -31,6 +31,15 @@ const FIXTURES: [&str; 4] = [
 /// What tests of another crate write among its fixtures, never committed.
 const WRITTEN_BY_TESTS: [&str; 2] = ["generated", "scratch"];
 const SKILL: &str = "skills/preman";
+/// A mock with every optional key left out, which no fixture is: the schema may not ask for one.
+const SMALLEST_MOCK: &str = "\
+name: m
+overrides: {}
+scenarios:
+  - name: a
+  - name: b
+    conditions: {latency: {}, rate_limit: {}, chaos: {}, error: {}}
+";
 /// Enough files that a moved folder is noticed.
 const FEWEST_FILES: usize = 150;
 const FEWEST_MUTANTS: usize = 10_000;
@@ -105,6 +114,11 @@ fn samples() -> Vec<Sample> {
             text: file.example.to_owned(),
         })
         .collect();
+    out.push(Sample {
+        from: "the smallest mock".to_owned(),
+        file: by_name("mock"),
+        text: SMALLEST_MOCK.to_owned(),
+    });
     let root = preman_golden::root();
     let mut paths = Vec::new();
     for dir in FIXTURES {
