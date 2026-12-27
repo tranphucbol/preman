@@ -69,10 +69,9 @@ const QUERY_VERBS: [&str; 8] = [
     "ANALYZE", "DESC", "DESCRIBE", "EXPLAIN", "SELECT", "TABLE", "VALUES", "WITH",
 ];
 /// What a text may not hold for its error to be taken at its word: a comment, which the server may run,
-/// a second statement, and a query, whose functions may change data before the statement fails.
-const NOT_PLAIN: [&str; 7] = ["/*", "--", "#", ";", "SELECT", "VALUES", "WITH"];
-/// The writes a deadlock undoes whole. None of them can commit.
-const PLAIN_WRITES: [&str; 4] = ["DELETE", "INSERT", "REPLACE", "UPDATE"];
+/// a second statement, and a query, whose functions may change data before the statement fails. MariaDB
+/// reads `VALUE` as `VALUES`.
+const NOT_PLAIN: [&str; 7] = ["/*", "--", "#", ";", "SELECT", "VALUE", "WITH"];
 const INTO_FILE: &str = "SELECT INTO OUTFILE";
 const TEMPORARY_WORD: &str = "TEMPORARY";
 const TABLE_WORDS: [&str; 2] = ["TABLE", "TABLES"];
@@ -201,13 +200,6 @@ pub(crate) fn failed_before_a_change(code: u16, sql: &str) -> bool {
         _ => return false,
     };
     !text.contains(',') && codes.contains(&code)
-}
-
-/// Whether a deadlock undid all that `sql` did: true for one plain write.
-pub(crate) fn undone_by_a_deadlock(sql: &str) -> bool {
-    let text = plain(sql);
-    let verb = text.split_whitespace().next().unwrap_or_default();
-    PLAIN_WRITES.contains(&verb) && !text.contains(';') && !text.contains("/*")
 }
 
 /// `sql` in upper case, without the `;` that ends it.
@@ -532,6 +524,8 @@ mod tests {
             ("CREATE TABLE r (id INT DEFAULT 1.0)SELECT total(1)", 1050),
             ("CREATE TABLE r /*!50000 SELECT total(1) */", 1050),
             ("CREATE TABLE r AS VALUES (total(1))", 1050),
+            ("CREATE TABLE r VALUES (total(1)),(total(2))", 1050),
+            ("CREATE TABLE r VALUE (total(1)),(total(2))", 1050),
             ("CREATE TABLE r AS (TABLE orders)", 1050),
             ("CREATE TABLE r AS WITH c AS (TABLE orders) TABLE c", 1050),
             ("CREATE OR REPLACE TABLE a LIKE b", 1146),
@@ -547,27 +541,10 @@ mod tests {
             ("DROP DATABASE d", 1010),
             ("CALL p()", 1050),
             ("INSERT INTO t VALUES (1)", 1146),
+            // A deadlock leaves the rows a trigger wrote to a table without transactions.
+            ("UPDATE t SET a = 1", 1213),
         ] {
             assert!(!failed_before_a_change(code, sql), "{sql}");
-        }
-    }
-
-    #[test]
-    fn given_a_deadlock_when_the_statement_is_not_one_plain_write_then_it_settles_nothing() {
-        for sql in [
-            "UPDATE t SET a = 1",
-            "insert into t select 1;",
-            "DELETE FROM t",
-        ] {
-            assert!(undone_by_a_deadlock(sql), "{sql}");
-        }
-        for sql in [
-            "CALL p()",
-            "EXECUTE IMMEDIATE 'CALL p()'",
-            "CREATE OR REPLACE TABLE r AS SELECT id FROM orders",
-            "UPDATE t SET a = 1 /*!; COMMIT */",
-        ] {
-            assert!(!undone_by_a_deadlock(sql), "{sql}");
         }
     }
 

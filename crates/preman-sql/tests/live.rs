@@ -706,6 +706,10 @@ fn given_live_servers_when_a_committed_write_times_out_then_nothing_stays() {
     }
 }
 
+/// One test locks every table of MariaDB, and another waits for a row in the middle of a statement.
+/// Together they would block each other.
+static WHOLE_SERVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The statement's timeout must not cut off a commit that has to wait, here for a session that
 /// blocks every commit on the server.
 #[test]
@@ -714,6 +718,7 @@ fn given_mariadb_when_a_commit_outlasts_the_timeout_then_it_still_commits() {
     let Ok(url) = std::env::var(MARIADB_URL) else {
         return;
     };
+    let _alone = WHOLE_SERVER.lock();
     let table = "preman_live_slow_commit";
     seed(&url, table);
     let mut held = query(
@@ -1448,6 +1453,112 @@ fn given_an_error_that_hides_a_kept_change_when_committed_then_it_says_so() {
             error.details
         );
         assert_eq!(rows_of(&url, report), None, "{name}: the old table is gone");
+    }
+}
+
+/// MariaDB reads `VALUE` as `VALUES`. The function fails on its second call, and what it wrote stays.
+#[test]
+#[ignore = "needs a live MariaDB; set PREMAN_SQL_MARIADB_URL"]
+fn given_a_create_with_values_when_its_function_fails_then_the_error_says_a_row_may_be_kept() {
+    let (made, log) = ("preman_live_value", "preman_live_value_log");
+    let function = "preman_live_value_add";
+    for (_, url) in mysql_urls().filter(|(name, _)| *name == MARIADB_URL) {
+        for word in ["VALUES", "VALUE"] {
+            server_runs(
+                &url,
+                &[
+                    &format!("DROP TABLE IF EXISTS {made}, {log}"),
+                    &format!("CREATE TABLE {log} (id INT) ENGINE=InnoDB"),
+                    &format!("DROP FUNCTION IF EXISTS {function}"),
+                    &format!(
+                        "CREATE FUNCTION {function}(n INT) RETURNS INT DETERMINISTIC BEGIN \
+                         INSERT INTO {log} VALUES (n); \
+                         CREATE TEMPORARY TABLE {log}_work (id INT); RETURN n; END"
+                    ),
+                ],
+            );
+            let sql = format!("CREATE TABLE {made} {word} ({function}(1)),({function}(2))");
+            let error = runtime()
+                .block_on(run(query(&url, &sql, &[], WriteMode::Commit)))
+                .expect_err("the second call fails");
+            assert!(error.details[0].contains("1050"), "{word}: {error:?}");
+            assert!(
+                error
+                    .details
+                    .iter()
+                    .any(|line| line.contains("may be kept")),
+                "{word}: {} {:?}",
+                error.message,
+                error.details
+            );
+            let kept = rows_of(&url, log).and_then(|rows| rows.as_u64());
+            assert!(kept.is_some_and(|rows| rows > 0), "{word}: {kept:?}");
+        }
+    }
+}
+
+/// A deadlock rolls the transaction back, but not the row a trigger wrote to a `MEMORY` table.
+#[test]
+#[ignore = "needs a live MySQL or MariaDB; set PREMAN_SQL_*_URL"]
+fn given_a_deadlock_when_a_trigger_wrote_outside_the_transaction_then_the_error_says_so() {
+    use mysql_async::prelude::Queryable;
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+    let _alone = WHOLE_SERVER.lock();
+    let (table, log) = ("preman_live_deadlock", "preman_live_deadlock_log");
+    for (name, url) in mysql_urls().filter(|(name, _)| *name != TIDB_URL) {
+        server_runs(
+            &url,
+            &[
+                &format!("DROP TABLE IF EXISTS {table}, {log}"),
+                &format!("CREATE TABLE {table} (id INT PRIMARY KEY, n INT) ENGINE=InnoDB"),
+                &format!("CREATE TABLE {log} (id INT) ENGINE=MEMORY"),
+                &format!(
+                    "INSERT INTO {table} VALUES (1,0),(2,0),(11,0),(12,0),(13,0),(14,0),(15,0)"
+                ),
+                &format!(
+                    "CREATE TRIGGER {table}_after AFTER DELETE ON {table} FOR EACH ROW \
+                     INSERT INTO {log} VALUES (OLD.id)"
+                ),
+            ],
+        );
+        let (_, rest) = url.split_once("://").unwrap();
+        let other = format!("mysql://{rest}");
+        let sql = format!("DELETE FROM {table} WHERE id IN (1, 2) ORDER BY id");
+        let error = runtime().block_on(async {
+            // The server ends the smaller transaction, and spares one that wrote outside of it. So this
+            // one does both.
+            let mut conn = mysql_async::Conn::from_url(&other).await.unwrap();
+            conn.query_drop("START TRANSACTION").await.unwrap();
+            conn.query_drop(format!("UPDATE {table} SET n = 2 WHERE id = 2 OR id > 10"))
+                .await
+                .unwrap();
+            conn.query_drop(format!("INSERT INTO {log} VALUES (0)"))
+                .await
+                .unwrap();
+            let theirs = async {
+                tokio::time::sleep(WAIT).await;
+                conn.query_drop(format!("SELECT n FROM {table} WHERE id = 1 FOR UPDATE"))
+                    .await
+                    .unwrap();
+                conn.query_drop("ROLLBACK").await.unwrap();
+                conn.disconnect().await.unwrap();
+            };
+            let ours = run(query(&url, &sql, &[], WriteMode::Commit));
+            tokio::join!(ours, theirs)
+                .0
+                .expect_err("the server ends it")
+        });
+        assert!(error.details[0].contains("1213"), "{name}: {error:?}");
+        assert!(
+            error
+                .details
+                .iter()
+                .any(|line| line.contains("may be kept")),
+            "{name}: {:?}",
+            error.details
+        );
+        // The row of the other session and the one preman's statement left.
+        assert_eq!(rows_of(&url, log), Some(json!(2)), "{name}");
     }
 }
 

@@ -15,7 +15,7 @@ use preman_errors::{Exit, PremanError, SourceLocation};
 use serde_json::Value;
 
 use crate::bind::Param;
-use crate::kept::{failed_before_a_change, undone_by_a_deadlock};
+use crate::kept::failed_before_a_change;
 use crate::login::log_in;
 use crate::probe::{CertCheck, TlsFacts, engine_label, host_of};
 use crate::statement::{Refusal, moves_a_sequence, refusal};
@@ -57,8 +57,6 @@ const MARK: &str = "SAVEPOINT preman_start";
 const RELEASE_MARK: &str = "RELEASE SAVEPOINT preman_start";
 /// The server knows no such savepoint.
 const NO_SAVEPOINT_CODE: u16 = 1305;
-/// The server rolled the whole transaction back to end a deadlock.
-const DEADLOCK_CODE: u16 = 1213;
 /// The rollback left rows in a table whose engine has no transactions, such as MyISAM.
 const NOT_ALL_ROLLED_BACK_CODE: u16 = 1196;
 /// The byte in front of a query's text that says the message is a query.
@@ -526,8 +524,7 @@ async fn send(
         Err(error) => {
             // The server's own error already says that nothing changed.
             let harmless = matches!(&error, mysql_async::Error::Server(e)
-                if e.code == DEADLOCK_CODE && undone_by_a_deadlock(sql)
-                    || failed_before_a_change(e.code, sql));
+                if failed_before_a_change(e.code, sql));
             let mut failed = fail(error, &server);
             if writes {
                 let left = match in_transaction(conn, marked).await {
