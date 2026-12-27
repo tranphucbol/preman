@@ -1,5 +1,6 @@
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { expect } from "@wdio/globals";
 import { Key, remote } from "webdriverio";
@@ -9,7 +10,7 @@ import { prepare } from "../wdio.conf.js";
 import { SHARED_ROOT_ENV, sharedProtoRoot, WORKSPACE_ENV, workspaceCopy } from "../wdio.live.conf.js";
 
 // What the layout file keeps of the two views (record 142) and of the sidebar's sections (record 150),
-// each test with apps of its own on one profile, as live/lifecycle.e2e.ts does.
+// and how those sections share a full sidebar, each test with apps of its own on one profile, as live/lifecycle.e2e.ts does.
 const STATE_FILE = "state.json";
 const FIXTURE_ROW_COUNT = 7;
 const ECHO_ID = "postman/collections/payment/Echo.request.yaml";
@@ -24,6 +25,17 @@ const SHARE_SLACK = 0.01;
 /** The defaults, one keyboard step of 5% up and one to the right. */
 const RAISED_HEIGHT = 0.5;
 const WIDENED_WIDTH = 0.55;
+
+const FLOW = resolve(dirname(fileURLToPath(import.meta.url)), "../../fixtures/http-ws/postman/flows/nested.flow");
+const FLOWS = 3;
+const ENVIRONMENTS = 4;
+const CONNECTIONS = 20;
+/** MIN_WIDTH and MIN_HEIGHT in window.rs. */
+const LEAST = { x: 40, y: 20, width: 900, height: 560 };
+const TALL_PX = 1_000;
+/** More than any window's own frame, which some platforms count into the height. */
+const FRAME_PX = 50;
+const SLACK_PX = 1.5;
 
 type Browser = WebdriverIO.Browser;
 type Layout = Record<string, unknown>;
@@ -237,6 +249,80 @@ describe("what the layout file keeps of the sidebar's sections", () => {
       expect([...(await shownSections(browser))].sort()).toEqual([...shown].sort());
       expect(near(Number(await browser.$("#sidebar").getAttribute("data-share")), width)).toBe(true);
       await stopAll();
+    }
+  });
+});
+
+interface Shared {
+  /** Pixels of rows each open list hides, by section. */
+  hidden: Record<string, number>;
+  /** How far each header reaches past its own section or past the sidebar. */
+  cut: number[];
+  /** The height of the Connections rows on screen. */
+  connections: number;
+  tree: number;
+}
+
+/** The fixture with more of everything than a sidebar has room for. */
+function fullWorkspace(): string {
+  const root = workspaceCopy();
+  const flows = join(root, "postman", "flows");
+  mkdirSync(flows, { recursive: true });
+  for (let at = 1; at <= FLOWS; at += 1) copyFileSync(FLOW, join(flows, `flow-${at}.flow`));
+  // The fixture brings the first one.
+  for (let at = 2; at <= ENVIRONMENTS; at += 1)
+    writeFileSync(join(root, "postman", "environments", `ENV-${at}.environment.yaml`), `name: ENV-${at}\nvalues: []\n`);
+  const connections = Array.from({ length: CONNECTIONS }, (_, at) => `db_${at + 1}:\n  url: sqlite:db-${at + 1}.db\n`);
+  writeFileSync(join(root, ".postman", "connections.yaml"), connections.join(""));
+  return root;
+}
+
+function shareOut(browser: Browser): Promise<Shared> {
+  return browser.execute(() => {
+    const sidebar = document.querySelector("#sidebar")!.getBoundingClientRect();
+    const sections = [...document.querySelectorAll("#sidebar section[id^='sidebar-']")];
+    const lists = ["flows", "environments", "connections"].map((id) => {
+      const list = document.querySelector(`#sidebar-${id} .overflow-y-auto`)!;
+      return [id, list.scrollHeight - list.clientHeight] as const;
+    });
+    return {
+      hidden: Object.fromEntries(lists),
+      cut: sections.map((each) => {
+        const header = each.firstElementChild!.getBoundingClientRect().bottom;
+        return Math.max(header - each.getBoundingClientRect().bottom, header - sidebar.bottom);
+      }),
+      connections: document.querySelector("#sidebar-connections .overflow-y-auto")!.clientHeight,
+      tree: document.querySelector("#tree")!.getBoundingClientRect().height,
+    };
+  });
+}
+
+describe("how a full sidebar shares its height", () => {
+  afterEach(stopAll);
+
+  it("givenMoreConnectionsThanFit_whenTheWindowIsAnyHeight_thenFlowsAndEnvironmentsAreTheLastToGiveWay", async () => {
+    const { browser } = await start({ [PROFILE_ENV]: throwawayProfile(), [WORKSPACE_ENV]: fullWorkspace() });
+    await expect(browser.$$("#sidebar-flows [data-flow]")).toBeElementsArrayOfSize(FLOWS);
+    await expect(browser.$$("#sidebar-environments [data-environment]")).toBeElementsArrayOfSize({ gte: ENVIRONMENTS });
+    await expect(browser.$$("#sidebar-connections [data-connection]")).toBeElementsArrayOfSize(CONNECTIONS);
+
+    for (const bounds of [ROOMY, { ...ROOMY, y: LEAST.y, height: TALL_PX }, LEAST]) {
+      await invoke(browser, "e2e_set_bounds", bounds);
+      await browser.waitUntil(
+        async () => Math.abs((await browser.execute(() => window.innerHeight)) - bounds.height) < FRAME_PX,
+        { timeoutMsg: `the window never was ${bounds.height} high` },
+      );
+      const shared = await shareOut(browser);
+      const said = `${bounds.height}: ${JSON.stringify(shared)}`;
+      if (process.env.PREMAN_SCREENSHOT_DIR)
+        await browser.saveScreenshot(join(process.env.PREMAN_SCREENSHOT_DIR, `full-${bounds.height}.png`));
+      if (Math.max(...shared.cut) > SLACK_PX) throw new Error(`a header is cut off at ${said}`);
+      if (shared.tree <= 0) throw new Error(`the tree has no room at ${said}`);
+      const whole = shared.hidden.flows <= 0 && shared.hidden.environments <= 0;
+      if (shared.hidden.connections <= 0) throw new Error(`Connections should scroll at ${said}`);
+      if (bounds !== LEAST && !whole) throw new Error(`Flows or Environments is cut at ${said}`);
+      // Where even these two have to scroll, Connections has nothing left to give.
+      if (!whole && shared.connections > SLACK_PX) throw new Error(`Connections still shows rows at ${said}`);
     }
   });
 });

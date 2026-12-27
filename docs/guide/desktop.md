@@ -83,7 +83,7 @@ the status bar, or run **Customize sidebar…** from the palette (`⌘K`).
 
 - Clear a section's checkbox to hide it. Its files and its open tabs stay, and a mock that runs goes on
   running. **Collections** cannot be hidden, because search, the filter and **Reveal in Sidebar** use it.
-- Drag a row to move its section. With the keyboard, `Tab` to the row's handle and press `↑` or `↓`.
+- Drag a row to move its section. With the keyboard, focus the row's handle and press `↑` or `↓`.
 - **Reset sidebar** shows every section again, in the original order.
 
 A change applies at once. preman keeps it for the app, so every workspace has the same sidebar

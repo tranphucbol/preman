@@ -14,8 +14,10 @@ const DEFAULT_ORDER = ["collections", "flows", "environments", "connections", "a
 const ROOMY = { width: 1440, height: 900 };
 /** MIN_WIDTH and MIN_HEIGHT in window.rs. */
 const LEAST = { width: 900, height: 560 };
-/** Levels of 20% each: the smallest window is then lower than the panel. */
-const ZOOMED_IN_LEVELS = 5;
+/** Half a level each, a level being 20%: the smallest window's sidebar is then lower than the panel. */
+const ZOOM_PRESSES = 8;
+/** Low enough that every section matters in a picture. */
+const PICTURED = { width: 1000, height: 720 };
 /** `PANEL_INSET_PX` in sidebar_customize.rs, and `TRIGGER_OFFSET_PX` in popover.rs. */
 const INSET_PX = 5;
 const OFFSET_PX = 4;
@@ -200,6 +202,7 @@ describe("arranging the sidebar", () => {
     expect(await listedSections()).toEqual(order);
     await expect($(`${rowOf("mock")} input`)).toBeSelected();
     await expect($(PANEL)).toBeDisplayed();
+    await expect($(STATUS_LINE)).toHaveText("Mocks, 2 of 6");
 
     await dragOnto("collections", "agents");
     await sidebarIs(["mock", "flows", "environments", "connections", "agents", "collections"]);
@@ -213,6 +216,19 @@ describe("arranging the sidebar", () => {
     await sidebarIs(DEFAULT_ORDER);
     await expect($(PANEL)).toBeDisplayed();
     await expect($(`${rowOf("mock")} input`)).toBeSelected();
+  });
+
+  it("givenARowBeingDragged_whenTheSystemCancelsThePointer_thenNothingMovesAndTheNextDragWorks", async () => {
+    await openPanel();
+    await dragOnto("mock", "flows", async () => {
+      await browser.execute((rows: string) => {
+        document.querySelector(rows)?.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true }));
+      }, `${PANEL} [role=list]`);
+    });
+    await sidebarIs(DEFAULT_ORDER);
+    await expect($(PANEL)).toBeDisplayed();
+    await dragOnto("mock", "flows");
+    await sidebarIs(["collections", "mock", "flows", "environments", "connections", "agents"]);
   });
 
   it("givenTheHandleFocused_whenDownIsPressed_thenTheSectionMovesAndFocusStaysOnIt", async () => {
@@ -237,9 +253,23 @@ describe("arranging the sidebar", () => {
       await browser.execute((px: number) => document.querySelector("#tree")?.scrollTo({ top: px }), SCROLLED_PX);
       expect(await top()).toBe(SCROLLED_PX);
       await openPanel();
-      await pressOn("#move-collections", Key.ArrowDown);
-      await sidebarIs(["flows", "collections", "environments", "connections", "agents", "mock"]);
+      // To the end, and dragged: one place could be made by moving the neighbour, and the tree would
+      // then never leave its place in the page.
+      await dragOnto("collections", "mock");
+      await sidebarIs(["flows", "environments", "connections", "agents", "mock", "collections"]);
       expect(await top()).toBe(SCROLLED_PX);
+      const painted = await browser.execute(() => {
+        const tree = document.querySelector("#tree")!.getBoundingClientRect();
+        const rows = [...document.querySelectorAll("#tree [role=treeitem]")].map((each) =>
+          each.getBoundingClientRect(),
+        );
+        return {
+          first: Math.min(...rows.map((row) => row.top)) - tree.top,
+          last: Math.max(...rows.map((row) => row.bottom)) - tree.bottom,
+        };
+      });
+      expect(painted.first).toBeLessThanOrEqual(0);
+      expect(painted.last).toBeGreaterThanOrEqual(-SCROLLED_PX);
     } finally {
       await loadSample("ws", FIXTURE_ROW_COUNT);
     }
@@ -288,6 +318,7 @@ describe("arranging the sidebar", () => {
     await $(RESET).click();
     await sidebarIs(DEFAULT_ORDER);
     await expect($(RESET)).toHaveAttribute("aria-disabled", "true");
+    await expect($(STATUS_LINE)).toHaveText("Sidebar reset");
     await browser.waitUntil(() => !("sidebarHidden" in savedLayout()) && !("sidebarOrder" in savedLayout()), {
       timeoutMsg: "the default was written instead of being left out",
     });
@@ -375,7 +406,7 @@ describe("arranging the sidebar", () => {
     const press = (selector: string): Promise<void> =>
       browser.execute((target: string) => document.querySelector<HTMLElement>(target)?.click(), selector);
     try {
-      for (let level = 0; level < ZOOMED_IN_LEVELS; level += 1) await invoke("e2e_menu", { id: "zoom-in" });
+      for (let level = 0; level < ZOOM_PRESSES; level += 1) await invoke("e2e_menu", { id: "zoom-in" });
       await browser.waitUntil(async () => (await browser.execute(() => window.innerHeight)) < LEAST.height / 2, {
         timeoutMsg: "the page never zoomed",
       });
@@ -443,6 +474,7 @@ describe("arranging the sidebar", () => {
 
   it("givenEveryState_whenPictured_thenBothThemesAreSaved", async function () {
     if (!SCREENSHOT_DIR) this.skip();
+    await browser.setWindowSize(PICTURED.width, PICTURED.height);
     try {
       for (const mode of ["light", "dark"] as const) {
         await $("#open-settings").click();
@@ -454,17 +486,17 @@ describe("arranging the sidebar", () => {
         await shoot(`open-${mode}`);
         await dragOnto("mock", "flows", () => shoot(`drag-${mode}`));
         await $(RESET).click();
-        await dragOnto("environments", "collections");
         await tick("agents");
         await tick("mock");
-        await shoot(`hidden-${mode}`);
         await closePanel();
+        await $("#section-collections").click();
+        await shoot(`folded-${mode}`);
         await $("#section-collections").click();
         await openPanel();
-        await shoot(`folded-${mode}`);
+        await dragOnto("environments", "collections");
+        await shoot(`hidden-${mode}`);
         await $(RESET).click();
         await closePanel();
-        await $("#section-collections").click();
       }
     } finally {
       await closePanel();

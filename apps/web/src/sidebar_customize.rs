@@ -34,6 +34,8 @@ const SCROLLERS: &str = "#sidebar .overflow-y-auto";
 /// the window's own edge, and the panel keeps the same gap from it.
 const PANEL_INSET_PX: f64 = 5.0;
 const PILL_OFFSET_PX: f64 = 8.0;
+/// Said to a screen reader, as every move is.
+const SIDEBAR_RESET: &str = "Sidebar reset";
 const COLLECTIONS_STAYS: &str = "Collections is always shown";
 
 const SURFACE: &str = "surface-enter fixed z-menu w-54 overflow-y-auto overscroll-contain rounded-popover border border-line-strong bg-panel p-1 shadow-popover outline-none select-none";
@@ -204,6 +206,7 @@ fn Panel() -> Element {
         kept.set(Kept::now());
         let mut arrangement = layout.arrangement;
         arrangement.write().move_to(section, at);
+        moved.set(format!("{}, {} of {}", section.label(), at + 1, SECTIONS.len()));
     };
     use_effect(move || {
         drop(layout.arrangement.read());
@@ -255,7 +258,6 @@ fn Panel() -> Element {
                         let to = if down { from + 1 } else { from.wrapping_sub(1) };
                         if to < SECTIONS.len() {
                             place(section, to);
-                            moved.set(format!("{label}, {} of {}", to + 1, SECTIONS.len()));
                         }
                     },
                     {glyph(icons::GRIP, ICON_SIZE, "")}
@@ -315,7 +317,9 @@ fn Panel() -> Element {
                 }
             },
             onkeydown: move |event| {
-                match event.key() {
+                // WebKitGTK names no key for Shift+Tab, only the one pressed.
+                let key = if event.code() == Code::Tab { Key::Tab } else { event.key() };
+                match key {
                     // Claimed here, or the pane behind (Settings, Variables) would close with it.
                     Key::Escape => event.prevent_default(),
                     Key::Tab => {
@@ -401,6 +405,7 @@ fn Panel() -> Element {
                         kept.set(Kept::now());
                         let mut arrangement = layout.arrangement;
                         arrangement.set(Arrangement::default());
+                        moved.set(SIDEBAR_RESET.to_owned());
                     }
                 },
                 span { class: "inline-flex size-control shrink-0 items-center justify-center",

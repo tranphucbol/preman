@@ -40,11 +40,12 @@ Rejected:
 
 - An older preman ignores both keys and drops them at its next save. In the same way, this version drops the name of
   a section that only a later one has.
-- With Mocks hidden, nothing in the window says that a mock runs. With Flows hidden, a flow opens only from a tab that
-  is already open.
+- With Mocks hidden, nothing in the window says that a mock runs, and a code mock that runs cannot be
+  reached. With Flows hidden, no new flow can be made from the window, and a flow opens only from a tab that is
+  already open. Both hold until the person shows the section again.
 - The panel covers the lower part of the sidebar while it is open, so a section moved there is seen after it closes.
-- Connections no longer keeps room for two rows when the sidebar is full. Every section now keeps its header, wherever
-  it stands.
+- Connections no longer keeps room for two rows when the sidebar is full. It, Agents and Mocks give way down to their
+  headers before Flows and Environments lose a row. In a small window an open section can show only its header.
 - The button is always in the status bar while the sidebar shows, for something most people do once.
 - Moving an element in the DOM drops its scroll position and its focus, so the page puts both back after a move.
 - `⌘F`, `⌘⇧F` and the palette's search now unfold Collections. They acted out of sight before when it was folded.
