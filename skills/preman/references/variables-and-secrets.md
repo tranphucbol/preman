@@ -16,7 +16,7 @@ Later wins: globals, collection variables, iteration data, environment, then `--
 script sets with `pm.variables`. A token nothing defines is an error when the request runs.
 
 A value that is the same in every environment can be a collection variable, in the collection's
-`definition.yaml`. Folders have none.
+[`definition.yaml`](http.md#collection-and-folder). Folders have none.
 
 ## The shared environment
 

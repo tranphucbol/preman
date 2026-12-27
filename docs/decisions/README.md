@@ -868,4 +868,7 @@ starts the new version and only then quits, so a step that fails is undone and s
 keeps a hash of each file it wrote, and leaves a copy somebody changed alone. The app brings an untouched
 copy up to date when it starts.
 
+148 names that skill `preman` and makes it cover every feature, one page each behind a table that says which
+to read. Tests fail when a command or a guide page is missing from it.
+
 `TEMPLATE.md` is the shape of a new one.

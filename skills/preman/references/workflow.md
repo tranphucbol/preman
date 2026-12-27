@@ -77,6 +77,11 @@ On an update:
 
 ## Write
 
+An empty repository needs no setup: the first `postman/collections/<Collection>/<Name>.request.yaml` makes it a
+workspace. A folder is a directory. A collection or folder needs a
+[`definition.yaml`](http.md#collection-and-folder) only for a description, auth, variables, scripts or its place in the
+order. Copy the whole example file of the kind's page and change it: `$kind` is always there.
+
 Each request description says what the call does, where its contract comes from, what auth and data
 it needs, and whether it changes data. Leave real names and internal incidents out of it.
 
@@ -95,6 +100,8 @@ preman list                # every new request is there, under the right group
 preman lint --strict       # nothing written is ignored, and nothing is known to fail
 preman protos --check      # when gRPC changed: every declared proto compiles
 preman env show -e LOCAL   # the variables the requests name exist
+preman mock routes -e LOCAL   # when examples changed: each is a route, and none conflict
+preman flow lint           # when a flow changed: every wire and request is there
 ```
 
 `preman lint` does not say whether a `{{token}}` has a value: compare the tokens with the environment
@@ -105,9 +112,12 @@ for the shared environment, never for a personal one. When a warning is delibera
 Lint does not read a gRPC message against its proto either. Compare each field name, type and enum
 value with the proto by hand.
 
-To try variables and pre-request scripts without reaching the service, point a gRPC request at a port
-nothing listens on. This is safe only when no script of the request, its folders or its collection
-calls `pm.sendRequest`:
+**Try an HTTP request against the [mock](mock.md#run-it)**, without the service: it needs one example. A flow of
+HTTP requests can run the same way.
+
+gRPC has no mock. To try its variables and pre-request scripts, point the request at a port nothing listens
+on. As with the mock, this is safe only when no script of the request, its folders or its collection calls
+`pm.sendRequest`:
 
 ```bash
 preman run "Orders/gRPC/Watch Order" -e LOCAL --url localhost:1 --plaintext --timeout-request 1000 --no-save -v
@@ -117,9 +127,8 @@ The expected result is `UNAVAILABLE` and exit code `2`. It shows that every vari
 defined and the pre-request scripts run. An empty variable and a message with a wrong field give the
 same result, so report neither the values nor the message as checked.
 
-After the user approves a real call, run that one request and report its exit code: `0` ok, `1` usage
-or configuration, `2` transport, `3` a business failure, `4` a failed test. `--no-save` keeps script
-changes out of the environment file.
+After the user approves a real call, run that one request with `--no-save` and report its
+[exit code](running.md#exit-codes).
 
 ## Close out
 

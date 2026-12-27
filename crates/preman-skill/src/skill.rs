@@ -5,21 +5,28 @@ use std::collections::BTreeMap;
 use sha2::{Digest, Sha256};
 
 /// The folder's name on disk, which is also the name an agent lists.
-pub const SKILL_NAME: &str = "preman-collection";
+pub const SKILL_NAME: &str = "preman";
 
 macro_rules! embedded {
     ($($path:literal),* $(,)?) => {
-        &[$(($path, include_str!(concat!("../../../skills/preman-collection/", $path)))),*]
+        &[$(($path, include_str!(concat!("../../../skills/preman/", $path)))),*]
     };
 }
 
-/// Every file of `skills/preman-collection`; a test holds this list to the folder.
+/// Every file of `skills/preman`; a test holds this list to the folder.
 const EMBEDDED: &[(&str, &str)] = embedded![
     "SKILL.md",
     "references/connections.md",
+    "references/flows.md",
     "references/grpc.md",
     "references/http.md",
+    "references/kafka.md",
+    "references/mcp.md",
+    "references/mock.md",
+    "references/redis.md",
+    "references/running.md",
     "references/scripts.md",
+    "references/sql.md",
     "references/variables-and-secrets.md",
     "references/workflow.md",
 ];

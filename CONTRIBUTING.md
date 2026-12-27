@@ -50,6 +50,9 @@ All of them must be clean. `bun run lint:fix` and `bun run format` are the fixin
 `cargo xtask codegen` regenerates the themes, the website's colours and the sandbox's script
 bundles when you change their sources; CI fails when any of them is stale.
 
+A change to what preman can do also changes the skill it ships for coding agents:
+[`docs/process/updating-the-skill.md`](docs/process/updating-the-skill.md).
+
 ## Branches
 
 Work on a branch cut from an up-to-date `main`; nothing is pushed to `main` directly. Name it

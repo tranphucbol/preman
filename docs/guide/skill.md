@@ -1,7 +1,7 @@
 # preman's skill for coding agents
 
-preman carries a skill, `preman-collection`: instructions that teach a coding agent to write and check
-preman requests. With it, "add requests for the orders API" makes the agent read the spec, the proto
+preman carries a skill of the same name: instructions that teach a coding agent to write, check and run
+preman's requests, flows and mocks. With it, "add requests for the orders API" makes the agent read the spec, the proto
 or the code, propose a plan, write the YAML after you agree and run `preman lint` over it. One command
 installs it:
 
@@ -10,8 +10,8 @@ preman skill install
 ```
 
 ```text
-installed preman-collection 0.33.0 for Claude Code in ~/.claude/skills/preman-collection
-installed preman-collection 0.33.0 for Codex, Cursor and OpenCode in ~/.agents/skills/preman-collection
+installed preman 0.33.0 for Claude Code in ~/.claude/skills/preman
+installed preman 0.33.0 for Codex, Cursor and OpenCode in ~/.agents/skills/preman
 ```
 
 In the desktop app, open **Settings → MCP**, pick your agent under **Connect an agent** and press
@@ -76,7 +76,7 @@ matches the list is yours, and neither `install` nor `remove` touches it. The er
 
 ```text
 error: the skill was not installed
-~/.claude/skills/preman-collection
+~/.claude/skills/preman
   changed since preman wrote it: SKILL.md
   --force overwrites or removes these files; files you added stay
 ```

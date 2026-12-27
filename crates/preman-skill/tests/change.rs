@@ -429,7 +429,7 @@ fn given_a_killed_install_when_run_again_then_the_old_folder_comes_back_first() 
     let home = home();
     home.install(&first());
     home.write("mine.md", "mine\n");
-    let old = home.dir().with_file_name(".preman-collection.preman-old");
+    let old = home.dir().with_file_name(".preman.preman-old");
     fs::rename(home.dir(), &old).unwrap();
     assert_eq!(
         home.install(&second()),
@@ -444,7 +444,7 @@ fn given_a_killed_install_when_run_again_then_the_old_folder_comes_back_first() 
 #[test]
 fn given_a_killed_removal_when_run_again_then_half_a_skill_does_not_come_back() {
     let home = home();
-    let gone = home.dir().with_file_name(".preman-collection.preman-gone");
+    let gone = home.dir().with_file_name(".preman.preman-gone");
     fs::create_dir_all(&gone).unwrap();
     fs::write(gone.join("SKILL.md"), "one\n").unwrap();
     assert_eq!(
@@ -573,9 +573,9 @@ fn given_a_killed_update_when_only_updated_then_it_is_finished_whatever_the_copy
         }
         // Killed between the two renames: the old folder is aside, the new one not yet in.
         let aside = |name| home.dir().with_file_name(name);
-        fs::rename(home.dir(), aside(".preman-collection.preman-old")).unwrap();
-        fs::create_dir(aside(".preman-collection.preman-new")).unwrap();
-        fs::write(aside(".preman-collection.preman-new/SKILL.md"), "tw").unwrap();
+        fs::rename(home.dir(), aside(".preman.preman-old")).unwrap();
+        fs::create_dir(aside(".preman.preman-new")).unwrap();
+        fs::write(aside(".preman.preman-new/SKILL.md"), "tw").unwrap();
 
         assert_eq!(update(&second(), &home.place).unwrap(), expected);
         assert_eq!(home.read("mine.md"), "mine\n");
@@ -749,7 +749,7 @@ fn given_a_copy_whose_file_got_another_case_when_removed_then_nothing_of_it_is_l
 fn saved_beside_another(home: &Home, path: &str, text: &str) -> std::path::PathBuf {
     home.install(&first());
     home.write(path, text);
-    let old = home.dir().with_file_name(".preman-collection.preman-old");
+    let old = home.dir().with_file_name(".preman.preman-old");
     fs::rename(home.dir(), &old).unwrap();
     for (path, text) in first().files() {
         home.write(path, text);
@@ -914,7 +914,7 @@ mod links_and_failures {
 
     /// A folder of the person's, with a link to it at the skill's place.
     fn linked(home: &Home, text: &str) -> PathBuf {
-        let target = home.root.path().join("dotfiles/preman-collection");
+        let target = home.root.path().join("dotfiles/preman");
         fs::create_dir_all(&target).unwrap();
         fs::write(target.join("SKILL.md"), text).unwrap();
         fs::create_dir_all(home.dir().parent().unwrap()).unwrap();
@@ -1020,14 +1020,14 @@ mod links_and_failures {
     #[test]
     fn given_a_link_to_this_very_skill_when_installed_then_there_is_nothing_to_do() {
         let home = home();
-        let real = home.root.path().join(".agents/skills/preman-collection");
+        let real = home.root.path().join(".agents/skills/preman");
         for (path, text) in first().files() {
             let file = real.join(path);
             fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::write(file, text).unwrap();
         }
         fs::create_dir_all(home.dir().parent().unwrap()).unwrap();
-        symlink("../../.agents/skills/preman-collection", home.dir()).unwrap();
+        symlink("../../.agents/skills/preman", home.dir()).unwrap();
         assert_eq!(home.install(&first()), Installed::Unchanged);
         assert!(home.dir().is_symlink());
         assert!(!real.join(MANIFEST_FILE).exists());
@@ -1094,7 +1094,7 @@ mod links_and_failures {
         fs::create_dir(home.root.path().join(".claude")).unwrap();
         symlink(&real, home.root.path().join(".claude/skills")).unwrap();
         assert_eq!(home.install(&first()), new());
-        assert!(real.join("preman-collection/SKILL.md").exists());
+        assert!(real.join("preman/SKILL.md").exists());
 
         let repo = home.root.path().join("repo");
         fs::create_dir_all(repo.join(".claude")).unwrap();
@@ -1110,7 +1110,7 @@ mod links_and_failures {
         fs::create_dir(repo.join("skills")).unwrap();
         symlink("../skills", repo.join(".claude/skills")).unwrap();
         assert_eq!(home.install(&first()), new());
-        assert!(repo.join("skills/preman-collection/SKILL.md").exists());
+        assert!(repo.join("skills/preman/SKILL.md").exists());
     }
 
     #[test]
@@ -1207,7 +1207,7 @@ mod links_and_failures {
     fn given_a_link_where_the_old_folder_is_saved_when_anything_runs_then_it_stays() {
         let home = home();
         home.install(&first());
-        let old = home.dir().with_file_name(".preman-collection.preman-old");
+        let old = home.dir().with_file_name(".preman.preman-old");
         symlink(home.root.path(), &old).unwrap();
         assert!(update(&second(), &home.place).is_err());
         assert!(old.is_symlink());

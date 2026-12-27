@@ -43,12 +43,12 @@ fn given_a_unix_home_when_placed_then_claude_has_its_own_folder_and_the_others_s
     assert_eq!(found.len(), 2);
     assert_eq!(
         found[0].dir,
-        joined("/home/kim", &[".claude", "skills", "preman-collection"])
+        joined("/home/kim", &[".claude", "skills", "preman"])
     );
     assert_eq!(found[0].agents, [Agent::Claude]);
     assert_eq!(
         found[1].dir,
-        joined("/home/kim", &[".agents", "skills", "preman-collection"])
+        joined("/home/kim", &[".agents", "skills", "preman"])
     );
     assert_eq!(
         found[1].agents,
@@ -66,8 +66,8 @@ fn given_windows_when_placed_then_the_home_is_userprofile_and_a_shells_home_is_i
     assert_eq!(
         dirs(&machine, &Scope::Home),
         [
-            joined(home, &[".claude", "skills", "preman-collection"]),
-            joined(home, &[".agents", "skills", "preman-collection"]),
+            joined(home, &[".claude", "skills", "preman"]),
+            joined(home, &[".agents", "skills", "preman"]),
         ]
     );
 }
@@ -80,13 +80,13 @@ fn given_claudes_folder_is_moved_when_placed_then_only_its_home_folder_follows()
     );
     assert_eq!(
         dirs(&machine, &Scope::Home)[0],
-        joined("/work/claude", &["skills", "preman-collection"])
+        joined("/work/claude", &["skills", "preman"])
     );
     assert_eq!(
         dirs(&machine, &Scope::Project("/repo".into())),
         [
-            joined("/repo", &[".claude", "skills", "preman-collection"]),
-            joined("/repo", &[".agents", "skills", "preman-collection"]),
+            joined("/repo", &[".claude", "skills", "preman"]),
+            joined("/repo", &[".agents", "skills", "preman"]),
         ]
     );
 }

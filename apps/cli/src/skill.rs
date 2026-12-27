@@ -17,8 +17,8 @@ use crate::render::skill::{
 pub fn help() -> String {
     "preman skill — preman's own skill, for the coding agents on this machine
 
-The skill teaches an agent to write and check preman requests. It is part of preman, so it matches
-this version and needs no network.
+The skill teaches an agent to write, check and run preman's requests, flows and mocks. It is part of
+preman, so it matches this version and needs no network.
 
 Usage
   preman skill [list] [options]      what each agent has

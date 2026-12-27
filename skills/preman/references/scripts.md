@@ -29,6 +29,11 @@ scripts:
 
 They run from the collection inwards, also when one request is run alone.
 
+1. [What a script sees](#what-a-script-sees)
+2. [Rules that keep a script working in Postman too](#rules-that-keep-a-script-working-in-postman-too)
+3. [Shared code](#shared-code)
+4. [Tests](#tests)
+
 ## What a script sees
 
 Variables are resolved once, **after** the pre-request scripts, as in Postman:
