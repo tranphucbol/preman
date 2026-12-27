@@ -308,6 +308,13 @@ static HEADER_ROW: Schema = key_value_rows!(
     "Value. {{variables}} allowed. A header whose value is empty is not sent.",
     "true: not sent."
 );
+/// Postman's `websocket-request` takes a query parameter without a key.
+static WEBSOCKET_PARAM_ROW: Schema = Object(&[
+    optional("key", Union(&[Str, Null])).about("Name. A row without one is not sent."),
+    optional("value", Union(&[Str, Num, Bool, Null]))
+        .about("Value. Empty when left out. {{variables}} allowed."),
+    optional("disabled", Bool).about("true: not sent."),
+]);
 static EXAMPLE_ROW: Schema = key_value_rows!(
     "Name.",
     "Value. Empty when left out.",
@@ -764,7 +771,7 @@ pub static REDIS_REQUEST: Schema = Object(&[
 ]);
 
 /// Postman 12's `websocket-request`: the handshake, and the folder its saved messages are in. Postman
-/// has no `auth` and no `scripts` here and drops both, and `preman`, when it saves the file.
+/// has no `auth`, `scripts` or `preman` here, and may drop them when it saves the file.
 pub static WEBSOCKET_REQUEST: Schema = Object(&[
     field("$kind", Literal("websocket-request")).about(FILE_KIND),
     optional("id", Str).about(POSTMAN_ID).unread(),
@@ -775,7 +782,7 @@ pub static WEBSOCKET_REQUEST: Schema = Object(&[
     optional("headers", key_value_source!(HEADER_ROW)).about(
         "Headers of the handshake. Sec-WebSocket-Protocol offers subprotocols, with commas between.",
     ),
-    optional("queryParams", key_value_source!(KEY_VALUE_ROW))
+    optional("queryParams", key_value_source!(WEBSOCKET_PARAM_ROW))
         .about("Added to the url. One the url already has is not added."),
     optional(
         "settings",
@@ -826,7 +833,7 @@ pub static WEBSOCKET_REQUEST: Schema = Object(&[
             .about("The first of these reached ends the run."),
         ]),
     )
-    .about("preman's own: what a run does. Postman drops it when it saves the file."),
+    .about("preman's own: what a run does. Postman may drop it when it saves the file."),
 ]);
 
 /// Postman 12's `websocket-message`: one saved message, in the folder its request names.

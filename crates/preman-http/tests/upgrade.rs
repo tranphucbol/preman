@@ -260,7 +260,7 @@ fn given_no_host_or_another_scheme_when_resolved_as_a_websocket_then_the_error_s
 #[test]
 fn given_a_websocket_request_when_built_then_its_params_and_login_are_the_handshakes() {
     let request = parse(
-        "$kind: websocket-request\nurl: \"{{host}}/feed\"\nqueryParams:\n  channel: a&b\nheaders:\n  Sec-WebSocket-Protocol: v2\n",
+        "$kind: websocket-request\nurl: \"{{host}}/feed\"\nqueryParams:\n  - {key: channel, value: a&b}\n  - {value: nameless}\n  - {key: null, value: nameless}\nheaders:\n  Sec-WebSocket-Protocol: v2\n",
         Mode::Strict,
     )
     .expect("yaml");

@@ -166,8 +166,18 @@ fn has_override(url_override: Option<&str>) -> bool {
     url_override.is_some_and(|o| !o.trim().is_empty())
 }
 
-fn query_params(request: &Yaml, raw_url: &str) -> Result<Vec<KeyValue>, PremanError> {
-    let source = field(request, "queryParams").map(yaml_to_json);
+fn query_params(
+    request: &Yaml,
+    raw_url: &str,
+    schemes: Schemes,
+) -> Result<Vec<KeyValue>, PremanError> {
+    let mut source = field(request, "queryParams").map(yaml_to_json);
+    // Postman takes such a row in a WebSocket request, and only there.
+    if schemes == Schemes::WebSocket
+        && let Some(serde_json::Value::Array(rows)) = &mut source
+    {
+        rows.retain(|row| row.get("key").is_some_and(|key| !key.is_null()));
+    }
     normalize_properties(source.as_ref(), &format!("queryParams in {raw_url}"))
 }
 
@@ -359,7 +369,7 @@ fn build_live(
 
     let header_source = field(request, "headers").map(yaml_to_json);
     let headers = normalize_properties(header_source.as_ref(), &format!("headers in {raw_url}"))?;
-    let (appended, _) = split_params(&url, &query_params(request, &raw_url)?);
+    let (appended, _) = split_params(&url, &query_params(request, &raw_url, options.schemes)?);
     let url = LiveUrl::parse_template(&url_text, appended)?;
 
     let body_source = field(request, "body").map(yaml_to_json);
@@ -411,7 +421,7 @@ fn resolve(
     let scripted = &live.request;
     let authored = &live.authored;
     let raw_url = text(request, "url").unwrap_or_default();
-    let params = query_params(request, &raw_url)?;
+    let params = query_params(request, &raw_url, options.schemes)?;
     let mut warnings = Vec::new();
 
     // An untouched url resolves as the file has it, so a param's value is encoded on its own.

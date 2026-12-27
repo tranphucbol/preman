@@ -126,6 +126,18 @@ fn given_every_field_postman_writes_when_checked_then_each_is_accepted_and_decla
 }
 
 #[test]
+fn given_query_parameters_without_a_key_when_checked_then_they_are_accepted_as_in_postman() {
+    for row in ["{value: a}", "{key: null, value: a}"] {
+        let text = format!("$kind: websocket-request\nqueryParams: [{row}]\n");
+        safe_parse(
+            &WEBSOCKET_REQUEST,
+            &parse(&text, Mode::Strict).expect("yaml"),
+        )
+        .expect(row);
+    }
+}
+
+#[test]
 fn given_files_with_and_without_order_when_read_then_they_come_in_postmans_order() {
     let shop = Shop::new(POSTMAN_REQUEST);
     for (file, name, order) in [
@@ -133,6 +145,8 @@ fn given_files_with_and_without_order_when_read_then_they_come_in_postmans_order
         ("c.message.yml", Some("Early"), Some(-1)),
         ("Zed.MESSAGE.YAML", None, None),
         ("a.message.yaml", Some("Also first"), Some(0)),
+        // After "Zed": Postman compares code units, where every capital comes first.
+        ("d.message.yaml", Some("also last"), Some(0)),
     ] {
         shop.save(&format!("{ON_DISK}/{file}"), &message(name, order));
     }
@@ -144,14 +158,18 @@ fn given_files_with_and_without_order_when_read_then_they_come_in_postmans_order
 
     let read = shop.messages(Some(FOLDER)).expect("messages");
 
-    assert_eq!(names(&read), ["Early", "Also first", "Zed", "Late"]);
+    assert_eq!(
+        names(&read),
+        ["Early", "Also first", "Zed", "also last", "Late"]
+    );
     assert_eq!(read[2].file, format!("{ON_DISK}/Zed.MESSAGE.YAML"));
 }
 
 #[test]
 fn given_no_messages_key_or_no_folder_when_read_then_there_are_none() {
     let shop = Shop::new(POSTMAN_REQUEST);
-    assert_eq!(shop.messages(Some(FOLDER)).expect("no folder"), []);
+    let read = read_messages(shop.root(), &shop.request, Some(FOLDER)).expect("no folder");
+    assert!(read.messages.is_empty() && read.no_folder);
 
     shop.save(&format!("{ON_DISK}/a.message.yaml"), &message(None, None));
     assert_eq!(shop.messages(None).expect("no key"), []);

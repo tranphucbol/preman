@@ -12,7 +12,7 @@ use preman_yaml::parse::{Mode, parse};
 use preman_yaml::value::Map;
 
 use super::atomic::write_file_atomic;
-use super::collections::{RequestEntry, compare_order_then_name, read_dir};
+use super::collections::{RequestEntry, read_dir};
 use super::discover::{ROOT_PATH, or_empty};
 use super::path;
 use super::paths::{
@@ -50,6 +50,8 @@ pub struct MessageEntry {
 pub struct SavedMessages {
     pub messages: Vec<MessageEntry>,
     pub unreadable: Vec<PremanError>,
+    /// The request names a folder that is not there. It has no messages then, as in Postman.
+    pub no_folder: bool,
 }
 
 /// The folder `named`, the request's own `messages`, stands for. Postman joins it to the request's
@@ -90,6 +92,7 @@ pub fn read_messages(
     };
     let dir = messages_dir(&root, request, named)?;
     if !exists(&dir) {
+        out.no_folder = true;
         return Ok(out);
     }
     for (base, _) in read_dir(&dir)? {
@@ -105,11 +108,12 @@ pub fn read_messages(
             Err(error) => out.unreadable.push(error),
         }
     }
-    crate::js::sort(&mut out.messages, |a, b| {
-        compare_order_then_name(
-            (Some(a.order.unwrap_or(NO_ORDER)), &a.name),
-            (Some(b.order.unwrap_or(NO_ORDER)), &b.name),
-        )
+    // Postman compares the names with `<`, not in the order of a language.
+    out.messages.sort_by(|a, b| {
+        let order = |message: &MessageEntry| message.order.unwrap_or(NO_ORDER);
+        order(a)
+            .total_cmp(&order(b))
+            .then_with(|| a.name.encode_utf16().cmp(b.name.encode_utf16()))
     });
     Ok(out)
 }
