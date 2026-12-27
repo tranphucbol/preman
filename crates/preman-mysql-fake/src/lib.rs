@@ -3,14 +3,16 @@
 //!
 //! It holds tables as names with a row count, and no SQL parser: it knows `CREATE TABLE`,
 //! `DROP TABLE`, `TRUNCATE`, `INSERT INTO`, `SHOW TABLES`, and `CALL drop_<table>()`, a procedure
-//! that drops the table. As on a real server, all but the last two commit the open transaction by
-//! themselves, except `INSERT`, which a rollback undoes. Any other statement is answered with an OK.
+//! that drops the table, or `CALL stall_<table>()`, one that drops it and does not end. As on a real
+//! server, `CREATE`, `DROP`, `TRUNCATE` and the two procedures commit the open transaction by
+//! themselves, and a rollback undoes an `INSERT`. Any other statement is answered with an OK.
 //! What the real servers do is measured in `crates/preman-sql/tests/live.rs`.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read as _, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 const COM_QUIT: u8 = 1;
 const COM_QUERY: u8 = 3;
@@ -28,6 +30,9 @@ const NO_SAVEPOINT: (u16, &str) = (1305, "42000");
 const PACKET_LIMIT: &str = "67108864";
 const WAIT_SECONDS: &str = "28800";
 const DROPPING_PROCEDURE: &str = "drop_";
+const STALLING_PROCEDURE: &str = "stall_";
+/// Longer than any client of the tests waits.
+const STALL: Duration = Duration::from_secs(60);
 
 type Tables = BTreeMap<String, u64>;
 
@@ -198,6 +203,10 @@ impl Session {
             ("DROP", "TABLE") => self.drop_table(&name(2)),
             ("CALL", _) => {
                 let procedure = words[1].split('(').next().unwrap_or_default();
+                if let Some(table) = procedure.strip_prefix(STALLING_PROCEDURE) {
+                    self.drop_table(table);
+                    std::thread::sleep(STALL);
+                }
                 match procedure.strip_prefix(DROPPING_PROCEDURE) {
                     Some(table) => self.drop_table(table),
                     None => DONE,

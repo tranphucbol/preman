@@ -206,7 +206,15 @@ pub(crate) fn run_sql_request(
                 Some(error.with_details([AGENT_READS_ONLY.to_owned()])),
             )
         }
-        Err(error) => (None, Some(error)),
+        Err(mut error) => {
+            // A flow shows the message of a request that failed, and no details.
+            if options.caller == Caller::Flow
+                && let Some(left) = preman_sql::left_behind(&error)
+            {
+                error.message = format!("{}; {left}", error.message);
+            }
+            (None, Some(error))
+        }
     };
     let duration_ms = result.as_ref().map_or_else(
         || started.elapsed().as_secs_f64() * MS_PER_SECOND,

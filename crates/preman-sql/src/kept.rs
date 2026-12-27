@@ -6,11 +6,14 @@
 //! `SET PASSWORD` and `ANALYZE TABLE` with the transaction still open, and MariaDB commits a
 //! `CREATE TEMPORARY SEQUENCE`.
 //!
-//! A statement is named here only when every way the server could read the text names it. What the
-//! text does not show, such as the DDL of a procedure, the server tells after it ran: see
-//! `mysql.rs`.
+//! It also names what a rollback leaves for another reason: `KILL`, `PURGE BINARY LOGS`, or the file
+//! of a `SELECT ... INTO OUTFILE`.
+//!
+//! A statement is named here only when every way the server could read the text names it, and a text
+//! whose comment hides which statement it is counts as [`Kept::Unclear`]. What the text does not show,
+//! such as the DDL of a procedure, the server tells after it ran: see `mysql.rs`.
 
-use crate::statement::{ESCAPING_QUOTES, OUTSIDE, Scan, Stop, Word};
+use crate::statement::{ESCAPING_QUOTES, OUTSIDE, Scan, Stop, Word, find};
 use crate::tidb::{is_mariadb, tidb_version};
 
 /// How far into a statement the kind of object it works on may stand:
@@ -54,9 +57,18 @@ const OBJECTS: [&str; 34] = [
     "VIEW",
 ];
 /// The verbs whose next words name no object of theirs: `GRANT SELECT ON TABLE t`.
-const VERBS_ALONE: [&str; 5] = ["BEGIN", "COMMIT", "GRANT", "RESET", "REVOKE"];
+const VERBS_ALONE: [&str; 7] = [
+    "BEGIN", "COMMIT", "GRANT", "KILL", "PURGE", "RESET", "REVOKE",
+];
 /// The settings of the whole server, which outlive the session that sets them.
 const SERVER_WIDE: [&str; 3] = ["GLOBAL", "PERSIST", "PERSIST_ONLY"];
+/// Behind `INTO`, they have the server write a file.
+const FILE_WORDS: [&str; 2] = ["OUTFILE", "DUMPFILE"];
+/// The verbs of a statement that may write one.
+const QUERY_VERBS: [&str; 8] = [
+    "ANALYZE", "DESC", "DESCRIBE", "EXPLAIN", "SELECT", "TABLE", "VALUES", "WITH",
+];
+const INTO_FILE: &str = "SELECT INTO OUTFILE";
 const TEMPORARY_WORD: &str = "TEMPORARY";
 const TABLE_WORDS: [&str; 2] = ["TABLE", "TABLES"];
 /// What may stand between `ANALYZE` and `TABLE`.
@@ -102,109 +114,251 @@ impl Server {
         }
     }
 
-    /// Whether this server surely runs what stands in an executable comment, given with its mark.
-    fn runs(&self, comment: &[u8]) -> bool {
+    /// Whether this server runs what stands in an executable comment, given with its mark. None when
+    /// that depends on a feature the server has or lacks.
+    fn runs(&self, comment: &[u8]) -> Option<bool> {
         let (mark, code) = match comment.split_first() {
             Some((b'!', code)) => (b'!', code),
             Some((mark, code)) => (*mark, code.get(1..).unwrap_or_default()),
-            None => return false,
+            None => return Some(false),
         };
         let digits = code.iter().take_while(|byte| byte.is_ascii_digit()).count();
         let gate = std::str::from_utf8(&code[..digits])
             .ok()
             .and_then(|digits| digits.parse::<u32>().ok())
             .unwrap_or_default();
-        match (self.product, mark) {
+        Some(match (self.product, mark) {
             (Product::Tidb, b'!') => true,
-            // Behind a feature's name it runs only where the server has the feature.
-            (Product::Tidb, b'T') => code.first() != Some(&b'['),
+            (Product::Tidb, b'T') if code.first() == Some(&b'[') => return None,
+            (Product::Tidb, b'T') => true,
             (Product::Mysql, b'!') => gate <= self.number,
             (Product::Mariadb, b'!') => gate <= self.number && !MYSQL_ONLY_GATES.contains(&gate),
             (Product::Mariadb, b'M') => gate <= self.number,
             _ => false,
-        }
+        })
     }
 }
 
-/// The statement `sql` when the server of this `VERSION()` keeps it at once, as `DROP TABLE`, or none
-/// when it is not surely one of those.
-pub fn kept_statement(sql: &str, version: &str) -> Option<String> {
+/// What a server makes of a statement once its transaction rolled back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// The text names nothing the server keeps.
+    No,
+    /// The server keeps it at once; the statement, as `DROP TABLE`.
+    Yes(String),
+    /// Servers may read this comment in more than one way, and it decides which statement runs. None
+    /// when something other than a comment hides that.
+    Unclear(Option<String>),
+}
+
+/// Whether the server of this `VERSION()` keeps the statement `sql` at once.
+pub fn kept_statement(sql: &str, version: &str) -> Kept {
     let server = Server::of(version);
-    let mut named = None;
-    for escaping in ESCAPING_QUOTES {
-        let mut scan = Scan::new(sql.as_bytes(), escaping, false);
-        // A server that reads the text so runs nothing. What comes before any other stop is read.
-        if matches!(scan.whole(), Err(Stop::Malformed)) {
-            continue;
+    let readings = ESCAPING_QUOTES.map(|escaping| read(sql, escaping, &server));
+    let mut readings = readings.into_iter().flatten();
+    let Some(first) = readings.next() else {
+        return Kept::No;
+    };
+    readings.fold(first, |sofar, reading| match (sofar, reading) {
+        (Kept::Unclear(comment), _) | (_, Kept::Unclear(comment)) => Kept::Unclear(comment),
+        (Kept::Yes(name), Kept::Yes(_)) => Kept::Yes(name),
+        _ => Kept::No,
+    })
+}
+
+/// True for a `CALL`, whose procedure may have committed before the server ended the transaction.
+pub(crate) fn calls_a_procedure(sql: &str) -> bool {
+    let mut scan = Scan::new(sql.as_bytes(), ESCAPING_QUOTES[0], false);
+    let _ = scan.whole();
+    scan.words.first().is_none_or(|word| word.text == "CALL")
+}
+
+/// What a server under one `sql_mode` makes of `sql`, or none when it runs nothing.
+fn read(sql: &str, escaping: &'static [u8], server: &Server) -> Option<Kept> {
+    let mut scan = Scan::new(sql.as_bytes(), escaping, false);
+    let mut hiding = None;
+    let mut unread = None;
+    match scan.whole() {
+        Ok(()) => {}
+        Err(Stop::Malformed) => return None,
+        Err(Stop::Comment { start, end }) => {
+            unread = Some(&sql.as_bytes()[start..]);
+            hiding = Some(sql[start..end].to_owned());
         }
+        Err(Stop::Unclear) => {
+            let last = scan.words.last().map_or(0, |word| word.start);
+            unread = Some(&sql.as_bytes()[last..]);
+        }
+    }
+    let depends = scan
+        .comments
+        .iter()
+        .find(|comment| server.runs(comment).is_none());
+    let verdict = |by_default: bool| {
         let words = scan
             .words
             .iter()
-            .filter(|word| word.comment == OUTSIDE || server.runs(scan.comments[word.comment - 1]))
+            .filter(|word| {
+                word.comment == OUTSIDE
+                    || server
+                        .runs(scan.comments[word.comment - 1])
+                        .unwrap_or(by_default)
+            })
             .collect::<Vec<_>>();
-        if !is_kept(&words, sql.as_bytes(), server.product) {
-            return None;
-        }
-        named.get_or_insert_with(|| label(&words));
+        let text = Text {
+            words: run_by_set_statement(&words, server.product),
+            sql: sql.as_bytes(),
+            unread,
+        };
+        is_kept(&text, server.product).map(|kept| kept.then(|| label(&text)))
+    };
+    let run = verdict(true);
+    if depends.is_some() && run.as_ref().map(Option::is_some) != verdict(false).map(|v| v.is_some())
+    {
+        let comment = depends.map(|body| format!("/*{}*/", String::from_utf8_lossy(body)));
+        return Some(Kept::Unclear(comment));
     }
-    named
+    Some(match run {
+        Some(Some(name)) => Kept::Yes(name),
+        Some(None) => Kept::No,
+        None => Kept::Unclear(hiding),
+    })
 }
 
-fn is_kept(words: &[&Word], sql: &[u8], product: Product) -> bool {
-    let at = |index: usize| words.get(index).map_or("", |word| word.text.as_str());
-    match at(0) {
-        "ALTER" | "CHANGE" | "CHECK" | "COMMIT" | "FLUSH" | "GRANT" | "INSTALL" | "OPTIMIZE"
-        | "RENAME" | "REPAIR" | "RESET" | "REVOKE" | "TRUNCATE" | "UNINSTALL" => true,
-        "CREATE" | "DROP" => !ends_with_the_session(words, product),
+/// The statement of MariaDB's `SET STATEMENT a = 1 FOR DROP TABLE t`; any other text as it is.
+fn run_by_set_statement<'w, 's>(words: &'w [&'s Word], product: Product) -> &'w [&'s Word] {
+    let is = |index: usize, wanted: &str| words.get(index).is_some_and(|word| word.text == wanted);
+    if product != Product::Mariadb || !is(0, "SET") || !is(1, "STATEMENT") {
+        return words;
+    }
+    let run = words
+        .iter()
+        .position(|word| word.text == "FOR" && !word.in_name)
+        .map_or(words.len(), |index| index + 1);
+    &words[run..]
+}
+
+/// The words a server runs, up to where the text can be read in one way only.
+struct Text<'w, 's> {
+    words: &'w [&'s Word],
+    sql: &'s [u8],
+    /// What follows then, or none when all of it was read.
+    unread: Option<&'s [u8]>,
+}
+
+impl Text<'_, '_> {
+    /// The keyword at `index`, empty when another kind of word or nothing stands there, or none when
+    /// it was not read.
+    fn at(&self, index: usize) -> Option<&str> {
+        match self.words.get(index) {
+            Some(word) if word.in_name => Some(""),
+            Some(word) => Some(&word.text),
+            None if self.unread.is_some() => None,
+            None => Some(""),
+        }
+    }
+
+    /// Whether `found`, or none when it is false and the unread part names one of `words`.
+    fn unless_unread(&self, found: bool, words: &[&str]) -> Option<bool> {
+        let hidden = |rest: &[u8]| {
+            let rest = rest.to_ascii_uppercase();
+            words
+                .iter()
+                .any(|word| find(&rest, word.as_bytes()).is_some())
+        };
+        (found || !self.unread.is_some_and(hidden)).then_some(found)
+    }
+}
+
+/// Whether the server keeps it, or none when that stands in the unread part.
+fn is_kept(text: &Text, product: Product) -> Option<bool> {
+    let at = |index: usize| text.at(index);
+    Some(match at(0)? {
+        "ALTER" | "CHANGE" | "CHECK" | "COMMIT" | "FLUSH" | "GRANT" | "INSTALL" | "KILL"
+        | "OPTIMIZE" | "RENAME" | "REPAIR" | "RESET" | "REVOKE" | "SHUTDOWN" | "TRUNCATE"
+        | "UNINSTALL" => true,
+        "CREATE" | "DROP" => !ends_with_the_session(text, product)?,
         "ANALYZE" => {
-            at(1) == TABLE_WORDS[0] || ANALYZE_MODIFIERS.contains(&at(1)) && at(2) == TABLE_WORDS[0]
+            at(1)? == TABLE_WORDS[0]
+                || ANALYZE_MODIFIERS.contains(&at(1)?) && at(2)? == TABLE_WORDS[0]
+                || product == Product::Mariadb && writes_a_file(text)?
         }
         // MariaDB's compound statement commits nothing by itself.
-        "BEGIN" => at(1) != "NOT",
-        "START" => at(1) == "TRANSACTION" || product == Product::Mysql,
-        "LOCK" => at(1) != "INSTANCE",
+        "BEGIN" => at(1)? != "NOT",
+        "START" => product == Product::Mysql || at(1)? == "TRANSACTION",
+        "LOCK" => at(1)? != "INSTANCE",
         "SET" => {
-            at(1) == "PASSWORD"
-                || at(1) == "DEFAULT" && at(2) == "ROLE"
-                || sets_the_server(words, sql)
+            at(1)? == "PASSWORD"
+                || at(1)? == "DEFAULT" && at(2)? == "ROLE"
+                || sets_the_server(text)?
         }
-        "STOP" | "CACHE" => product == Product::Mysql,
-        "LOAD" => at(1) == "INDEX" && product == Product::Mysql,
-        "IMPORT" => at(1) == TABLE_WORDS[0] && product == Product::Mysql,
+        "SELECT" | "TABLE" | "VALUES" | "WITH" => writes_a_file(text)?,
+        // MySQL shows the plan and writes no file.
+        "DESC" | "DESCRIBE" | "EXPLAIN" => {
+            product == Product::Tidb
+                && text.unless_unread(
+                    text.words.iter().any(|word| word.text == "ANALYZE"),
+                    &["ANALYZE"],
+                )?
+                && writes_a_file(text)?
+        }
+        "RESTART" | "STOP" | "CACHE" => product == Product::Mysql,
+        "LOAD" => product == Product::Mysql && at(1)? == "INDEX",
+        "IMPORT" => product == Product::Mysql && at(1)? == TABLE_WORDS[0],
+        "PURGE" => product != Product::Tidb,
         "BACKUP" => product == Product::Mariadb,
         "FLASHBACK" | "RECOVER" | "UNLOCK" => product == Product::Tidb,
         _ => false,
-    }
+    })
 }
 
 /// A `CREATE` or `DROP` whose object no other session sees.
-fn ends_with_the_session(words: &[&Word], product: Product) -> bool {
-    let at = |index: usize| words.get(index).map_or("", |word| word.text.as_str());
-    let first = if at(1) == "OR" && at(2) == "REPLACE" {
+fn ends_with_the_session(text: &Text, product: Product) -> Option<bool> {
+    let first = if text.at(1)? == "OR" && text.at(2)? == "REPLACE" {
         3
     } else {
         1
     };
-    (at(first) == TEMPORARY_WORD && TABLE_WORDS.contains(&at(first + 1)))
-        || at(first) == "PREPARE"
-        || product == Product::Tidb
-            && (at(first) == "BINDING" || at(first) == "SESSION" && at(first + 1) == "BINDING")
+    Some(match text.at(first)? {
+        TEMPORARY_WORD => TABLE_WORDS.contains(&text.at(first + 1)?),
+        "PREPARE" => true,
+        "BINDING" => product == Product::Tidb,
+        "SESSION" => product == Product::Tidb && text.at(first + 1)? == "BINDING",
+        _ => false,
+    })
 }
 
 /// Whether a `SET` changes a variable of the whole server: `SET GLOBAL a = 1`,
-/// `SET b = 1, PERSIST a = 1` or `SET @@global.a = 1`.
-fn sets_the_server(words: &[&Word], sql: &[u8]) -> bool {
-    words.iter().enumerate().skip(1).any(|(index, word)| {
-        let scope = index == 1 || !word.after_word;
-        let names_next = words.get(index + 1).is_some_and(|next| next.after_word);
+/// `SET b = 1, PERSIST a = 1` or `SET @@global.a = 1`, and not `SET @a = @@global.b`.
+fn sets_the_server(text: &Text) -> Option<bool> {
+    let found = text.words.iter().any(|word| {
         SERVER_WIDE.contains(&word.text.as_str())
-            && (!word.in_name && scope && names_next || sql[..word.start].ends_with(b"@@"))
+            && word.heads_item
+            && (!word.in_name || text.sql[..word.start].ends_with(b"@@"))
+    });
+    text.unless_unread(found, &SERVER_WIDE)
+}
+
+/// Whether a query has the server write its rows to a file.
+fn writes_a_file(text: &Text) -> Option<bool> {
+    text.unless_unread(file_word(text.words).is_some(), &FILE_WORDS)
+}
+
+fn file_word<'s>(words: &[&'s Word]) -> Option<&'s Word> {
+    words.windows(2).find_map(|pair| {
+        let [into, file] = pair else { return None };
+        let names_file = FILE_WORDS.contains(&file.text.as_str()) && file.after_word;
+        (into.text == "INTO" && !into.in_name && names_file).then_some(*file)
     })
 }
 
 /// The statement as an error names it: its verb and the kind of object it works on.
-fn label(words: &[&Word]) -> String {
+fn label(text: &Text) -> String {
+    let words = text.words;
     let verb = &words[0].text;
+    if QUERY_VERBS.contains(&verb.as_str()) && file_word(words).is_some() {
+        return INTO_FILE.to_owned();
+    }
     if verb == "SET" && words.get(1).is_some_and(|word| word.text == "DEFAULT") {
         return "SET DEFAULT ROLE".to_owned();
     }
@@ -231,14 +385,14 @@ mod tests {
 
     fn assert_kept(sql: &str, version: &str, name: &str) {
         assert_eq!(
-            kept_statement(sql, version).as_deref(),
-            Some(name),
+            kept_statement(sql, version),
+            Kept::Yes(name.to_owned()),
             "{version}: {sql}"
         );
     }
 
     fn assert_not_kept(sql: &str, version: &str) {
-        assert_eq!(kept_statement(sql, version), None, "{version}: {sql}");
+        assert_eq!(kept_statement(sql, version), Kept::No, "{version}: {sql}");
     }
 
     #[test]
@@ -280,6 +434,21 @@ mod tests {
             (r"CREATE TABLE t (v INT COMMENT 'it\'s')", "CREATE TABLE"),
             // Only what follows the words it is named by cannot be told.
             ("DROP TABLE t /* logs/*.gz */", "DROP TABLE"),
+            ("RENAME /* logs/*.gz */ TABLE t TO t2", "RENAME"),
+            ("/*!40000DROP TABLE t */", "DROP TABLE"),
+            ("SET GLOBAL `max_connections` = 9", "SET GLOBAL"),
+            ("SET @a = 1, @@global.max_connections = 9", "SET GLOBAL"),
+            ("SET /*!40000GLOBAL max_connections = 9 */", "SET GLOBAL"),
+            (
+                "SELECT * FROM t INTO OUTFILE '/tmp/t'",
+                "SELECT INTO OUTFILE",
+            ),
+            (
+                "WITH c AS (SELECT 1) SELECT * FROM c INTO DUMPFILE '/tmp/t'",
+                "SELECT INTO OUTFILE",
+            ),
+            ("KILL QUERY 5", "KILL"),
+            ("SHUTDOWN", "SHUTDOWN"),
         ] {
             for version in [MYSQL, MARIADB, OLD_MARIADB, TIDB] {
                 assert_kept(sql, version, name);
@@ -303,6 +472,22 @@ mod tests {
             "DROP PREPARE p",
             "SET @global = 1",
             "SET @a = (SELECT global FROM t)",
+            "SET @a = @@global.max_connections",
+            "SET @a = CONCAT(1, @@global.max_connections), @b = 2",
+            "SET SESSION sql_mode = @@global.sql_mode",
+            "SET @`x` = @@global.max_connections",
+            "SET @password = 'x'",
+            "SELECT @@global.max_connections INTO @a",
+            "SELECT 'INTO OUTFILE'",
+            "SELECT a AS outfile FROM t",
+            "INSERT INTO dumpfile VALUES (1)",
+            "EXPLAIN SELECT 1 INTO OUTFILE '/tmp/t'",
+            // No comment after the first word hides what these are.
+            "SELECT * FROM t /* logs/*.gz */ WHERE id = 1",
+            "SELECT /*+ it's */ 1",
+            "INSERT /* a /* b */ INTO t VALUES (1)",
+            "UPDATE t SET v = 1 /* never closed",
+            "SET @a = 1 /* logs/*.gz */",
             "SET autocommit = 1",
             "SET SESSION sql_mode = ''",
             "SET ROLE NONE",
@@ -343,14 +528,33 @@ mod tests {
             ("STOP REPLICA", "STOP REPLICA", vec![MYSQL]),
             ("LOAD INDEX INTO CACHE t", "LOAD INDEX", vec![MYSQL]),
             ("BACKUP STAGE START", "BACKUP", vec![MARIADB]),
+            (
+                "PURGE BINARY LOGS BEFORE '2026-01-01'",
+                "PURGE",
+                vec![MYSQL, MARIADB],
+            ),
+            (
+                "SET STATEMENT max_statement_time = 5 FOR DROP TABLE t",
+                "DROP TABLE",
+                vec![MARIADB],
+            ),
+            (
+                "ANALYZE SELECT 1 INTO OUTFILE '/tmp/t'",
+                "SELECT INTO OUTFILE",
+                vec![MARIADB],
+            ),
+            (
+                "EXPLAIN ANALYZE SELECT 1 INTO OUTFILE '/tmp/t'",
+                "SELECT INTO OUTFILE",
+                vec![TIDB],
+            ),
         ] {
             for version in [MYSQL, MARIADB, TIDB] {
-                let expected = keeps.contains(&version).then_some(name);
-                assert_eq!(
-                    kept_statement(sql, version).as_deref(),
-                    expected,
-                    "{version}: {sql}"
-                );
+                if keeps.contains(&version) {
+                    assert_kept(sql, version, name);
+                } else {
+                    assert_not_kept(sql, version);
+                }
             }
         }
     }
@@ -366,7 +570,6 @@ mod tests {
             ("/*M! DROP TABLE t */", vec![MARIADB]),
             ("/*M!100000 DROP TABLE t */", vec![MARIADB]),
             ("/*T! DROP TABLE t */", vec![TIDB]),
-            ("/*T![nope] DROP TABLE t */", vec![]),
             (
                 "CREATE /*!80000 TEMPORARY */ TABLE t (id INT)",
                 vec![MARIADB],
@@ -378,11 +581,11 @@ mod tests {
                 } else {
                     drop
                 };
-                assert_eq!(
-                    kept_statement(sql, version).as_deref(),
-                    keeps.contains(&version).then_some(name),
-                    "{version}: {sql}"
-                );
+                if keeps.contains(&version) {
+                    assert_kept(sql, version, name);
+                } else {
+                    assert_not_kept(sql, version);
+                }
             }
         }
     }
@@ -392,5 +595,68 @@ mod tests {
         // An executable comment to a server where a backslash escapes, a string to the others.
         assert_not_kept(r"/* '' */ SELECT ''/*!DROP TABLE t */", MYSQL);
         assert_kept(r"DROP TABLE t /* '' */", MYSQL, "DROP TABLE");
+    }
+
+    /// A comment that servers may read in more than one way, before the words that name the statement.
+    #[test]
+    fn given_a_comment_that_hides_the_statement_when_read_then_it_is_unclear_and_the_comment_shown()
+    {
+        for (sql, comment) in [
+            ("/* see db/*.sql */ DROP TABLE t", "/* see db/*.sql */"),
+            (
+                "/* the old table //*/ DROP TABLE t",
+                "/* the old table //*/",
+            ),
+            ("/*+ it's */ DROP TABLE t", "/*+ it's */"),
+            ("/* a /* b */ TRUNCATE TABLE t", "/* a /* b */"),
+            ("/* a /* b */ SELECT 1", "/* a /* b */"),
+            ("/*! DROP TABLE t -- */", "/*! DROP TABLE t -- */"),
+            ("/* DROP TABLE t", "/* DROP TABLE t"),
+            (
+                "CREATE /* a /* b */ TEMPORARY TABLE t (id INT)",
+                "/* a /* b */",
+            ),
+            (
+                "CREATE TEMPORARY /* a /* b */ TABLE t (id INT)",
+                "/* a /* b */",
+            ),
+            ("DROP /* a /* b */ TABLE t", "/* a /* b */"),
+            (
+                "SET /* a /* b */ GLOBAL max_connections = 9",
+                "/* a /* b */",
+            ),
+            ("SET @a = 1, /* a /* b */ GLOBAL x = 9", "/* a /* b */"),
+            ("ANALYZE /* a /* b */ TABLE t", "/* a /* b */"),
+            (
+                "SELECT 1 /* a /* b */ INTO OUTFILE '/tmp/t'",
+                "/* a /* b */",
+            ),
+        ] {
+            for version in [MYSQL, MARIADB, OLD_MARIADB, TIDB] {
+                assert_eq!(
+                    kept_statement(sql, version),
+                    Kept::Unclear(Some(comment.to_owned())),
+                    "{version}: {sql}"
+                );
+            }
+        }
+        // TiDB skips the empty statement before it.
+        assert_eq!(kept_statement("; DROP TABLE t", TIDB), Kept::Unclear(None));
+    }
+
+    #[test]
+    fn given_a_comment_a_feature_of_tidb_decides_when_read_then_it_counts_only_where_it_matters() {
+        let hides = "/*T![nope] TRUNCATE t */";
+        assert_eq!(
+            kept_statement(hides, TIDB),
+            Kept::Unclear(Some(hides.to_owned()))
+        );
+        assert_not_kept(hides, MYSQL);
+        assert_kept(
+            "CREATE TABLE t (id BIGINT /*T![auto_rand] AUTO_RANDOM */)",
+            TIDB,
+            "CREATE TABLE",
+        );
+        assert_not_kept("SELECT /*T![nope] STRAIGHT_JOIN */ 1", TIDB);
     }
 }

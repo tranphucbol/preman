@@ -65,10 +65,13 @@ A flow rolls back too and cannot commit. preman's MCP tools only read.
 **MySQL, MariaDB and TiDB keep `CREATE`, `ALTER`, `DROP`, `RENAME`, `TRUNCATE`, `GRANT` and others at once**, and no
 rollback undoes them. So `preman run` refuses one with exit `3` and sends nothing, unless `--commit` is passed: tell the
 user it is final, and ask for that. **A flow always refuses one**, so create a table outside it, with `preman run …
---commit`. `CREATE TEMPORARY TABLE` runs as any write. Postgres and SQLite roll them back.
+--commit`. `SELECT ... INTO OUTFILE`, `PURGE` and `KILL` count as kept too. `CREATE TEMPORARY TABLE` runs as any write. Postgres and SQLite roll them back.
+
+When it refuses because of a comment that can be read in more than one way, reword the comment; do not reach for `--commit`.
 
 preman cannot see into a `CALL`. When a procedure ended the transaction, the status is `NOT ROLLED BACK`, with a warning:
-the change may be kept. Report that; do not call it a trial.
+the change may be kept. A failed or timed-out statement says the same in its error. Report that; do not call it a
+trial, and do not run it again before the data was checked.
 
 ## Scripts
 

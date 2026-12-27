@@ -39,6 +39,8 @@ const SEQUENCE_FUNCTIONS: [&str; 2] = ["NEXTVAL", "SETVAL"];
 const NEXT_WORD: &str = "NEXT";
 const VALUE_WORD: &str = "VALUE";
 
+const SET_VERB: &str = "SET";
+
 const COMMENT_OPEN: &[u8] = b"/*";
 const COMMENT_CLOSE: &[u8] = b"*/";
 const DASHES: &[u8] = b"--";
@@ -179,6 +181,8 @@ pub(crate) struct Word {
     pub after_word: bool,
     /// It goes on a name, as in `@for`, `t.for` or `1for`, so it is no keyword.
     pub in_name: bool,
+    /// Only a `@` or two may stand between it and a `SET`, or a comma of the list a `SET` takes.
+    pub heads_item: bool,
 }
 
 /// What the names just before a place come to, with only space and comments between. More than one
@@ -211,6 +215,10 @@ pub(crate) struct Scan<'s> {
     /// What stands in each executable comment, its mark first.
     pub comments: Vec<&'s [u8]>,
     after_word: bool,
+    /// How many parentheses are open.
+    depth: usize,
+    /// The next word [heads an item](Word::heads_item).
+    at_item: bool,
     /// A `;` was read: more code is a second statement.
     ended: bool,
 }
@@ -226,6 +234,8 @@ impl<'s> Scan<'s> {
             moves_a_sequence: false,
             comments: Vec::new(),
             after_word: false,
+            depth: 0,
+            at_item: false,
             ended: false,
         }
     }
@@ -248,12 +258,19 @@ impl<'s> Scan<'s> {
     /// Reads what is no name, space or comment.
     fn mark(&mut self, byte: u8) {
         self.after_word = false;
+        match byte {
+            b'(' => self.depth += 1,
+            b')' => self.depth = self.depth.saturating_sub(1),
+            _ => {}
+        }
+        self.at_item = byte == b'@' && self.at_item || byte == b',' && self.depth == 0;
         self.moves_a_sequence |= self.before.sequence_function && byte == b'(';
         self.before = Before::default();
     }
 
     /// Collects the words of `sql[at..end]`, which stands in the executable comment `comment`.
-    fn code(&mut self, mut at: usize, end: usize, comment: usize) -> Result<(), Stop> {
+    fn code(&mut self, start: usize, end: usize, comment: usize) -> Result<(), Stop> {
+        let mut at = start;
         while at < end {
             let byte = self.sql[at];
             let rest = &self.sql[at..end];
@@ -277,6 +294,7 @@ impl<'s> Scan<'s> {
                     self.mark(byte);
                 } else {
                     self.after_word = false;
+                    self.at_item = false;
                     self.name(&rest[1..len - 1]);
                 }
                 at += len;
@@ -294,13 +312,18 @@ impl<'s> Scan<'s> {
                     .iter()
                     .position(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$')))
                     .unwrap_or(rest.len());
+                let text = String::from_utf8_lossy(&rest[..len]).to_ascii_uppercase();
+                let sets = text == SET_VERB;
                 self.words.push(Word {
-                    text: String::from_utf8_lossy(&rest[..len]).to_ascii_uppercase(),
+                    text,
                     start: at,
                     comment,
                     after_word: self.after_word,
-                    in_name: at > 0 && goes_on_name(self.sql[at - 1]),
+                    // The version of an executable comment ends where its code starts.
+                    in_name: at > start && goes_on_name(self.sql[at - 1]),
+                    heads_item: self.at_item,
                 });
+                self.at_item = sets;
                 self.after_word = true;
                 self.name(&rest[..len]);
                 at += len;
@@ -450,7 +473,7 @@ fn hint_ends_here(body: &[u8]) -> bool {
             && quotes.chunks(2).all(|pair| pair[0] == pair[1]))
 }
 
-fn find(text: &[u8], wanted: &[u8]) -> Option<usize> {
+pub(crate) fn find(text: &[u8], wanted: &[u8]) -> Option<usize> {
     text.windows(wanted.len()).position(|part| part == wanted)
 }
 

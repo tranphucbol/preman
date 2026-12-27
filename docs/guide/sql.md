@@ -89,7 +89,8 @@ A statement that runs past `queryTimeoutMs` exits `2`, and a write that does is 
 for [what a rollback does not undo](#what-a-rollback-does-not-undo). The
 server ends it where it can. MySQL and TiDB time only reads, so preman ends a write there itself, a
 second later, and does the same on a server that has no statement timeout at all. The longest
-timeout is 2147483647, about 24 days; a longer one counts as that.
+timeout is 2147483647, about 24 days; a longer one counts as that. When MySQL, MariaDB or TiDB may have
+kept a change all the same, the error says so. Look at the data before you run it again.
 
 ## Variables in a query
 
@@ -164,8 +165,8 @@ With it on, the statement runs in a transaction, and what happens next depends o
 ### What a rollback does not undo
 
 MySQL, MariaDB and TiDB keep some statements at once: `CREATE`, `ALTER`, `DROP`, `RENAME`, `TRUNCATE`,
-`GRANT`, `REVOKE`, `FLUSH`, `LOCK TABLES`, `ANALYZE TABLE`, `SET GLOBAL` and others like them. No
-rollback undoes them, so preman does not run one until you say that the change may stay:
+`GRANT`, `REVOKE`, `FLUSH`, `LOCK TABLES`, `ANALYZE TABLE`, `SET GLOBAL` and others like them. Others
+act outside the transaction: `SELECT ... INTO OUTFILE`, `PURGE BINARY LOGS`, `KILL`. No rollback undoes them, so preman does not run one until you say that the change may stay:
 
 - in the app, **Run** asks first. After a yes the statement runs and shows as committed, with no
   **Commit** or **Roll back**; after a no nothing is sent;
@@ -183,11 +184,16 @@ The version the server reports decides, not the url: TiDB is often reached throu
 these servers do roll back runs as any write does, `CREATE TEMPORARY TABLE` among it. Postgres and
 SQLite roll all of these back, except the few that Postgres itself refuses in a transaction.
 
+Some comments can be read in two ways, such as one with a second `/*` in it. When one stands before
+the words that say what the statement is, preman cannot tell whether a rollback would undo it. It then
+refuses the statement, in the app too, and shows the comment. Take the comment out or reword it, or
+pass `--commit`.
+
 preman reads the statement as it is sent, after scripts and `{{vars}}`, but not what it calls. A
 procedure that drops a table looks like any other `CALL`. So after the statement preman asks the
 server whether its transaction is still open. When it is not, the status is `NOT ROLLED BACK` and a
 warning says that the change may be kept. The same is said when rows changed in a table without
-transactions, such as MyISAM.
+transactions, such as MyISAM. A statement that fails or times out says it in its error.
 
 preman cannot see every effect. A procedure that changes a server setting, a sequence or an
 auto-increment counter that moved: these stay after a rollback, and preman does not say so.

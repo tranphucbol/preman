@@ -15,14 +15,16 @@ use preman_errors::{Exit, PremanError, SourceLocation};
 use serde_json::Value;
 
 use crate::bind::Param;
+use crate::kept::calls_a_procedure;
 use crate::login::log_in;
 use crate::probe::{CertCheck, TlsFacts, engine_label, host_of};
 use crate::statement::{Refusal, moves_a_sequence, refusal};
 use crate::tidb::{Kill, is_mariadb, kill_for, server_label, tidb_version};
 use crate::value::{self, Collector};
 use crate::{
-    Column, Decision, Dialect, Ending, Finish, KeptPolicy, KeptStatement, Query, SqlResult, Stop,
-    WriteMode, ending_for, kept_statement, refused_comment, refused_kept, refused_too_long,
+    Column, Decision, Dialect, ENDED_BEFORE_IT_FAILED, Ending, Finish, Kept, KeptPolicy,
+    KeptStatement, LEFT_ROWS, Query, SqlResult, Stop, UNKNOWN_END, WriteMode, ending_for,
+    kept_statement, left_behind, refused_comment, refused_kept, refused_too_long, refused_unclear,
     refused_write, rejected, timed_out, too_long,
 };
 
@@ -82,9 +84,6 @@ const UNSUPPORTED_LOGIN: &str = "MySQL asked for a login method preman does not 
 
 /// Why a statement someone was asked about did not run.
 const ANSWERED_NO: &str = "you chose not to run it, so it was not sent";
-/// Added to the server's error when nothing is left to roll back.
-const ENDED_BEFORE_IT_FAILED: &str =
-    "it ended the transaction before it failed, so what it had changed by then may be kept";
 
 /// The one way a query preman bound can name another number of parameters than it has.
 const OWN_MARK: &str = "each {{variable}} is sent as a ?, so the query cannot hold a ? of its own: write a {{variable}} there";
@@ -205,11 +204,23 @@ pub(crate) async fn execute<F: Finish>(
         .await;
     let (mut result, in_transaction) = match ran {
         Ok(ran) => ran,
-        Err(error) => {
+        Err(mut error) => {
+            let writes = query.write != WriteMode::ReadOnly && refusal(&query.bound.sql).is_some();
             if stop.interrupted.is_some() {
                 kill(&opts, &version, connection_id).await;
+                // The connection is still busy with the statement, so nobody can ask it.
+                if writes {
+                    error.details.push(UNKNOWN_END.to_owned());
+                }
             } else {
-                let _ = conn.query_drop("ROLLBACK").await;
+                let rolled_back = conn.query_drop("ROLLBACK").await.is_ok();
+                if writes
+                    && left_behind(&error).is_none()
+                    && rolled_back
+                    && left_rows(&mut conn).await
+                {
+                    error.details.push(LEFT_ROWS.to_owned());
+                }
                 let _ = conn.disconnect().await;
             }
             return Err(error);
@@ -250,8 +261,11 @@ async fn confirm_kept(
     if !may_roll_back(query.write) {
         return Ok(None);
     }
-    let Some(name) = kept_statement(&query.bound.sql, version) else {
-        return Ok(None);
+    let name = match kept_statement(&query.bound.sql, version) {
+        Kept::No => return Ok(None),
+        // Nobody can say yes to a statement that preman cannot name.
+        Kept::Unclear(comment) => return Err(refused_unclear(comment.as_deref())),
+        Kept::Yes(name) => name,
     };
     let kept = KeptStatement {
         name,
@@ -278,11 +292,13 @@ async fn left_rows(conn: &mut Conn) -> bool {
     if conn.get_warnings() == 0 {
         return false;
     }
-    let warnings: Vec<(String, u16, String)> =
-        conn.query("SHOW WARNINGS").await.unwrap_or_default();
-    warnings
-        .iter()
-        .any(|(_, code, _)| *code == NOT_ALL_ROLLED_BACK_CODE)
+    let warnings: Result<Vec<(String, u16, String)>, _> = conn.query("SHOW WARNINGS").await;
+    // A warning that cannot be read may be that one.
+    warnings.map_or(true, |warnings| {
+        warnings
+            .iter()
+            .any(|(_, code, _)| *code == NOT_ALL_ROLLED_BACK_CODE)
+    })
 }
 
 /// Whether the transaction `begin` started is still the one the session is in. `marked` says
@@ -506,21 +522,27 @@ async fn send(
     let (columns, rows, rows_affected, truncated) = match collected {
         Ok(collected) => collected,
         Err(error) => {
-            let undone = matches!(&error, mysql_async::Error::Server(e) if e.code == DEADLOCK_CODE);
+            let deadlock =
+                matches!(&error, mysql_async::Error::Server(e) if e.code == DEADLOCK_CODE);
             let mut failed = fail(error, &server);
-            if may_roll_back(query.write)
-                && !undone
-                && matches!(in_transaction(conn, marked).await, Ok(false))
-            {
-                failed.details.push(ENDED_BEFORE_IT_FAILED.to_owned());
+            if may_roll_back(query.write) {
+                let left = match in_transaction(conn, marked).await {
+                    Ok(true) => None,
+                    Ok(false) if deadlock && !calls_a_procedure(sql) => None,
+                    Ok(false) => Some(ENDED_BEFORE_IT_FAILED),
+                    Err(_) => Some(UNKNOWN_END),
+                };
+                failed.details.extend(left.map(str::to_owned));
             }
             return Err(failed);
         }
     };
     let still_open = !may_roll_back(query.write)
-        || in_transaction(conn, marked)
-            .await
-            .map_err(|error| fail(error, &server))?;
+        || in_transaction(conn, marked).await.map_err(|error| {
+            let mut failed = fail(error, &server);
+            failed.details.push(UNKNOWN_END.to_owned());
+            failed
+        })?;
     // The timeout is the statement's. MariaDB would hold a commit to it too, which MySQL does not.
     if limit == Some(TimeLimit::MaxStatementTime) && query.write != WriteMode::ReadOnly {
         conn.query_drop("SET SESSION max_statement_time = DEFAULT")

@@ -1104,6 +1104,83 @@ fn given_a_statement_the_server_keeps_when_it_would_roll_back_then_it_is_refused
     }
 }
 
+/// Servers may read these comments in more than one way, so what follows one may be a `DROP`.
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_a_comment_that_hides_the_statement_when_it_would_roll_back_then_it_is_not_sent() {
+    let table = "preman_live_hidden";
+    for (name, url) in mysql_urls() {
+        seed(&url, table);
+        let mut hidden = [
+            "/* see db/*.sql */",
+            "/* drop the old table //*/",
+            "/*+ it's */",
+            "/* a /* b */",
+        ]
+        .map(|comment| format!("{comment} DROP TABLE {table}"))
+        .to_vec();
+        if name == TIDB_URL {
+            hidden.push(format!("/*T![auto_rand] TRUNCATE {table} */"));
+        }
+        for sql in &hidden {
+            for write in [WriteMode::Rollback, WriteMode::Hold] {
+                let error = runtime()
+                    .block_on(run(query(&url, sql, &[], write)))
+                    .expect_err("nobody can tell what it is");
+                assert!(
+                    error.message.contains("take the comment out or reword it"),
+                    "{name}: {sql}: {}",
+                    error.message
+                );
+                assert_eq!(rows_of(&url, table), Some(json!(3)), "{name}: {sql}");
+            }
+        }
+        for sql in [
+            format!("SELECT * /* see db/*.sql */ FROM {table}"),
+            format!("INSERT /* see db/*.sql */ INTO {table} (id) VALUES (7)"),
+            "SET @a = @@global.max_connections".to_owned(),
+        ] {
+            let ending = exec(&url, &sql, WriteMode::Rollback).ending;
+            assert_eq!(ending, Ending::RolledBack, "{name}: {sql}");
+        }
+        let committed = format!("{} DROP TABLE {table}", "/* see db/*.sql */");
+        exec(&url, &committed, WriteMode::Commit);
+        assert_eq!(rows_of(&url, table), None, "{name}");
+    }
+}
+
+/// What no transaction holds: a file the server writes, and its binary logs.
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_a_statement_outside_any_transaction_when_it_would_roll_back_then_it_is_refused() {
+    let (folder, purge) = (
+        "/var/lib/mysql-files",
+        "PURGE BINARY LOGS BEFORE '2001-01-01'",
+    );
+    for (name, url, folder, purge) in mysql_urls().map(|(name, url)| match name {
+        MYSQL_URL => (name, url, folder, Some(purge)),
+        MARIADB_URL => (name, url, "/tmp", Some(purge)),
+        // TiDB has no binary logs.
+        _ => (name, url, "/tmp", None),
+    }) {
+        let unique = std::process::id();
+        let file = format!("SELECT 1 INTO OUTFILE '{folder}/preman_live_{unique}'");
+        let kill = Some("KILL 999999999");
+        for sql in [Some(file.as_str()), purge, kill].into_iter().flatten() {
+            let error = runtime()
+                .block_on(run(query(&url, sql, &[], WriteMode::Rollback)))
+                .expect_err("no rollback undoes it");
+            assert!(
+                error.message.contains(" cannot be rolled back: "),
+                "{name}: {sql}: {}",
+                error.message
+            );
+        }
+        // It would fail if the refused one had left the file.
+        exec(&url, &file, WriteMode::Commit);
+    }
+}
+
 #[test]
 #[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
 fn given_a_yes_when_the_server_keeps_the_statement_then_it_runs_and_is_committed() {
@@ -1160,8 +1237,8 @@ fn given_a_statement_that_ends_the_transaction_unseen_when_it_ran_then_no_rollba
     let every = [MYSQL_URL, MARIADB_URL, TIDB_URL].as_slice();
     let temporary = "CREATE TEMPORARY TABLE preman_live_own (id INT)".to_owned();
     cases.push((every, None, temporary, true, 3));
-    let featured = format!("/*T![auto_rand] TRUNCATE {table} */");
-    cases.push(([TIDB_URL].as_slice(), None, featured, false, 0));
+    let traced = "TRACE COMMIT".to_owned();
+    cases.push(([TIDB_URL].as_slice(), None, traced, false, 3));
     let immediate = format!("EXECUTE IMMEDIATE 'TRUNCATE {table}'");
     cases.push(([MARIADB_URL].as_slice(), None, immediate, false, 0));
     for (name, url) in mysql_urls() {
@@ -1239,6 +1316,49 @@ fn given_a_statement_that_fails_after_a_commit_when_it_would_roll_back_then_the_
         assert_eq!(rows_of(&url, table), Some(json!(0)), "{name}");
         let details = fails("UPDATE preman_live_nope SET id = 1");
         assert!(!ended(&details), "{name}: {details:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_a_call_that_leaves_a_change_when_it_times_out_or_fails_then_the_error_says_so() {
+    let (table, plain, own) = (
+        "preman_live_left",
+        "preman_live_left_plain",
+        "preman_live_left_own",
+    );
+    // MariaDB ends one SLEEP at the timeout without an error. The loop ends by itself, because MySQL
+    // may miss the kill between two statements of a procedure.
+    let stalls = format!(
+        "DELETE FROM {table}; COMMIT; SET @n = 0; \
+         WHILE @n < 20 DO SET @n = @n + 1; DO SLEEP(0.2); END WHILE"
+    );
+    let fails = format!("INSERT INTO {plain} VALUES (1); SELECT nope FROM {plain}");
+    for (name, url) in mysql_urls().filter(|(name, _)| *name != TIDB_URL) {
+        for (body, exit, says) in [
+            (&stalls, Exit::Transport, "may be kept"),
+            (&fails, Exit::Business, "changed by then is kept"),
+        ] {
+            seed(&url, table);
+            server_runs(
+                &url,
+                &[
+                    &format!("DROP TABLE IF EXISTS {plain}"),
+                    &format!("CREATE TABLE {plain} (id INT) ENGINE = MyISAM"),
+                    &format!("DROP PROCEDURE IF EXISTS {own}"),
+                    &format!("CREATE PROCEDURE {own}() BEGIN {body}; END"),
+                ],
+            );
+            let mut call = query(&url, &format!("CALL {own}()"), &[], WriteMode::Rollback);
+            call.settings.timeout_ms = 500;
+            let error = runtime()
+                .block_on(run(call))
+                .expect_err("it does not end well");
+            assert_eq!(error.exit_code, exit, "{name}: {}", error.message);
+            let told = error.details.iter().any(|line| line.ends_with(says));
+            assert!(told, "{name}: {:?}", error.details);
+        }
+        assert_eq!(rows_of(&url, plain), Some(json!(1)), "{name}");
     }
 }
 

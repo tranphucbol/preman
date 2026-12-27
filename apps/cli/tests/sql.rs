@@ -594,11 +594,12 @@ fn given_live_servers_when_the_shop_runs_then_each_answers_as_sqlite_does() {
 }
 
 const FAKE_VERSION: &str = "8.4.13";
+const TIMEOUT_MS: u64 = 2_000;
 
 /// A request on the `mysql` connection that may change data.
 fn write_request(sql: &str) -> String {
     format!(
-        "$kind: sql-request\nname: Change\nconnection: mysql\nquery: {sql}\nsettings:\n  mutationsEnabled: true\n"
+        "$kind: sql-request\nname: Change\nconnection: mysql\nquery: {sql}\nsettings:\n  mutationsEnabled: true\n  queryTimeoutMs: {TIMEOUT_MS}\n"
     )
 }
 
@@ -696,4 +697,50 @@ fn given_an_insert_when_run_on_mysql_then_it_still_rolls_back() {
     assert!(said.contains("✓ ROLLED BACK 1 row changed"), "{said}");
     assert!(said.contains("so nothing changed"), "{said}");
     assert_eq!(server.tables()["orders"], 0);
+}
+
+/// Servers may read these comments in more than one way, so preman cannot see the statement after one.
+#[test]
+fn given_a_comment_that_hides_the_statement_when_run_without_commit_then_it_is_never_sent() {
+    for comment in [
+        "/* see db/*.sql */",
+        "/* drop the old table //*/",
+        "/*+ it's */",
+        "/* a /* b */",
+    ] {
+        let sql = format!("{comment} DROP TABLE orders");
+        for args in [&["run", "shop/Change"][..], &["flow", "run", "Change"]] {
+            let (output, server) = change(&sql, args);
+
+            let said = said(&output);
+            assert_eq!(output.status.code(), Some(3), "{sql}: {said}");
+            let advice = format!("take the comment out or reword it: {comment}");
+            assert!(said.contains(&advice), "{sql}: {said}");
+            let sent = server.statements();
+            assert!(!sent.iter().any(|sql| sql.contains("DROP")), "{sent:?}");
+        }
+        let (output, server) = change(&sql, &["run", "shop/Change", "--commit"]);
+        assert_eq!(output.status.code(), Some(0), "{sql}: {}", said(&output));
+        assert!(server.statements().contains(&sql), "{sql}");
+    }
+    let insert = "INSERT /* see db/*.sql */ INTO orders VALUES (1)";
+    let (output, _) = change(insert, &["run", "shop/Change"]);
+    assert!(said(&output).contains("✓ ROLLED BACK"), "{}", said(&output));
+}
+
+#[test]
+fn given_a_call_that_runs_past_its_timeout_when_run_then_a_change_may_be_kept() {
+    for args in [
+        &["run", "shop/Change"][..],
+        &["run", "shop/Change", "--commit"],
+        &["flow", "run", "Change"],
+    ] {
+        let (output, server) = change("CALL stall_orders()", args);
+
+        let said = said(&output);
+        assert_eq!(output.status.code(), Some(2), "{said}");
+        assert!(said.contains("ran past its 2000 ms timeout"), "{said}");
+        assert!(said.contains("a change it made may be kept"), "{said}");
+        assert!(!server.tables().contains_key("orders"));
+    }
 }

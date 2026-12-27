@@ -1,6 +1,6 @@
 # 149: A Statement The Server Keeps Needs A Yes
 
-Status: Accepted. Amends [131](131-sql-requests-are-a-preman-kind.md).
+Status: Accepted. Amends [131](131-sql-requests-are-premans-own-kind.md).
 
 ## Decision
 
@@ -11,6 +11,11 @@ nothing had changed. Now:
 - **Before the statement.** After connecting, preman reads the version the server reports and the text
   it is about to send. When this server keeps such a statement at once, a run that would roll back is
   refused, and the error names the statement and the server. `--commit` runs it.
+- **What acts outside the transaction counts as kept**: `SELECT ... INTO OUTFILE`, `PURGE BINARY LOGS`,
+  `KILL`, `SET GLOBAL`.
+- **A comment that hides the statement is refused**, when it can be read in more than one way and stands
+  before the words that decide. The app refuses it too and does not ask: a question that cannot name the
+  statement is not one a person can answer. `--commit` runs it.
 - **In the app**, one request sent by a person asks first. A yes runs it as a commit. A no, Escape, a
   closed page or another workspace is a no. The engine asks through a port the window gives it; with
   no port it refuses, so a page that forgets to ask changes nothing.
@@ -21,6 +26,8 @@ nothing had changed. Now:
   result is `not-rolled-back`, with a warning. So is a rollback that the server says left rows in a
   table without transactions. TiDB before 6.2 has no savepoints; there the server's in-transaction flag
   decides.
+- **A statement that fails or times out** says in its error that a change may be kept, when the transaction
+  was gone, or when preman could not see what became of it.
 
 `kept.rs` in `preman-sql` holds the list of statements per server.
 
@@ -48,6 +55,7 @@ the pre-request scripts twice, and the text could differ from the one the questi
 - A run that rolls back costs two more round trips: the savepoint and its release.
 - A run waits for its answer without a time limit, and the other runs of that workspace wait with it.
   Cancel ends it.
+- A harmless statement behind such a comment is refused too, until the comment is reworded.
 - The list has to follow the servers. When one starts to commit a statement the list lacks, the
   result is `not-rolled-back` instead of a refusal.
 - Some effects are outside a transaction and nothing reports them: a function that sets a global

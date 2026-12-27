@@ -32,7 +32,7 @@ use serde_json::{Map, Value, json};
 pub use bind::{Bound, Param, TokenKind, TokenUse};
 pub use dialect::{Brand, Dialect, MASKED_PASSWORD, mask_password};
 pub use hold::{HOLD_SECONDS, finish_hold, hold_is_open};
-pub use kept::kept_statement;
+pub use kept::{Kept, kept_statement};
 pub use preman_sql_url::ResolvedUrl;
 pub use probe::{CertCheck, Probe, ProbeOutcome, TlsFacts, probe};
 pub use value::MAX_RESULT_BYTES;
@@ -439,11 +439,59 @@ pub(crate) fn refused_kept(kept: &KeptStatement, advice: &str) -> PremanError {
     )
 }
 
+/// A statement whose kind preman cannot read, in a run that would roll it back, refused before it is
+/// sent: it may be one the server keeps. `comment` is the one that hides it.
+pub(crate) fn refused_unclear(comment: Option<&str>) -> PremanError {
+    let message = match comment {
+        Some(comment) => {
+            let line = comment.split_whitespace().collect::<Vec<_>>().join(" ");
+            format!(
+                "servers may read a comment in the statement in more than one way, so preman cannot \
+                 tell whether a rollback would undo it; take the comment out or reword it: {}",
+                cut_comment(&line)
+            )
+        }
+        None => {
+            "preman cannot tell which statement this is, so nor whether a rollback would undo it; \
+                 take out the ; or the control character before it"
+                .to_owned()
+        }
+    };
+    rejected(&message, Vec::new())
+}
+
+/// What a failed statement may have left, as the last of its details.
+pub(crate) const LEFT_BEHIND: [&str; 3] = [
+    "it ended the transaction before it failed, so what it had changed by then may be kept",
+    "it changed a table that has no transactions, so what it had changed by then is kept",
+    "preman could not see what became of its transaction, so a change it made may be kept",
+];
+pub(crate) const ENDED_BEFORE_IT_FAILED: &str = LEFT_BEHIND[0];
+pub(crate) const LEFT_ROWS: &str = LEFT_BEHIND[1];
+pub(crate) const UNKNOWN_END: &str = LEFT_BEHIND[2];
+
+/// What the statement that failed with `error` may have changed all the same, or none when nothing
+/// says that it did.
+pub fn left_behind(error: &PremanError) -> Option<&str> {
+    let mut details = error.details.iter().map(String::as_str);
+    details.find(|detail| LEFT_BEHIND.contains(detail))
+}
+
 /// How much of a comment a refusal shows.
 const SHOWN_COMMENT_CHARS: usize = 80;
 
 /// A read whose `comment` may hide a write, refused before it is sent.
 pub(crate) fn refused_comment(comment: &str) -> PremanError {
+    rejected(
+        "servers may read a comment in the statement in more than one way, and this request is read-only",
+        vec![format!(
+            "take the comment out or reword it: {}",
+            cut_comment(comment)
+        )],
+    )
+}
+
+fn cut_comment(comment: &str) -> String {
     let mut shown = comment
         .chars()
         .take(SHOWN_COMMENT_CHARS)
@@ -451,10 +499,7 @@ pub(crate) fn refused_comment(comment: &str) -> PremanError {
     if shown.len() < comment.len() {
         shown.push('…');
     }
-    rejected(
-        "servers may read a comment in the statement in more than one way, and this request is read-only",
-        vec![format!("take the comment out or reword it: {shown}")],
-    )
+    shown
 }
 
 /// A read of `length` bytes whose check does not fit in a message of `max_packet` bytes, refused
