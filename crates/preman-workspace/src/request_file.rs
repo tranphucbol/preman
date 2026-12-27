@@ -20,6 +20,8 @@ pub const KAFKA_KIND: &str = "kafka-request";
 pub const SQL_KIND: &str = "sql-request";
 /// preman's own Redis kind (record 138).
 pub const REDIS_KIND: &str = "redis-request";
+/// Postman's WebSocket kind. Not in [`RUNNABLE_KINDS`] until a run can send it.
+pub const WEBSOCKET_KIND: &str = "websocket-request";
 /// The `$kind` values preman can invoke, in the order the error lists them.
 pub const RUNNABLE_KINDS: [&str; 5] = [GRPC_KIND, HTTP_KIND, KAFKA_KIND, SQL_KIND, REDIS_KIND];
 

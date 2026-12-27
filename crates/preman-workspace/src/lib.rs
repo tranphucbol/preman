@@ -10,6 +10,7 @@
 //! - [`connections`]: the databases and Kafka clusters of `.postman/connections.yaml`.
 //! - [`kafka_cluster`]: the connection a Kafka request names, or the cluster it holds itself.
 //! - [`examples`]: a request's saved examples, the `http-example` files a mock answers with.
+//! - [`messages`]: a WebSocket request's saved messages, one `websocket-message` file each.
 //! - [`mocks`]: Postman's code mocks, a manifest and a script per scenario under `postman/mocks`.
 //! - [`files`]: a file a request names, kept inside the workspace, and inherited auth.
 //! - [`atomic`]: the sibling-temp-file write every file preman changes goes through.
@@ -30,6 +31,7 @@ pub mod files;
 pub mod js;
 pub mod kafka_cluster;
 pub mod links;
+pub mod messages;
 pub mod mocks;
 pub mod path;
 pub mod paths;
