@@ -22,7 +22,7 @@ getrandom.workspace = true
 httparse.workspace = true
 indexmap.workspace = true
 serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip", "unbounded_depth"] }
-sha1 = "0.10"
+sha1.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
 url.workspace = true
 

@@ -83,6 +83,9 @@ crates/                          the engine; no crate here depends on preman-pro
   preman-redis/                  Redis requests: the url, one command's text, read or write, the RESP
                                  client (record 138)
   preman-redis-fake/             test support only: a Redis server in the test process
+  preman-websocket/              WebSocket: a message's formats, the handshake's headers and checks,
+                                 and the session that sends and reads until it ends (record 152)
+  preman-websocket-fake/         test support only: a WebSocket server whose path says how it behaves
   preman-mysql-fake/             test support only: a MySQL server that commits `CREATE`, `DROP` and
                                  `TRUNCATE` by itself, as the real ones do (record 149)
   preman-runner/                 run a selection end to end: scripts, interpolate, invoke, write back

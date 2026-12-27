@@ -882,4 +882,8 @@ never costs the rest of the layout.
 151 describes each field of a workspace file in the tree that checks it, and makes the JSON Schema from the
 trees. A debug build stops when code reads a key its tree does not declare. Unknown keys stay allowed.
 
+152 runs a WebSocket request as a session with an end: it sends the messages the request names, reads until
+a limit, silence or the server ends it, and closes. The frames are tungstenite's; the handshake is
+preman-http's.
+
 `TEMPLATE.md` is the shape of a new one.

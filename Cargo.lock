@@ -5782,6 +5782,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "preman-websocket"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures",
+ "getrandom 0.3.4",
+ "preman-errors",
+ "preman-http",
+ "preman-json",
+ "preman-tls",
+ "preman-websocket-fake",
+ "sha1 0.10.7",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+]
+
+[[package]]
+name = "preman-websocket-fake"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "rustls",
+ "rustls-pki-types",
+ "sha1 0.10.7",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "preman-workspace"
 version = "0.1.0"
 dependencies = [
@@ -8282,6 +8312,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tokio-tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17a073bfed563fa236697a068031408a93cd9522e08abf9933ead3e73411bd71"
+dependencies = [
+ "futures-util",
+ "log",
+ "tokio",
+ "tungstenite 0.30.0",
+]
+
+[[package]]
 name = "tokio-util"
 version = "0.7.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8617,6 +8659,18 @@ dependencies = [
  "sha1 0.10.7",
  "thiserror 2.0.21",
  "utf-8",
+]
+
+[[package]]
+name = "tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e48ac77174b19c110a50ab2128b24215ac9cb40e0e12e093fb602d175c569d22"
+dependencies = [
+ "bytes",
+ "log",
+ "rand 0.10.4",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
