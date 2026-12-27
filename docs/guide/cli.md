@@ -176,7 +176,8 @@ descriptor` when it fell back to the embedded descriptor, or `schema reflection`
 ## The fields of a file
 
 `preman schema` lists the types of YAML file preman reads, `preman schema <type>` every field of one with an
-example, and a field's path what is below it. For the blocks of a `.flow` file, see `preman flow kinds`.
+example, and a field's path what is below it. For the fields of a `.flow` file's blocks, see
+`preman flow kinds --json`.
 
 ```sh
 preman schema                          # http, grpc, kafka, sql, redis, collection, example, …

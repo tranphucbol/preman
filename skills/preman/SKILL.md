@@ -31,7 +31,7 @@ which field, and how to verify. Then read the row of the work.
 | preman's MCP tools are offered | drafts in the app      | [mcp.md](references/mcp.md)                                     | `lint_flow`, `read_tab` |
 
 `preman schema <type>` has every field of a YAML file: `http`, `grpc`, `kafka`, `sql`, `redis`, `collection`, `connections`
-and more; for a flow's blocks, `preman flow kinds`. Look there before you write a field no example here has. `preman --help`, and `--help` after `flow`, `mock`,
+and more; for a flow's blocks, `preman flow kinds --json`. Look there before you write a field no example here has. `preman --help`, and `--help` after `flow`, `mock`,
 `connections` or `schema`, describe the version installed here. When one of them and this skill disagree, the command is right.
 
 ## What a command does to the world

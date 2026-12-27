@@ -26,7 +26,8 @@ pub struct FileType {
     /// What the file holds, in a few words.
     pub about: &'static str,
     /// Where such a file is, from the workspace root: a glob an editor can use too. `**` may be
-    /// no folder at all, and preman finds the file in every place that fits.
+    /// no folder at all, and preman finds the file in every place that fits; an example only beside
+    /// its request.
     pub path: &'static str,
     pub shape: Shape,
     /// A whole file, small enough to read at a glance.
@@ -126,7 +127,7 @@ pub static FILE_TYPES: [FileType; 12] = [
     },
     FileType {
         name: "example",
-        about: "a saved response of the request its .resources folder is named after; a mock can answer with it",
+        about: "a saved response of the request file its *.resources folder is named after; a mock can answer with it",
         path: "postman/collections/*/**/.resources/*.resources/examples/*.example.yaml",
         shape: Shape::One(&HTTP_EXAMPLE),
         example: examples::EXAMPLE,

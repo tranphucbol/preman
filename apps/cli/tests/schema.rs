@@ -139,7 +139,7 @@ fn given_help_when_asked_for_then_it_is_that_of_schema() {
     let help = shown(&["--help"]);
     assert!(help.starts_with("preman schema — "), "{help}");
     assert!(help.contains("preman schema <type> --json"), "{help}");
-    assert!(help.contains("preman flow kinds"), "{help}");
+    assert!(help.contains("preman flow kinds --json"), "{help}");
 }
 
 #[test]

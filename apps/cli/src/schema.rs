@@ -26,7 +26,7 @@ kind: preman schema connections kafka.sasl.
 It reads no file and needs no workspace. A key that is not listed is kept and stops no run; preman
 lint warns about one in a Redis request or among a mock's conditions.
 
-A .flow file is not here. For a flow's blocks: preman flow kinds.
+A .flow file is not here. For the fields of a flow's blocks: preman flow kinds --json.
 
 Options
   --json               machine-readable output; without a type, the list
