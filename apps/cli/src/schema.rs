@@ -1,7 +1,7 @@
 //! `preman schema`: the fields of every workspace file, from the trees that check them (record 151).
 
 use preman_errors::{Exit, PremanError};
-use preman_schema::words::children;
+use preman_schema::words::{children, has_entries, takes_any_name};
 use preman_schema::{FILE_TYPES, FileType, Pick, REQUEST, Shape, json};
 use preman_yaml::check::{Field, Schema};
 
@@ -10,7 +10,7 @@ use crate::render::schema::{render_field, render_tree, render_type, render_types
 use crate::render::to_json;
 
 pub fn help() -> String {
-    "preman schema — the fields of every file preman reads, from the code that reads them
+    "preman schema — the fields of the YAML files preman reads, from the code that reads them
 
 Usage
   preman schema                      the types of file, and where each is
@@ -23,7 +23,10 @@ one: preman schema request --json is what an editor needs for *.request.yaml. A 
 its path with dots, and an entry of a list needs no number. A connection's fields start with its
 kind: preman schema connections kafka.sasl.
 
-It reads no file and needs no workspace. A key that is not listed is kept and never an error.
+It reads no file and needs no workspace. A key that is not listed is kept and stops no run; preman
+lint warns about one in a Redis request or among a mock's conditions.
+
+A .flow file is not here. For a flow's blocks: preman flow kinds.
 
 Options
   --json               machine-readable output; without a type, the list
@@ -48,10 +51,11 @@ pub fn command(rest: &[String], json: bool) -> Result<Exit, PremanError> {
         [name, path] => {
             let file = file_type(name)?;
             match (find(file, path)?, json) {
-                (Found::Tree(schema), true) => {
-                    to_json(&json::of_tree(&format!("{} {path}", file.name), schema))
+                (Found::Tree(pick, schema), true) => {
+                    let title = format!("{} {path}", file.name);
+                    to_json(&json::of_case(&title, pick, path, schema))
                 }
-                (Found::Tree(schema), false) => render_tree(file, path, schema),
+                (Found::Tree(_, schema), false) => render_tree(file, path, schema),
                 (Found::Field(field), true) => to_json(&json::of_field(field)),
                 (Found::Known(field), true) => to_json(&json::of_known(field)),
                 (Found::Field(field) | Found::Known(field), false) => {
@@ -84,13 +88,13 @@ fn file_type(name: &str) -> Result<&'static FileType, PremanError> {
 /// What a path names.
 enum Found {
     /// All the fields of one kind.
-    Tree(&'static Schema),
+    Tree(&'static Pick, &'static Schema),
     Field(&'static Field),
     /// A key the check leaves loose.
     Known(&'static Field),
 }
 
-fn find(file: &FileType, path: &str) -> Result<Found, PremanError> {
+fn find(file: &'static FileType, path: &str) -> Result<Found, PremanError> {
     let mut words = path.split('.');
     let mut above = file.name.to_owned();
     let unknown = |details: String| {
@@ -108,22 +112,21 @@ fn find(file: &FileType, path: &str) -> Result<Found, PremanError> {
                 )));
             };
             kind.clone_into(&mut above);
-            Some(Found::Tree(tree))
+            Some(Found::Tree(pick, tree))
         }
     };
     for word in words {
         let fields = match (&found, &file.shape) {
-            (Some(Found::Tree(schema)), _) | (None, Shape::One(schema)) => schema.fields(),
+            (Some(Found::Tree(_, schema)), _) | (None, Shape::One(schema)) => schema.fields(),
             (Some(Found::Field(field) | Found::Known(field)), _) => children(field),
             (None, _) => &[],
         };
         let Some(field) = fields.iter().find(|field| field.key == word) else {
-            let keys: Vec<&str> = fields.iter().map(|field| field.key).collect();
-            return Err(unknown(if keys.is_empty() {
-                format!("{above} has no fields that preman knows")
-            } else {
-                format!("{above} has {}", keys.join(", "))
-            }));
+            let holder = match &found {
+                Some(Found::Field(field) | Found::Known(field)) => Some(*field),
+                _ => None,
+            };
+            return Err(unknown(what_is_below(&above, holder, fields)));
         };
         let loose = match &found {
             Some(Found::Field(above)) => !above.known.is_empty(),
@@ -139,6 +142,25 @@ fn find(file: &FileType, path: &str) -> Result<Found, PremanError> {
     }
     // INFALLIBLE in practice: a split has at least one word.
     found.ok_or_else(|| unknown(String::new()))
+}
+
+/// What can stand after `name` in a path. `field` is what it names, unless that is a whole file.
+fn what_is_below(name: &str, field: Option<&Field>, fields: &[Field]) -> String {
+    if fields.is_empty() {
+        return format!("{name} has no fields that preman knows");
+    }
+    let keys: Vec<&str> = fields.iter().map(|field| field.key).collect();
+    let keys = keys.join(", ");
+    match field {
+        Some(field) if takes_any_name(field) && field.known.is_empty() => {
+            format!("{name} takes any name; a row has {keys}")
+        }
+        Some(field) if takes_any_name(field) => {
+            format!("{name} takes any name; preman knows {keys}")
+        }
+        Some(field) if has_entries(field) => format!("each entry of {name} has {keys}"),
+        _ => format!("{name} has {keys}"),
+    }
 }
 
 fn tree(pick: &Pick, kind: &str) -> Option<&'static Schema> {

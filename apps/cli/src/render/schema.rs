@@ -53,7 +53,10 @@ pub fn render_type(file: &FileType) -> String {
         String::new(),
     ];
     match &file.shape {
-        Shape::One(schema) => lines.extend(rows(schema.fields(), None)),
+        Shape::One(schema) => {
+            lines.extend(rows(schema.fields(), None));
+            lines.extend(row_hint(file.name, "", schema.fields()));
+        }
         Shape::Pick(pick) => {
             lines.push(format!("{} picks the fields:", pick.key));
             lines.push(String::new());
@@ -111,6 +114,7 @@ fn pointers(pick: &Pick) -> Vec<String> {
 pub fn render_tree(file: &FileType, path: &str, schema: &Schema) -> String {
     let mut lines = vec![bold(&format!("{} {path}", file.name)), String::new()];
     lines.extend(rows(schema.fields(), None));
+    lines.extend(row_hint(file.name, &format!("{path}."), schema.fields()));
     lines.join("\n")
 }
 
@@ -133,11 +137,32 @@ pub fn render_field(file: &FileType, path: &str, field: &Field) -> String {
             lines.extend([note.to_owned(), String::new()]);
         }
         lines.extend(rows(below, None));
+        lines.extend(row_hint(file.name, &format!("{path}."), below));
     }
     if matches!(file.shape, Shape::One(_)) {
         lines.extend(example(block(file.example, path)));
     }
     lines.join("\n")
+}
+
+/// How to see what a map or rows hold, which the list of `fields` leaves out, by the first of them.
+fn row_hint(file: &str, above: &str, fields: &'static [Field]) -> Vec<String> {
+    fn first(fields: &'static [Field], above: &str) -> Option<String> {
+        fields.iter().find_map(|field| {
+            let path = format!("{above}{}", field.key);
+            if is_map_or_rows(field) {
+                Some(path)
+            } else {
+                first(children(field), &format!("{path}."))
+            }
+        })
+    }
+    first(fields, above).map_or_else(Vec::new, |path| {
+        vec![
+            String::new(),
+            format!("map or rows: preman schema {file} {path} shows both forms."),
+        ]
+    })
 }
 
 /// The lines of a top-level field in an example, when it has them.

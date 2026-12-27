@@ -105,6 +105,44 @@ fn given_a_field_when_shown_then_its_type_its_words_and_those_below_are_there() 
 }
 
 #[test]
+fn given_fields_written_as_rows_when_shown_then_a_line_says_how_to_see_a_row() {
+    let hint = |args: &[&str]| {
+        shown(args)
+            .lines()
+            .find(|line| line.starts_with("map or rows: "))
+            .map(str::to_owned)
+    };
+    for (args, path) in [
+        (&["http"][..], "http headers"),
+        (&["http", "body"], "http body.urlencoded"),
+        (&["collection"], "collection auth.credentials"),
+        (
+            &["request", "grpc-request"],
+            "request grpc-request.metadata",
+        ),
+    ] {
+        assert_eq!(
+            hint(args),
+            Some(format!(
+                "map or rows: preman schema {path} shows both forms."
+            ))
+        );
+        let named: Vec<&str> = path.split(' ').collect();
+        assert!(shown(&named).contains("As a map"), "{path}");
+    }
+    assert_eq!(hint(&["sql"]), None);
+    assert_eq!(hint(&["http", "headers"]), None);
+}
+
+#[test]
+fn given_help_when_asked_for_then_it_is_that_of_schema() {
+    let help = shown(&["--help"]);
+    assert!(help.starts_with("preman schema — "), "{help}");
+    assert!(help.contains("preman schema <type> --json"), "{help}");
+    assert!(help.contains("preman flow kinds"), "{help}");
+}
+
+#[test]
 fn given_a_file_whose_kind_picks_the_fields_when_shown_then_a_path_starts_with_the_kind() {
     let connections = shown(&["connections"]);
     for kind in [
@@ -116,7 +154,12 @@ fn given_a_file_whose_kind_picks_the_fields_when_shown_then_a_path_starts_with_t
     }
     assert!(shown(&["connections", "kafka.sasl"]).contains("mechanism"));
     assert!(shown(&["connections", "redis"]).contains("url"));
-    assert!(json(&["connections", "sql"])["properties"]["url"].is_object());
+    // Alone it is of one kind, so it takes no other.
+    for kind in ["sql", "kafka", "redis"] {
+        let schema = json(&["connections", kind]);
+        assert_eq!(schema["properties"]["kind"]["const"], kind);
+        assert!(schema["properties"]["kind"]["description"].is_string());
+    }
     assert_eq!(
         refused(&["connections", "url"]),
         "error: connections has no field \"url\"\nits fields depend on kind: start with sql, kafka or redis\n"
@@ -154,6 +197,28 @@ fn given_an_unknown_name_when_asked_for_then_the_error_lists_what_there_is() {
     assert_eq!(
         refused(&["http", "body.contents"]),
         "error: http has no field \"body.contents\"\nbody has type, content, formdata, urlencoded, file, graphql\n"
+    );
+    for (args, below) in [
+        (
+            ["http", "headers.Accept"],
+            "headers takes any name; a row has key, value, disabled\n",
+        ),
+        (
+            ["preman", "flows.files.a"],
+            "each entry of files has scriptsModifyEnvVars\n",
+        ),
+        (
+            ["kafka", "messages.x"],
+            "each entry of messages has $kind, id, name, topic, ",
+        ),
+    ] {
+        let text = refused(&args);
+        let (_, details) = text.split_once('\n').expect("details");
+        assert!(details.starts_with(below), "{text}");
+    }
+    assert!(
+        refused(&["http", "auth.credentials.x"])
+            .contains("\ncredentials takes any name; preman knows ")
     );
     assert!(refused(&["http", ""]).contains("\nhttp has $kind, name, description, url,"));
     assert_eq!(
