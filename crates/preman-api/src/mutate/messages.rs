@@ -87,11 +87,16 @@ fn way_inside(parent: &str, child: &str) -> Option<String> {
     if is_within(parent, child) {
         return Some(path::relative(parent, child));
     }
-    let (parent, child) = (
-        std::fs::canonicalize(parent).ok()?,
-        std::fs::canonicalize(child).ok()?,
-    );
-    let inside = child.strip_prefix(parent).ok()?;
+    let parent = std::fs::canonicalize(parent).ok()?;
+    let is_parent = |at: &&Path| std::fs::canonicalize(at).is_ok_and(|at| at == parent);
+    let child = Path::new(child);
+    // By the written path first: a link inside `parent` leads out of it.
+    let resolved = std::fs::canonicalize(child).ok();
+    let inside = match child.ancestors().find(is_parent) {
+        Some(at) => child.strip_prefix(at),
+        None => resolved.as_ref()?.strip_prefix(&parent),
+    }
+    .ok()?;
     let names: Vec<_> = inside.iter().map(|name| name.to_string_lossy()).collect();
     Some(names.join("/"))
 }
@@ -241,10 +246,14 @@ pub(super) fn rebased(
 }
 
 /// The requests outside `group` that name a messages folder inside it, with the text that names it
-/// once the group is at `next`. One that does not read cannot be told, so the group stays.
+/// once the group is at `next`. One that does not read cannot be told, so a group with messages stays.
 pub(super) fn followers(group: &str, next: &str) -> Result<Vec<(String, String)>, PremanError> {
     let mut out = Vec::new();
-    if group == next || !holds_messages(group)? {
+    if group == next {
+        return Ok(out);
+    }
+    let holding = holding(group)?;
+    if holding == Holding::Nothing {
         return Ok(out);
     }
     let mut unknown = Vec::new();
@@ -253,7 +262,9 @@ pub(super) fn followers(group: &str, next: &str) -> Result<Vec<(String, String)>
             Uses::Folder(messages) => messages,
             Uses::Nothing => continue,
             Uses::Unknown => {
-                unknown.push(does_not_read(&file));
+                if holding == Holding::Messages {
+                    unknown.push(does_not_read(&file));
+                }
                 continue;
             }
         };
@@ -292,22 +303,40 @@ fn others_of(group: &str) -> Result<Vec<String>, PremanError> {
     })
 }
 
-/// Whether a message file is anywhere in the directory, the hidden folders included.
-fn holds_messages(dir: &str) -> Result<bool, PremanError> {
+/// What a group has that a request outside it may name.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Holding {
+    Nothing,
+    /// A link, which may lead to messages. They are not looked for: it may lead to anything.
+    Link,
+    Messages,
+}
+
+/// The most that is anywhere in the directory, the hidden folders included.
+fn holding(dir: &str) -> Result<Holding, PremanError> {
     if !message_files(dir)?.is_empty() {
-        return Ok(true);
+        return Ok(Holding::Messages);
     }
+    let mut most = Holding::Nothing;
     for (name, kind) in read_dir(dir)? {
-        if kind.is_dir() && holds_messages(&path::join(&[dir, &name]))? {
-            return Ok(true);
+        most = most.max(if kind.is_symlink() {
+            Holding::Link
+        } else if kind.is_dir() {
+            holding(&path::join(&[dir, &name]))?
+        } else {
+            Holding::Nothing
+        });
+        if most == Holding::Messages {
+            break;
         }
     }
-    Ok(false)
+    Ok(most)
 }
 
 /// Refuses to delete a group whose saved messages a request outside it may send.
 pub(super) fn refuse_if_used_outside(group: &str) -> Result<(), PremanError> {
-    if !holds_messages(group)? {
+    let holding = holding(group)?;
+    if holding == Holding::Nothing {
         return Ok(());
     }
     let users: Vec<String> = others_of(group)?
@@ -316,7 +345,7 @@ pub(super) fn refuse_if_used_outside(group: &str) -> Result<(), PremanError> {
             Uses::Folder(messages) if may_exist(&messages) && holds(group, &messages) => {
                 Some(format!("{file} sends messages saved in it"))
             }
-            Uses::Unknown => Some(does_not_read(file)),
+            Uses::Unknown if holding == Holding::Messages => Some(does_not_read(file)),
             _ => None,
         })
         .collect();

@@ -522,3 +522,42 @@ fn given_a_message_that_is_a_link_when_its_request_moves_then_it_is_still_found(
 
     has_all(&clone, &moved);
 }
+
+#[test]
+#[cfg(unix)]
+fn given_a_group_whose_messages_are_behind_a_link_when_used_from_outside_then_it_counts_too() {
+    for spelled in ["group", "GROUP"] {
+        let clone = clone_of(FIXTURE);
+        let text = SHARING.replace("./.resources", &format!("./{spelled}/.resources"));
+        let outside = orders(&clone, &["Same Folder.request.yaml"]);
+        let group = group_used_by(&clone, &outside, &text);
+        let messages = format!("{group}/.resources/Order Updates.resources/messages");
+        let behind = format!("{}/elsewhere", clone.root);
+        std::fs::rename(&messages, &behind).unwrap();
+        std::os::unix::fs::symlink(&behind, &messages).unwrap();
+        // Only a file system that ignores case takes both for one folder.
+        if saved(&clone, &outside).1 {
+            continue;
+        }
+
+        let error = delete_node(&group).unwrap_err();
+        assert!(error.details[0].contains("Same Folder.request.yaml"));
+        rename_node(&group, "renamed").unwrap();
+        has_all(&clone, &outside);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn given_a_group_with_a_link_and_no_messages_when_another_file_does_not_read_then_it_still_goes() {
+    let clone = clone_of(FIXTURE);
+    let group = create_folder(&orders(&clone, &[]), "group", None).unwrap();
+    std::os::unix::fs::symlink(&clone.root, format!("{group}/protos")).unwrap();
+    write(&orders(&clone, &["Broken.request.yaml"]), "name: [");
+
+    let renamed = rename_node(&group, "renamed").unwrap();
+    delete_node(&renamed).unwrap();
+
+    assert!(!Path::new(&renamed).exists());
+    assert!(Path::new(&clone.root).exists());
+}
