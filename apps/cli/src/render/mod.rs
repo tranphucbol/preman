@@ -11,6 +11,7 @@ pub mod migrate;
 pub mod outcome;
 pub mod protos;
 pub mod redis;
+pub mod schema;
 pub mod skill;
 pub mod sql;
 

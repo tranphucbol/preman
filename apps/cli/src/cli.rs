@@ -26,7 +26,8 @@ use preman_workspace::paths::node_id_for;
 use regex::Regex;
 
 use crate::args::{
-    CONNECTIONS_COMMAND, FLOW_COMMAND, MOCK_COMMAND, Parsed, SKILL_COMMAND, parse_args,
+    CONNECTIONS_COMMAND, FLOW_COMMAND, MOCK_COMMAND, Parsed, SCHEMA_COMMAND, SKILL_COMMAND,
+    parse_args,
 };
 use crate::color::{bold, yellow};
 use crate::desktop::open_in_app;
@@ -290,6 +291,15 @@ pub fn main(argv: &[String]) -> Result<Exit, PremanError> {
         out(&format!("{}\n", crate::skill::help()));
         return Ok(Exit::Ok);
     }
+    if values.flag("help")
+        && values
+            .positionals
+            .first()
+            .is_some_and(|c| c == SCHEMA_COMMAND)
+    {
+        out(&format!("{}\n", crate::schema::help()));
+        return Ok(Exit::Ok);
+    }
     if values.flag("help") || values.positionals.is_empty() {
         out(&format!("{}\n", help()));
         let bare = values.positionals.is_empty() && !values.flag("help");
@@ -353,6 +363,7 @@ pub fn main(argv: &[String]) -> Result<Exit, PremanError> {
         MOCK_COMMAND => crate::mock::command(&values, &dir, rest, json),
         CONNECTIONS_COMMAND => crate::connections::command(&values, &dir, rest, json),
         SKILL_COMMAND => crate::skill::command(&values, &dir, rest, json),
+        SCHEMA_COMMAND => crate::schema::command(rest, json),
         "open" => {
             let root = open_in_app(rest.first().map_or(dir.as_str(), String::as_str))?;
             out(&format!("opened {root} in preman\n"));
