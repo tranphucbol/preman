@@ -2,6 +2,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use preman_errors::PremanError;
 
 /// Postman's `contentType` values.
 pub const CONTENT_TYPES: [&str; 6] = ["text", "json", "xml", "html", "hex", "base64"];
@@ -30,20 +31,22 @@ impl Payload {
 
 /// What `content` is sent as: text for the four text formats, bytes for `hex` and `base64`. JSON is
 /// not checked or reformatted, but its comments are blanked: they are the author's, not the server's.
-pub fn encode(content_type: &str, content: &str) -> Result<Payload, String> {
-    match content_type {
+/// `subject` starts the error: `message "Subscribe"`.
+pub fn encode(subject: &str, content_type: &str, content: &str) -> Result<Payload, PremanError> {
+    let encoded = match content_type {
         "text" | "xml" | "html" => Ok(Payload::Text(content.to_owned())),
         "json" => preman_json::mask_comments(content.to_owned()).map(Payload::Text),
         "hex" => decode_hex(content).map(Payload::Binary),
         "base64" => STANDARD
-            .decode(content.trim())
+            .decode(content.split_whitespace().collect::<String>())
             .map(Payload::Binary)
             .map_err(|error| format!("is not valid base64: {error}")),
         _ => Err(format!(
             "has the unknown contentType \"{content_type}\"; use one of: {}",
             CONTENT_TYPES.join(", ")
         )),
-    }
+    };
+    encoded.map_err(|why| PremanError::new(format!("{subject} {why}")))
 }
 
 /// Hex digits, with any whitespace between them ignored so a dump can be pasted as it is.
@@ -68,23 +71,27 @@ fn decode_hex(content: &str) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
 
+    const SUBJECT: &str = "message \"Subscribe\"";
+
     #[test]
     fn given_each_content_type_when_encoded_then_the_payload_is_text_or_bytes() {
         for kind in ["text", "json", "xml", "html"] {
             assert_eq!(
-                encode(kind, " <a>1</a>\n"),
+                encode(SUBJECT, kind, " <a>1</a>\n"),
                 Ok(Payload::Text(" <a>1</a>\n".to_owned())),
                 "{kind}"
             );
         }
         let bytes = Ok(Payload::Binary(vec![0xde, 0xad, 0xbe, 0xef]));
-        assert_eq!(encode("hex", "de ad\nBE EF"), bytes);
-        assert_eq!(encode("base64", "3q2+7w==\n"), bytes);
+        assert_eq!(encode(SUBJECT, "hex", "de ad\nBE EF"), bytes);
+        // Wrapped, as `base64` and a certificate write it.
+        assert_eq!(encode(SUBJECT, "base64", "3q2+\r\n  7w==\n"), bytes);
     }
 
     #[test]
     fn given_json_with_comments_when_sent_then_they_are_removed() {
         let sent = encode(
+            SUBJECT,
             "json",
             "{\n  // staging key\n  \"url\": \"ws://a\", /* x */ \"id\": 1\n}",
         );
@@ -103,8 +110,8 @@ mod tests {
             ("base64", "!!", "not valid base64"),
             ("yaml", "a: 1", "text, json, xml, html, hex, base64"),
         ] {
-            let error = encode(kind, content).expect_err(kind);
-            assert!(error.contains(why), "{error}");
+            let error = encode(SUBJECT, kind, content).expect_err(kind).message;
+            assert!(error.starts_with(SUBJECT) && error.contains(why), "{error}");
         }
     }
 }
