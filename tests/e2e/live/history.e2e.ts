@@ -15,6 +15,8 @@ const ECHO_METHOD = "test.echo.EchoService.Echo";
 const AGENT = "E2E Agent";
 const PURPOSE = "check the echo service answers";
 const AGENT_WAIT_SECONDS = 20;
+// The smallest window the app allows (`MIN_WIDTH`, `MIN_HEIGHT` in `window.rs`).
+const LEAST_WINDOW = { width: 900, height: 560 };
 const ROW_SELECTOR = "#history-list [role=option]";
 
 // Out of the default (47825) and below the OS's ephemeral range.
@@ -52,6 +54,16 @@ async function waitForRows(count: number, message: string): Promise<void> {
 
 async function rows(source: string): Promise<HistoryRow[]> {
   return (await invoke<HistoryRow[]>("history_list", { query: { root: WORKSPACE, source } })) ?? [];
+}
+
+async function callTool(port: number, token: string | undefined, name: string, args: object = {}): Promise<number> {
+  const answered = await fetch(`http://127.0.0.1:${port}/mcp`, {
+    method: "POST",
+    headers: { ...MCP_HEADERS, Authorization: `Bearer ${token}`, "X-Preman-Client": AGENT },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+  });
+  await answered.text();
+  return answered.status;
 }
 
 async function sendEcho(): Promise<void> {
@@ -95,18 +107,8 @@ describe("request history", () => {
     const port = MCP_PORT_FLOOR + Math.floor(Math.random() * MCP_PORT_SPAN);
     await invoke("save_mcp_settings", { settings: { enabled: true, port, allowRun: true, allowEdit: false } });
     const status = await invoke<McpStatus>("mcp_status");
-    const call = JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: { name: "run", arguments: { request: "Echo", purpose: PURPOSE, wait_seconds: AGENT_WAIT_SECONDS } },
-    });
-    const answered = await fetch(`http://127.0.0.1:${port}/mcp`, {
-      method: "POST",
-      headers: { ...MCP_HEADERS, Authorization: `Bearer ${status?.token}`, "X-Preman-Client": AGENT },
-      body: call,
-    });
-    expect(answered.status).toBe(200);
+    const args = { request: "Echo", purpose: PURPOSE, wait_seconds: AGENT_WAIT_SECONDS };
+    expect(await callTool(port, status?.token, "run", args)).toBe(200);
     await browser.waitUntil(async () => (await rows("agents")).some((row) => row.agent === AGENT), {
       timeoutMsg: "the agent's run was never kept as the agent's",
     });
@@ -130,6 +132,32 @@ describe("request history", () => {
     await expect($("#mcp-activity")).toHaveText(expect.stringContaining(AGENT));
     const status = await invoke<McpStatus>("mcp_status");
     await invoke("save_mcp_settings", { settings: { ...status?.settings, enabled: false } });
+  });
+
+  it("givenTheSmallestWindow_whenRecentActivityShows_thenEachCallStaysInsideThePanel", async () => {
+    const known = await invoke<McpStatus>("mcp_status");
+    const settings = { ...known!.settings, enabled: true };
+    await invoke("save_mcp_settings", { settings });
+    // The widest tool name and the widest outcome, beside the run that names its request.
+    await callTool(settings.port, known?.token, "list_workspaces");
+    await callTool(settings.port, "not-the-token", "list_workspaces");
+    await expect($("#mcp-activity")).toHaveText(expect.stringContaining("unauthorized"));
+    await expect($("#mcp-activity")).toHaveText(expect.stringContaining("list_workspaces"));
+
+    const original = await browser.getWindowSize();
+    await browser.setWindowSize(LEAST_WINDOW.width, LEAST_WINDOW.height);
+    const shown = await browser.execute(() => {
+      const list = document.querySelector("#mcp-activity")!;
+      const panel = list.parentElement!;
+      const target = [...list.querySelectorAll("*")].find((each) => each.textContent === "Echo");
+      return {
+        overflow: panel.scrollWidth - panel.clientWidth,
+        targetCut: target ? target.scrollWidth > target.clientWidth : "no target",
+      };
+    });
+    await browser.setWindowSize(original.width, original.height);
+    await invoke("save_mcp_settings", { settings: { ...settings, enabled: false } });
+    expect(shown).toEqual({ overflow: 0, targetCut: false });
   });
 
   it("givenTheHistoryTab_whenAWorkspaceIsCleared_thenItsEntriesAreGone", async () => {
