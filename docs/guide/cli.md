@@ -21,6 +21,7 @@ preman open [<dir>]                 open the workspace in the desktop app (macOS
 preman flow run <flow>              run a Postman flow; see Flows below
 preman mock [<request or folder>]   answer calls with saved examples (mock.md)
 preman mock calls [<id>]            the calls the mock server kept
+preman schema [<type> [<field>]]    every field of a workspace file; see below
 preman skill [install|remove]       preman's skill for coding agents (skill.md)
 preman --version                    print the version
 ```
@@ -171,6 +172,44 @@ the server for the schema instead, for one run, and writes nothing either; it ca
 with `--proto` or `--descriptor`. A run's target line ends in `schema proto-file`, `schema
 descriptor` when it fell back to the embedded descriptor, or `schema reflection`. See
 [Protos](protos.md) and [Server reflection](../reference.md#server-reflection).
+
+## The fields of a file
+
+`preman schema` lists the types of YAML file preman reads, `preman schema <type>` every field of one with an
+example, and a field's path what is below it. For the fields of a `.flow` file's blocks, see
+`preman flow kinds --json`.
+
+```sh
+preman schema                          # http, grpc, kafka, sql, redis, collection, example, …
+preman schema kafka                    # every field of a Kafka request; kafka-request works too
+preman schema http body.graphql        # one field and those below it
+preman schema connections kafka.sasl   # a connection's fields start with its kind
+preman schema http headers             # headers are a map or rows: both forms
+preman schema http | grep -i header    # each field is one line
+```
+
+The fields come from the code that reads the files, so they are those of the version you have. A field
+that preman only keeps says so. A key that is not listed is kept too and stops no run; `preman lint` warns about
+one in a Redis request or among a mock's conditions.
+
+`--json` prints a JSON Schema (draft-07) instead. An editor that reads schemas can then complete and check the
+files as you type. `request` is every kind of request in one, because an editor picks a schema by the file's name:
+
+```sh
+preman schema request --json > request.schema.json
+```
+
+For VS Code with the YAML extension, paste this in your settings. The pattern has to start with `**/`:
+
+```json
+{
+  "yaml.schemas": {
+    "./request.schema.json": "**/*.request.yaml"
+  }
+}
+```
+
+preman does not write this setting. After an update of preman, print the schema again.
 
 ## What runs
 

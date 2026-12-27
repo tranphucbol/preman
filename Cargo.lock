@@ -5146,10 +5146,12 @@ dependencies = [
  "preman-redis-fake",
  "preman-report",
  "preman-runner",
+ "preman-schema",
  "preman-scripts",
  "preman-skill",
  "preman-tls",
  "preman-workspace",
+ "preman-yaml",
  "regex",
  "serde",
  "serde_json",
@@ -5655,6 +5657,7 @@ dependencies = [
 name = "preman-schema"
 version = "0.1.0"
 dependencies = [
+ "glob",
  "jsonschema",
  "preman-api",
  "preman-auth",

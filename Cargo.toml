@@ -40,6 +40,7 @@ preman-redis = { path = "crates/preman-redis" }
 preman-redis-fake = { path = "crates/preman-redis-fake" }
 preman-report = { path = "crates/preman-report" }
 preman-runner = { path = "crates/preman-runner" }
+preman-schema = { path = "crates/preman-schema" }
 preman-scripts = { path = "crates/preman-scripts" }
 preman-skill = { path = "crates/preman-skill" }
 preman-sql = { path = "crates/preman-sql" }

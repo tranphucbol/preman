@@ -28,6 +28,20 @@ pub fn of_field(field: &Field) -> Value {
     headed("", property(field))
 }
 
+/// The schema of a key the check leaves loose, one of a field's `known`.
+pub fn of_known(field: &Field) -> Value {
+    headed("", described(field))
+}
+
+/// The schema of the tree `pick` chooses for `case`. Alone it takes no other case.
+pub fn of_case(title: &str, pick: &Pick, case: &str, schema: &Schema) -> Value {
+    let mut body = node(schema);
+    let kind = &mut body["properties"][pick.key];
+    let about = kind["description"].take();
+    *kind = json!({ "const": case, "description": about });
+    headed(title, body)
+}
+
 fn headed(title: &str, body: Value) -> Value {
     let mut out = Map::new();
     out.insert("$schema".to_owned(), DRAFT.into());

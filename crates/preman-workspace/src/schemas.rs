@@ -677,8 +677,8 @@ pub static SQL_CONNECTION: Schema = Object(&[
 /// A Kafka cluster (record 137), its switches under the names a `kafka-request` gives them.
 pub static KAFKA_CONNECTION: Schema = Object(&[
     field("kind", Str)
-        .about(CONNECTION_KIND)
-        .values(&CONNECTION_KINDS),
+        .about("kafka, for a Kafka cluster.")
+        .values(&["kafka"]),
     field("brokers", Array(&Str))
         .about("host:port each. A {{variable}} may hold several, with commas between."),
     optional("secureConnection", Bool).about("true: TLS. Default: false."),
@@ -707,8 +707,8 @@ pub static KAFKA_CONNECTION: Schema = Object(&[
 /// A Redis server's entry (record 138).
 pub static REDIS_CONNECTION: Schema = Object(&[
     field("kind", Str)
-        .about(CONNECTION_KIND)
-        .values(&CONNECTION_KINDS),
+        .about("redis, for a Redis server.")
+        .values(&["redis"]),
     field("url", Str).about(
         "redis:// or rediss:// address: user:password@host:port/database. {{variables}} allowed.",
     ),

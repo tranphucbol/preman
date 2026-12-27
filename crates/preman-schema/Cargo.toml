@@ -13,6 +13,7 @@ preman-yaml.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 
 [dev-dependencies]
+glob = "0.3"
 preman-api.workspace = true
 preman-auth.workspace = true
 preman-connection.workspace = true
