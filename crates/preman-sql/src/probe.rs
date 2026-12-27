@@ -8,7 +8,9 @@ use preman_sql_url::{Database, ResolvedUrl};
 use preman_tls::certs::TlsCertOptions;
 
 use crate::bind::Bound;
-use crate::{Cancel, Dialect, Query, Settings, Stop, WriteMode, mysql, postgres, sqlite};
+use crate::{
+    Cancel, Dialect, KeptPolicy, Query, Settings, Stop, WriteMode, mysql, postgres, sqlite,
+};
 
 /// How a TLS version is spelled by MySQL and Postgres (`TLSv1.3`), and how preman shows it.
 const SERVER_TLS_PREFIX: &str = "TLSv";
@@ -126,6 +128,7 @@ pub(crate) fn no_statement(
         },
         write: WriteMode::ReadOnly,
         tls,
+        kept: KeptPolicy::Refuse(String::new()),
     }
 }
 

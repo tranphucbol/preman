@@ -31,6 +31,7 @@ preman-kafka = { path = "crates/preman-kafka" }
 preman-kafka-fake = { path = "crates/preman-kafka-fake" }
 preman-mock = { path = "crates/preman-mock" }
 preman-mock-js = { path = "crates/preman-mock-js" }
+preman-mysql-fake = { path = "crates/preman-mysql-fake" }
 preman-postman = { path = "crates/preman-postman" }
 preman-protobuf = { path = "crates/preman-protobuf" }
 preman-history = { path = "crates/preman-history" }

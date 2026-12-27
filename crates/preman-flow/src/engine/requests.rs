@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use indexmap::IndexMap;
 use preman_errors::PremanError;
 use preman_runner::{
-    AbortSignal, BodyStore, RunEvent, RunEventSink, RunPorts, RunSelectionArgs, RunSelectionResult,
-    RunThread,
+    AbortSignal, BodyStore, Caller, RunEvent, RunEventSink, RunPorts, RunSelectionArgs,
+    RunSelectionResult, RunThread,
 };
 
 use super::FlowRunArgs;
@@ -48,6 +48,7 @@ impl RequestBridge {
             vars: args.vars.clone(),
             save: args.save,
             sql_writes: args.sql_writes,
+            caller: Caller::Flow,
             ..RunSelectionArgs::default()
         };
         Self {
@@ -95,6 +96,7 @@ impl RequestBridge {
                     signal: Some(signal),
                     // A flow's step sends what it was given and half-closes (decision 13).
                     streams: None,
+                    kept: None,
                     reflections: None,
                 };
                 let _ = reply.send(thread.run_selection(&args, ports));

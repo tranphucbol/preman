@@ -72,8 +72,7 @@ const FORMAT_LABEL: &str = "Format (⇧⌥F)";
 const COPY_QUERY_LABEL: &str = "Copy query";
 const NOTE: &str = "text-2xs text-ink-faint";
 const WRITES_TITLE: &str = "Allow writes";
-const WRITES_DETAIL: &str =
-    "A statement that changes data runs in a transaction you commit or roll back. Off, the server refuses it.";
+const WRITES_DETAIL: &str = "A statement that changes data runs in a transaction you commit or roll back, or asks first when the server keeps it at once. Off, the server refuses it.";
 const ROW_LIMIT_HINT: &str = "Rows past this are cut, and the result says so. 0 keeps every row.";
 const TIMEOUT_HINT: &str = "The server stops the statement after this. 0 waits forever.";
 const SCHEMA_HINT: &str = "Postgres only: where unqualified names resolve.";

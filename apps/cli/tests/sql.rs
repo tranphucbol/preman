@@ -8,6 +8,8 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+use preman_mysql_fake::FakeMysql;
+
 const LIVE_URLS: [(&str, &str, &str); 4] = [
     ("mysql", "mysqlUrl", "PREMAN_SQL_MYSQL_URL"),
     // MariaDB behind a `mysql://` connection: the server says which one it is.
@@ -589,4 +591,109 @@ fn given_live_servers_when_the_shop_runs_then_each_answers_as_sqlite_does() {
         );
     }
     assert!(ran > 0, "set at least one of PREMAN_SQL_*_URL");
+}
+
+const FAKE_VERSION: &str = "8.4.13";
+
+/// A request on the `mysql` connection that may change data.
+fn write_request(sql: &str) -> String {
+    format!(
+        "$kind: sql-request\nname: Change\nconnection: mysql\nquery: {sql}\nsettings:\n  mutationsEnabled: true\n"
+    )
+}
+
+const CHANGE: &str = "postman/collections/shop/Change.request.yaml";
+const CHANGE_FLOW: &str = r#"{"version":1,"name":"Change","flow":{"nodes":{
+"start001":{"type":"ev/endpoint@3","pos":{"x":0,"y":0},"config":{"inputs":[]}},
+"request01":{"type":"task/http-request@2","pos":{"x":350,"y":0},"config":{"element":{"name":"Change","path":"postman/collections/shop/Change.request.yaml"}}}},
+"connections":{"wire0001":{"source":"start001","sourcePort":"success","target":"request01","targetPort":"@"}}}}"#;
+
+/// `sql` against a fake MySQL that has the table `orders`, as `args` runs it.
+fn change(sql: &str, args: &[&str]) -> (Output, FakeMysql) {
+    let server = FakeMysql::start(0, FAKE_VERSION, &["orders"]).expect("the fake server");
+    let ws = Workspace::new(Some((CHANGE, &write_request(sql))));
+    let flows = ws.dir.path().join("ws/postman/flows");
+    std::fs::create_dir_all(&flows).expect("flows");
+    std::fs::write(flows.join("Change.flow"), CHANGE_FLOW).expect("the flow");
+    let url = format!("mysqlUrl={}", server.url());
+    let args = [args, &["--var", &url]].concat();
+    (ws.preman(&args), server)
+}
+
+fn said(output: &Output) -> String {
+    stdout(output) + &String::from_utf8_lossy(&output.stderr)
+}
+
+/// Record 149: MySQL commits a `DROP TABLE` by itself, so a run that would roll it back never sends
+/// it.
+#[test]
+fn given_a_statement_mysql_keeps_when_run_without_commit_then_it_is_refused_and_never_sent() {
+    for (args, exit, advice) in [
+        (
+            &["run", "shop/Change"][..],
+            3,
+            "--commit runs it and keeps the change",
+        ),
+        (
+            &["flow", "run", "Change"],
+            3,
+            "a flow cannot commit, so run the request on its own: preman run \"shop/Change\" --commit",
+        ),
+    ] {
+        let (output, server) = change("DROP TABLE orders", args);
+
+        let said = said(&output);
+        assert_eq!(output.status.code(), Some(exit), "{said}");
+        assert!(
+            said.contains("DROP TABLE cannot be rolled back: MySQL 8.4.13 keeps it at once"),
+            "{said}"
+        );
+        assert!(said.contains(advice), "{said}");
+        assert!(!said.contains("ROLLED BACK"), "{said}");
+        assert!(server.tables().contains_key("orders"));
+        let sent = server.statements();
+        assert!(!sent.iter().any(|sql| sql.contains("DROP")), "{sent:?}");
+    }
+}
+
+#[test]
+fn given_a_statement_mysql_keeps_when_run_with_commit_then_it_runs_and_is_committed() {
+    let (output, server) = change("DROP TABLE orders", &["run", "shop/Change", "--commit"]);
+
+    let said = said(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(said.contains("✓ COMMITTED"), "{said}");
+    assert!(!server.tables().contains_key("orders"));
+}
+
+/// A procedure that drops the table: only the server can tell that the transaction is gone.
+#[test]
+fn given_a_call_that_ends_the_transaction_when_run_then_nothing_claims_a_rollback() {
+    let (output, server) = change("CALL drop_orders()", &["run", "shop/Change"]);
+
+    let said = said(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(!server.tables().contains_key("orders"));
+    assert!(said.contains("! NOT ROLLED BACK"), "{said}");
+    assert!(said.contains("what it changed may be kept"), "{said}");
+    assert!(!said.contains("nothing changed"), "{said}");
+
+    let (output, _) = change("CALL drop_orders()", &["run", "shop/Change", "--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("a JSON report");
+    assert_eq!(report["result"]["transaction"], "not-rolled-back");
+    assert_eq!(report["status"], "NOT ROLLED BACK");
+
+    let (output, _) = change("CALL drop_orders()", &["flow", "run", "Change"]);
+    let said = stdout(&output) + &String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("NOT ROLLED BACK"), "{said}");
+}
+
+#[test]
+fn given_an_insert_when_run_on_mysql_then_it_still_rolls_back() {
+    let (output, server) = change("INSERT INTO orders VALUES (1)", &["run", "shop/Change"]);
+
+    let said = said(&output);
+    assert!(said.contains("✓ ROLLED BACK 1 row changed"), "{said}");
+    assert!(said.contains("so nothing changed"), "{said}");
+    assert_eq!(server.tables()["orders"], 0);
 }

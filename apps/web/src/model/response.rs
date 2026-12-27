@@ -57,6 +57,8 @@ pub const KAFKA_READ: &str = "READ";
 /// How a SQL request's transaction ended (record 131); `OK` is a read, like gRPC's.
 pub const SQL_COMMITTED: &str = "COMMITTED";
 pub const SQL_ROLLED_BACK: &str = "ROLLED BACK";
+/// The statement ended its transaction, so there was nothing left to roll back (record 149).
+pub const SQL_NOT_ROLLED_BACK: &str = "NOT ROLLED BACK";
 pub const SQL_OPEN: &str = "OPEN";
 /// A statement the database answered with an error; it reads as the danger default.
 pub const SQL_ERROR: &str = "ERROR";
@@ -70,6 +72,7 @@ fn grpc_status_tone(name: &str) -> Tone {
         SQL_ROLLED_BACK => Tone::Neutral,
         // Waiting on the person at the window to commit or roll back.
         SQL_OPEN => Tone::Warn,
+        SQL_NOT_ROLLED_BACK => Tone::Warn,
         "CANCELLED" => Tone::Warn,           // 499
         "UNKNOWN" => Tone::Danger,           // 500
         "INVALID_ARGUMENT" => Tone::Warn,    // 400
@@ -269,10 +272,7 @@ const KAFKA_NOTHING_MATCHED: FailureCopy = copy(
     "Records came in, and the filter on the Read tab kept none of them.",
 );
 const CANCELLED_FAILURE: FailureCopy = copy("Stopped", "The run was stopped before it finished.");
-const SQL_REFUSED: FailureCopy = copy(
-    "The statement was refused",
-    "Nothing changed. The message below says why.",
-);
+const SQL_REFUSED: FailureCopy = copy("The statement was refused", "The message below says why.");
 
 /// What the Kafka client and the runner say, in the words of `preman-kafka` and `kafka_read.rs`.
 const KAFKA_AUTH_MESSAGE: &str = "refused the SASL login";

@@ -432,6 +432,12 @@ pub enum EngineCall {
     StreamClose {
         run_id: String,
     },
+    /// The answer to [`EnginePush::SqlKept`]: send the statement and keep what it changes when
+    /// `run`, leave it unsent otherwise.
+    SqlKept {
+        run_id: String,
+        run: bool,
+    },
     /// The declared methods; with a node, also those of its own `schema.location` when it is
     /// undeclared, read from `draft` when the tab has unsaved edits.
     ListMethods {
@@ -664,8 +670,8 @@ pub enum EngineCall {
         at: Option<String>,
     },
     /// Ends the transaction a SQL run from the editor left open: commits it when `commit`, rolls
-    /// it back otherwise. The answer is the transaction as it ended, `"committed"` or
-    /// `"rolled-back"`.
+    /// it back otherwise. The answer is the transaction as it ended, `"committed"`,
+    /// `"rolled-back"` or `"not-rolled-back"`.
     SqlFinish {
         hold_id: u64,
         commit: bool,
@@ -990,6 +996,15 @@ pub enum EnginePush {
         cancelled: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<EngineError>,
+    },
+    /// A run waits for the user: `server` keeps what `statement` changes at once, so it cannot be
+    /// rolled back (record 149). Nothing was sent, and nothing is until [`EngineCall::SqlKept`].
+    SqlKept {
+        run_id: String,
+        node_id: String,
+        connection: String,
+        statement: String,
+        server: String,
     },
     /// A flow run's events in order, gathered for up to 50 ms so a busy run paints once a frame.
     FlowEvent {

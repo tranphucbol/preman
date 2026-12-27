@@ -39,7 +39,7 @@ the version installed here. When one of them and this skill disagree, the comman
 | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
 | `preman list`, `preman lint`, `preman protos`, `preman protos --check`, `preman flow lint`, `preman mock routes` | Reads files. Run it whenever it helps                                  |
 | `preman run`, `preman flow run`, `preman connections test`                                                       | A live call, unless all of it goes to your own mock. Ask first         |
-| `CREATE`, `ALTER`, `DROP`, `RENAME`, `TRUNCATE` on MySQL, MariaDB or TiDB                                        | Final at once, in a flow and without `--commit` too                    |
+| `CREATE`, `ALTER`, `DROP`, `RENAME`, `TRUNCATE` on MySQL, MariaDB or TiDB                                        | Final at once. Refused without `--commit`, and in a flow always        |
 | `preman mock`                                                                                                    | Listens on this machine until stopped. Run it in the background        |
 | `preman env show`, `preman copy`                                                                                 | Prints values as they are, secrets too. Not for a personal environment |
 | `preman import`, `preman env set`, `preman protos link`, `preman protos unlink`                                  | Changes files or links. Part of the plan                               |
@@ -62,7 +62,7 @@ app open. SQL, Kafka and Redis have no mock: without a server, only their files 
    in chat, plans or commands.
 5. **Never send without approval.** Say of each request whether it changes data, or that this is
    unknown. `mutationsEnabled` and `--commit` each need their own yes, and
-   [a run without `--commit` is no trial](references/sql.md#reading-and-writing). A request sent to a
+   [no rollback undoes a `DROP` and its like](references/sql.md#reading-and-writing). A request sent to a
    mock you started is no live call, unless a script calls `pm.sendRequest`.
 6. **Write the files directly.** No generator, no classic collection JSON, no Postman cloud mapping.
 7. **Few variables.** A value is a literal unless it changes per environment, is secret, is set by a

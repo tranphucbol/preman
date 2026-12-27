@@ -201,14 +201,21 @@ pub struct SqlRunOutcome {
 }
 
 impl SqlRunOutcome {
-    /// The status the response line shows: `OK`, `ROLLED BACK`, `COMMITTED`, `OPEN`, or
-    /// `ERROR` when the statement did not run.
+    /// The status the response line shows: `OK`, `ROLLED BACK`, `NOT ROLLED BACK`,
+    /// `COMMITTED`, `OPEN`, or `ERROR` when the statement did not run.
     pub fn status(&self) -> &'static str {
         self.result
             .as_ref()
             .map_or(crate::sql::ERROR_STATUS, |result| {
                 crate::sql::status_of(result.ending)
             })
+    }
+
+    /// The run was to roll the change back, and the server had already ended the transaction.
+    pub fn kept_unasked(&self) -> bool {
+        self.result
+            .as_ref()
+            .is_some_and(|result| result.ending == preman_sql::Ending::NotRolledBack)
     }
 
     /// The rows as `pm.response.json()` gave them, one object each.

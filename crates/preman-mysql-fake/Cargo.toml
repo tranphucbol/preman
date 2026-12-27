@@ -1,0 +1,11 @@
+[package]
+name = "preman-mysql-fake"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+description = "Test support only: an in-process MySQL server that commits a schema change by itself, so tests of that need no Docker (record 149). A dev-dependency, never a dependency."
+
+[lints]
+workspace = true

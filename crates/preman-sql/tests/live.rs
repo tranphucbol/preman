@@ -11,8 +11,11 @@
 
 mod support;
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use preman_errors::Exit;
-use preman_sql::{Ending, WriteMode, finish_hold};
+use preman_sql::{Ending, KeptPolicy, WriteMode, finish_hold};
 use serde_json::{Value, json};
 use support::{query, run, runtime};
 
@@ -713,27 +716,26 @@ fn given_mariadb_when_a_commit_outlasts_the_timeout_then_it_still_commits() {
     };
     let table = "preman_live_slow_commit";
     seed(&url, table);
-    let hold = |sql: &str| {
-        let mut held = query(&url, sql, &[], WriteMode::Hold);
-        held.settings.timeout_ms = 300;
-        let held = runtime()
-            .block_on(run(held))
-            .unwrap_or_else(|error| panic!("{sql}: {} {:?}", error.message, error.details));
-        let Ending::Held { id, .. } = held.ending else {
-            panic!("{sql}: a held write stays open");
-        };
-        id
+    let mut held = query(
+        &url,
+        &format!("UPDATE {table} SET state = 'void' WHERE id = 1"),
+        &[],
+        WriteMode::Hold,
+    );
+    held.settings.timeout_ms = 300;
+    let held = runtime().block_on(run(held)).expect("the write runs");
+    let Ending::Held { id: write, .. } = held.ending else {
+        panic!("a held write stays open");
     };
-    let write = hold(&format!("UPDATE {table} SET state = 'void' WHERE id = 1"));
-    let block = hold("FLUSH TABLES WITH READ LOCK");
-    let blocked = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        finish_hold(block, false)
+    let blocked = std::thread::spawn({
+        let url = url.clone();
+        move || server_runs(&url, &["FLUSH TABLES WITH READ LOCK", "DO SLEEP(1.5)"])
     });
+    std::thread::sleep(std::time::Duration::from_millis(500));
     let started = std::time::Instant::now();
     let committed = finish_hold(write, true);
     let waited = started.elapsed();
-    blocked.join().unwrap().expect("the lock goes");
+    blocked.join().expect("the lock goes");
     assert_eq!(committed.expect("the commit runs"), Ending::Committed);
     assert!(waited.as_millis() > 300, "the commit waited: {waited:?}");
 }
@@ -1033,4 +1035,223 @@ fn given_a_read_too_long_to_check_when_run_then_it_is_refused_and_names_the_limi
             }
         }
     }
+}
+
+/// Whether table `name` is there, and how many rows it has.
+fn rows_of(url: &str, name: &str) -> Option<Value> {
+    let sql = format!("SELECT count(*) FROM {name}");
+    let result = runtime().block_on(run(query(url, &sql, &[], WriteMode::ReadOnly)));
+    result.ok().map(|mut result| result.rows[0][0].take())
+}
+
+/// Runs `statements` in one session of a plain client: a request holds one statement, so it can make
+/// no procedure with a body.
+fn server_runs(url: &str, statements: &[&str]) {
+    use mysql_async::prelude::Queryable;
+    let (_, rest) = url.split_once("://").unwrap();
+    let url = format!("mysql://{rest}");
+    runtime().block_on(async {
+        let options = mysql_async::Opts::from_url(&url).unwrap();
+        let mut conn = mysql_async::Conn::new(options).await.unwrap();
+        for sql in statements {
+            conn.query_drop(*sql).await.expect(sql);
+        }
+        conn.disconnect().await.unwrap();
+    });
+}
+
+fn mysql_urls() -> impl Iterator<Item = (&'static str, String)> {
+    urls().into_iter().filter(|(name, _)| *name != POSTGRES_URL)
+}
+
+/// Record 149: a statement the server commits by itself is refused, and nothing of it is sent.
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_a_statement_the_server_keeps_when_it_would_roll_back_then_it_is_refused_and_not_sent() {
+    for (name, url) in mysql_urls() {
+        let table = "preman_live_kept";
+        let made = "preman_live_kept_made";
+        seed(&url, table);
+        exec(
+            &url,
+            &format!("DROP TABLE IF EXISTS {made}"),
+            WriteMode::Commit,
+        );
+        for (sql, statement) in [
+            (format!("DROP TABLE {table}"), "DROP TABLE"),
+            (format!("TRUNCATE {table}"), "TRUNCATE"),
+            (format!("RENAME TABLE {table} TO {made}"), "RENAME TABLE"),
+            (format!("CREATE TABLE {made} (id INT)"), "CREATE TABLE"),
+            ("COMMIT".to_owned(), "COMMIT"),
+        ] {
+            for write in [WriteMode::Rollback, WriteMode::Hold] {
+                // The server's product decides: TiDB is often reached through mysql://.
+                let url = url.replacen("tidb://", "mysql://", 1);
+                let error = runtime()
+                    .block_on(run(query(&url, &sql, &[], write)))
+                    .expect_err("it would not roll back");
+                let start = format!("{statement} cannot be rolled back: ");
+                assert!(
+                    error.message.starts_with(&start),
+                    "{name}: {}",
+                    error.message
+                );
+                assert!(error.message.ends_with(support::ADVICE), "{name}: {sql}");
+                assert_eq!(rows_of(&url, table), Some(json!(3)), "{name}: {sql}");
+                assert_eq!(rows_of(&url, made), None, "{name}: {sql}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_a_yes_when_the_server_keeps_the_statement_then_it_runs_and_is_committed() {
+    for (name, url) in mysql_urls() {
+        let table = "preman_live_yes";
+        seed(&url, table);
+        let truncate = |yes: bool| {
+            let mut asked = query(&url, &format!("TRUNCATE {table}"), &[], WriteMode::Hold);
+            asked.settings.timeout_ms = 1_000;
+            asked.kept = KeptPolicy::Ask(Arc::new(move |_| {
+                let (reply, answer) = tokio::sync::oneshot::channel();
+                // Longer than the statement may take: the time to answer is not the statement's.
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(2_500));
+                    let _ = reply.send(yes);
+                });
+                answer
+            }));
+            runtime().block_on(run(asked))
+        };
+        truncate(false).expect_err("a no runs nothing");
+        assert_eq!(rows_of(&url, table), Some(json!(3)), "{name}");
+        let ran = truncate(true).unwrap_or_else(|error| panic!("{name}: {}", error.message));
+        assert_eq!(ran.ending, Ending::Committed, "{name}");
+        assert_eq!(rows_of(&url, table), Some(json!(0)), "{name}");
+    }
+}
+
+/// What the text does not show, the server tells after the statement ran.
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_a_statement_that_ends_the_transaction_unseen_when_it_ran_then_no_rollback_is_claimed() {
+    let table = "preman_live_unseen";
+    let own = "preman_live_unseen_own";
+    let insert = format!("INSERT INTO {table} (id) VALUES (7)");
+    let not_tidb = [MYSQL_URL, MARIADB_URL].as_slice();
+    // The body of a procedure, or the statement itself; whether it rolls back; the rows then.
+    let bodies = [
+        (
+            format!("{insert}; CREATE OR REPLACE VIEW {own} AS SELECT 1"),
+            false,
+            4,
+        ),
+        (format!("{insert}; COMMIT; START TRANSACTION"), false, 4),
+        (format!("{insert}; ROLLBACK"), false, 3),
+        (insert, true, 3),
+    ];
+    let mut cases = Vec::new();
+    for (body, rolled_back, rows) in bodies {
+        let create = format!("CREATE PROCEDURE {own}() BEGIN {body}; END");
+        let call = format!("CALL {own}()");
+        cases.push((not_tidb, Some(create), call, rolled_back, rows));
+    }
+    let every = [MYSQL_URL, MARIADB_URL, TIDB_URL].as_slice();
+    let temporary = "CREATE TEMPORARY TABLE preman_live_own (id INT)".to_owned();
+    cases.push((every, None, temporary, true, 3));
+    let featured = format!("/*T![auto_rand] TRUNCATE {table} */");
+    cases.push(([TIDB_URL].as_slice(), None, featured, false, 0));
+    let immediate = format!("EXECUTE IMMEDIATE 'TRUNCATE {table}'");
+    cases.push(([MARIADB_URL].as_slice(), None, immediate, false, 0));
+    for (name, url) in mysql_urls() {
+        for (servers, create, sql, rolled_back, rows) in &cases {
+            if !servers.contains(&name) {
+                continue;
+            }
+            for write in [WriteMode::Rollback, WriteMode::Hold] {
+                seed(&url, table);
+                if let Some(create) = create {
+                    let drop = format!("DROP PROCEDURE IF EXISTS {own}");
+                    server_runs(&url, &[&drop, create]);
+                }
+                let case = format!("{name}: {create:?} {sql}");
+                let mut ending = exec(&url, sql, write).ending;
+                if let Ending::Held { id, .. } = ending {
+                    assert!(rolled_back, "{case} offers a rollback");
+                    ending = finish_hold(id, false).unwrap();
+                }
+                let expected = if *rolled_back {
+                    Ending::RolledBack
+                } else {
+                    Ending::NotRolledBack
+                };
+                assert_eq!(ending, expected, "{case}");
+                assert_eq!(rows_of(&url, table), Some(json!(rows)), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_a_table_without_transactions_when_a_write_rolls_back_then_no_rollback_is_claimed() {
+    let table = "preman_live_myisam";
+    for (name, url) in mysql_urls().filter(|(name, _)| *name != TIDB_URL) {
+        for write in [WriteMode::Rollback, WriteMode::Hold] {
+            exec(
+                &url,
+                &format!("DROP TABLE IF EXISTS {table}"),
+                WriteMode::Commit,
+            );
+            let create = format!("CREATE TABLE {table} (id INT) ENGINE = MyISAM");
+            exec(&url, &create, WriteMode::Commit);
+            let mut ending = exec(&url, &format!("INSERT INTO {table} VALUES (1)"), write).ending;
+            if let Ending::Held { id, .. } = ending {
+                ending = finish_hold(id, false).unwrap();
+            }
+            assert_eq!(ending, Ending::NotRolledBack, "{name}");
+            assert_eq!(rows_of(&url, table), Some(json!(1)), "{name}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
+fn given_a_statement_that_fails_after_a_commit_when_it_would_roll_back_then_the_error_says_so() {
+    let table = "preman_live_failed";
+    for (name, url) in mysql_urls().filter(|(name, _)| *name != TIDB_URL) {
+        seed(&url, table);
+        let own = "preman_live_failed_own";
+        let drop = format!("DROP PROCEDURE IF EXISTS {own}");
+        let create =
+            format!("CREATE PROCEDURE {own}() BEGIN DELETE FROM {table}; COMMIT; SELECT nope; END");
+        server_runs(&url, &[&drop, &create]);
+        let fails = |sql: &str| {
+            runtime()
+                .block_on(run(query(&url, sql, &[], WriteMode::Rollback)))
+                .expect_err("the server refuses it")
+                .details
+        };
+        let ended = |details: &[String]| details.iter().any(|line| line.contains("may be kept"));
+        let details = fails(&format!("CALL {own}()"));
+        assert!(ended(&details), "{name}: {details:?}");
+        assert_eq!(rows_of(&url, table), Some(json!(0)), "{name}");
+        let details = fails("UPDATE preman_live_nope SET id = 1");
+        assert!(!ended(&details), "{name}: {details:?}");
+    }
+}
+
+/// Postgres and SQLite roll a schema change back.
+#[test]
+#[ignore = "needs a live Postgres; set PREMAN_SQL_POSTGRES_URL"]
+fn given_postgres_when_a_schema_change_rolls_back_then_it_is_gone() {
+    let Ok(url) = std::env::var(POSTGRES_URL) else {
+        return;
+    };
+    let table = "preman_live_postgres";
+    seed(&url, table);
+    let dropped = exec(&url, &format!("DROP TABLE {table}"), WriteMode::Rollback);
+    assert_eq!(dropped.ending, Ending::RolledBack);
+    assert_eq!(rows_of(&url, table), Some(json!(3)));
 }

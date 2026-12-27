@@ -42,6 +42,7 @@ use crate::runner::{
     run_group, run_request,
 };
 use crate::schema_override::{SchemaOverride, resolve_schema_override};
+use crate::sql::KeptPort;
 
 /// A single-request run has exactly one request to report progress against.
 const SINGLE_REQUEST_TOTAL: u64 = 1;
@@ -95,6 +96,18 @@ pub struct RunSelectionArgs {
     /// What becomes of a SQL request's write once it ran (record 131). A Redis request has nothing
     /// to roll back: only `Refuse` binds it (record 138).
     pub sql_writes: SqlWrites,
+    /// Who asked for the run, for advice only they can follow (record 149).
+    pub caller: Caller,
+}
+
+/// Where a run was asked for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Caller {
+    #[default]
+    CommandLine,
+    Flow,
+    /// The desktop window.
+    Window,
 }
 
 /// What a SQL request with `settings.mutationsEnabled` does with the transaction its statement
@@ -136,6 +149,9 @@ pub struct RunPorts<'a> {
     /// Keeps a client or bidi stream open for messages sent by hand: the window's Send passes
     /// one, and nothing else does (decision 13).
     pub streams: Option<Arc<dyn StreamPort>>,
+    /// Who says whether a statement the server keeps at once may run. Without one it is refused
+    /// unless `sql_writes` commits (record 149).
+    pub kept: Option<Arc<dyn KeptPort>>,
     /// Where reflected schemas are kept beyond the run: the window's engine keeps one per process
     /// (decision 19). Without it each run asks the server afresh.
     pub reflections: Option<Arc<ReflectionCache>>,
@@ -235,8 +251,10 @@ struct Prepared {
     bodies: Option<Arc<Mutex<BodyStore>>>,
     signal: Option<AbortSignal>,
     streams: Option<Arc<dyn StreamPort>>,
+    kept: Option<Arc<dyn KeptPort>>,
     reflections: Option<Arc<ReflectionCache>>,
     sql_writes: SqlWrites,
+    caller: Caller,
     target: RunTarget,
     rows: Vec<IndexMap<String, String>>,
     iteration_count: Option<u32>,
@@ -271,7 +289,9 @@ impl Prepared {
             signal: self.signal.clone(),
             draft: self.draft.as_ref(),
             streams: self.streams.clone(),
+            kept: self.kept.clone(),
             sql_writes: self.sql_writes,
+            caller: self.caller,
         }
     }
 }
@@ -373,8 +393,10 @@ fn prepare(args: &RunSelectionArgs, ports: RunPorts<'_>) -> Result<Prepared, Pre
         bodies: ports.bodies,
         signal: ports.signal,
         streams: ports.streams,
+        kept: ports.kept,
         reflections: ports.reflections,
         sql_writes: args.sql_writes,
+        caller: args.caller,
         target,
         rows,
         iteration_count: args.iteration_count,

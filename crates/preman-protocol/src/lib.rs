@@ -700,6 +700,29 @@ mod tests {
     }
 
     #[test]
+    fn given_a_statement_the_server_keeps_when_asked_and_answered_then_both_name_the_run() {
+        let asked = EnginePush::SqlKept {
+            run_id: "run-3".to_owned(),
+            node_id: "a".to_owned(),
+            connection: "shop".to_owned(),
+            statement: "DROP TABLE".to_owned(),
+            server: "MySQL 8.4.13".to_owned(),
+        };
+        assert_eq!(
+            serde_json::to_string(&asked).unwrap(),
+            r#"{"push":"sql-kept","runId":"run-3","nodeId":"a","connection":"shop","statement":"DROP TABLE","server":"MySQL 8.4.13"}"#
+        );
+        let answer = EngineCall::SqlKept {
+            run_id: "run-3".to_owned(),
+            run: true,
+        };
+        assert_eq!(
+            serde_json::to_string(&answer).unwrap(),
+            r#"{"kind":"sql-kept","runId":"run-3","run":true}"#
+        );
+    }
+
+    #[test]
     fn given_a_schema_description_when_round_tripped_then_absent_parts_stay_out() {
         let call = EngineRequest {
             id: 5,

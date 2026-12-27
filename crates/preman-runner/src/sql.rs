@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Instant;
 
 use preman_errors::{Exit, PremanError};
@@ -14,17 +15,18 @@ use preman_scripts::chain::{
 use preman_scripts::live::{LiveBody, LiveRequest, Url};
 use preman_scripts::sandbox::ScriptResponse;
 use preman_sql::{
-    DEFAULT_ROW_LIMIT, DEFAULT_TIMEOUT_MS, Dialect, Ending, Param, Query, ResolvedUrl, Settings,
-    SqlResult, WriteMode,
+    DEFAULT_ROW_LIMIT, DEFAULT_TIMEOUT_MS, Dialect, Ending, KeptPolicy, Param, Query, ResolvedUrl,
+    Settings, SqlResult, WriteMode,
 };
 use preman_workspace::connections::load_connections;
 use preman_yaml::Value as Yaml;
 use serde_json::Value as Json;
+use tokio::sync::oneshot;
 
 use crate::emit::{RequestEvents, timings};
 use crate::kafka::{DURATION_TIMING, resolve};
 use crate::outcome::{RunOutcome, RunReport, SqlRunOutcome};
-use crate::run::SqlWrites;
+use crate::run::{Caller, SqlWrites};
 use crate::runner::{
     Machine, RequestRun, RunOptions, ancestor_scripts, field, persist, request_scripts,
 };
@@ -51,6 +53,7 @@ pub(crate) const SQL_METHOD: &str = "SQL";
 pub(crate) const RAN_CODE: i64 = 0;
 pub(crate) const OK_STATUS: &str = "OK";
 const ROLLED_BACK_STATUS: &str = "ROLLED BACK";
+const NOT_ROLLED_BACK_STATUS: &str = "NOT ROLLED BACK";
 const COMMITTED_STATUS: &str = "COMMITTED";
 const OPEN_STATUS: &str = "OPEN";
 /// The status of a statement that did not run.
@@ -64,6 +67,26 @@ pub(crate) const AGENT_READS_ONLY: &str =
     "an agent can only read; a write has to be run from the window or the CLI";
 const ROLLED_BACK_NOTE: &str =
     "the transaction rolled back, so nothing changed; run with --commit to keep the change";
+/// A `CALL` whose procedure commits, or a write to a MyISAM table.
+const NOT_ROLLED_BACK_NOTE: &str = "not rolled back: the statement ended its transaction by itself, or changed a table that has none, so what it changed may be kept";
+
+/// A statement the server commits by itself, about to run where a write is not committed (record
+/// 149).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptQuestion {
+    pub node_id: String,
+    pub connection: String,
+    /// As `DROP TABLE`.
+    pub statement: String,
+    /// The product and its version, as `MySQL 8.4.3`.
+    pub server: String,
+}
+
+/// Where the window is asked. The statement runs, and is kept, only on a `true`; dropping the
+/// sender is a no.
+pub trait KeptPort: Send + Sync {
+    fn ask(&self, question: KeptQuestion) -> oneshot::Receiver<bool>;
+}
 
 pub(crate) fn run_sql_request(
     machine: &mut Machine,
@@ -166,6 +189,7 @@ pub(crate) fn run_sql_request(
         settings,
         write,
         tls: (*options.tls_certs).clone(),
+        kept: kept_policy(options, &entry.file, &entry.path, &name),
     };
     let started = Instant::now();
     let result = machine
@@ -194,6 +218,9 @@ pub(crate) fn run_sql_request(
         }
         if result.ending == Ending::RolledBack && options.sql_writes == SqlWrites::RollBack {
             warnings.push(ROLLED_BACK_NOTE.to_owned());
+        }
+        if result.ending == Ending::NotRolledBack {
+            warnings.push(NOT_ROLLED_BACK_NOTE.to_owned());
         }
     }
     if let Some(events) = events {
@@ -351,6 +378,35 @@ fn write_mode(mutations: bool, writes: SqlWrites) -> WriteMode {
     }
 }
 
+fn kept_policy(
+    options: &RunOptions<'_>,
+    node_id: &str,
+    selector: &str,
+    connection: &str,
+) -> KeptPolicy {
+    if let Some(port) = options.kept.clone() {
+        let (node_id, connection) = (node_id.to_owned(), connection.to_owned());
+        return KeptPolicy::Ask(Arc::new(move |kept| {
+            port.ask(KeptQuestion {
+                node_id: node_id.clone(),
+                connection: connection.clone(),
+                statement: kept.name,
+                server: kept.server,
+            })
+        }));
+    }
+    KeptPolicy::Refuse(match options.caller {
+        Caller::CommandLine => "--commit runs it and keeps the change".to_owned(),
+        Caller::Flow => format!(
+            "a flow cannot commit, so run the request on its own: preman run \"{selector}\" --commit, or Run in the app"
+        ),
+        Caller::Window => {
+            "a collection run cannot commit, so run the request on its own, and preman asks first"
+                .to_owned()
+        }
+    })
+}
+
 fn param_json(param: &Param) -> Json {
     match param {
         Param::Text(text) => Json::String(text.clone()),
@@ -363,6 +419,7 @@ pub(crate) fn status_of(ending: Ending) -> &'static str {
     match ending {
         Ending::ReadOnly => OK_STATUS,
         Ending::RolledBack => ROLLED_BACK_STATUS,
+        Ending::NotRolledBack => NOT_ROLLED_BACK_STATUS,
         Ending::Committed => COMMITTED_STATUS,
         Ending::Held { .. } => OPEN_STATUS,
     }

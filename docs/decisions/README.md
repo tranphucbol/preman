@@ -871,4 +871,8 @@ copy up to date when it starts.
 148 names that skill `preman` and makes it cover every feature, one page each behind a table that says which
 to read. Tests fail when a command or a guide page is missing from it.
 
+149 refuses a statement that MySQL, MariaDB or TiDB keeps at once, unless `--commit` or a yes in the app says
+that the change may stay. What preman cannot see, such as a `CALL` that drops a table, is reported as not
+rolled back.
+
 `TEMPLATE.md` is the shape of a new one.

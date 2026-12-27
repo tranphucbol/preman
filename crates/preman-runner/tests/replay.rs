@@ -162,6 +162,7 @@ fn run_scenario(scenario: &Value, servers: &Servers) -> Result<Value, Failure> {
         signal: Some(signal),
         streams: None,
         reflections: None,
+        kept: None,
     };
     let (result, error) = match run_selection(&args, ports) {
         Ok(result) => (digest(&result), Value::Null),

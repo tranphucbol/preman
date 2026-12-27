@@ -5,8 +5,13 @@
 use std::path::PathBuf;
 
 use preman_errors::PremanError;
-use preman_sql::{Dialect, Query, ResolvedUrl, Settings, SqlResult, WriteMode, bind::bind};
+use preman_sql::{
+    Dialect, KeptPolicy, Query, ResolvedUrl, Settings, SqlResult, WriteMode, bind::bind,
+};
 use preman_tls::certs::TlsCertOptions;
+
+/// What the tests' queries say about a statement the server keeps at once.
+pub const ADVICE: &str = "commit it";
 
 /// The query `sql` against `url`, its tokens resolved from `vars`.
 pub fn query(url: &str, sql: &str, vars: &[(&str, &str)], write: WriteMode) -> Query {
@@ -25,6 +30,7 @@ pub fn query(url: &str, sql: &str, vars: &[(&str, &str)], write: WriteMode) -> Q
         settings: Settings::default(),
         write,
         tls: TlsCertOptions::default(),
+        kept: KeptPolicy::Refuse(ADVICE.to_owned()),
     }
 }
 
