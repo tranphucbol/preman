@@ -175,19 +175,21 @@ descriptor` when it fell back to the embedded descriptor, or `schema reflection`
 
 ## The fields of a file
 
-`preman schema` lists the types of file preman reads, `preman schema <type>` every field of one with an
-example, and a field's path what is below it:
+`preman schema` lists the types of YAML file preman reads, `preman schema <type>` every field of one with an
+example, and a field's path what is below it. For the blocks of a `.flow` file, see `preman flow kinds`.
 
 ```sh
 preman schema                          # http, grpc, kafka, sql, redis, collection, example, …
 preman schema kafka                    # every field of a Kafka request; kafka-request works too
 preman schema http body.graphql        # one field and those below it
 preman schema connections kafka.sasl   # a connection's fields start with its kind
+preman schema http headers             # headers are a map or rows: both forms
 preman schema http | grep -i header    # each field is one line
 ```
 
 The fields come from the code that reads the files, so they are those of the version you have. A field
-that preman only keeps says so. A key that is not listed is kept too and never an error.
+that preman only keeps says so. A key that is not listed is kept too and stops no run; `preman lint` warns about
+one in a Redis request or among a mock's conditions.
 
 `--json` prints a JSON Schema (draft-07) instead. An editor that reads schemas can then complete and check the
 files as you type. `request` is every kind of request in one, because an editor picks a schema by the file's name:
