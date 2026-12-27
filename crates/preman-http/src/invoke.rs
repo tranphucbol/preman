@@ -14,8 +14,10 @@ use super::body::BodyBytes;
 use super::cookies::CookieJar;
 use super::headers::{KeyValue, find_header, to_outgoing_headers};
 pub use super::pool::ConnectionPool;
+use super::target::Schemes;
 pub use super::transport::{AbortSignal, HttpStreamOpen, HttpStreamSink};
 use super::transport::{CANCELLED_MESSAGE, Hop, Limits, RawResponse, first_value, send};
+pub use super::transport::{Io, Upgraded};
 
 /// The status of an exchange no response arrived for.
 pub const NO_RESPONSE_STATUS: u16 = 0;
@@ -217,7 +219,29 @@ fn report_body(body: Option<&BodyBytes>) -> Option<String> {
 
 /// Perform one HTTP exchange, following redirects. A 500 is a result, not an error; a response
 /// that never arrived is reported as [`NO_RESPONSE_STATUS`].
-pub async fn invoke_http(mut options: HttpInvokeOptions<'_>) -> HttpInvokeResult {
+pub async fn invoke_http(options: HttpInvokeOptions<'_>) -> HttpInvokeResult {
+    exchange(options, false).await.0
+}
+
+/// Asks a server for another protocol: [`invoke_http`]'s exchange as a bodiless `GET` on a connection
+/// of its own, redirects, cookies and certificates included. The connection comes with a `101` only;
+/// any other answer is a refusal, whole in the result. The caller sends and checks the headers of the
+/// protocol it asks for.
+pub async fn upgrade(options: HttpInvokeOptions<'_>) -> (HttpInvokeResult, Option<Upgraded>) {
+    let options = HttpInvokeOptions {
+        method: GET.to_owned(),
+        body: None,
+        stream: None,
+        pool: None,
+        ..options
+    };
+    exchange(options, true).await
+}
+
+async fn exchange(
+    mut options: HttpInvokeOptions<'_>,
+    upgrade: bool,
+) -> (HttpInvokeResult, Option<Upgraded>) {
     let started = Instant::now();
     let elapsed_ms = || started.elapsed().as_secs_f64() * 1e3;
     let mut warnings = Vec::new();
@@ -274,6 +298,7 @@ pub async fn invoke_http(mut options: HttpInvokeOptions<'_>) -> HttpInvokeResult
                 body: body.as_ref().map(BodyBytes::as_bytes),
                 tls: options.tls_certs,
                 pool: options.pool,
+                upgrade,
             };
             let limits = Limits {
                 deadline,
@@ -283,11 +308,11 @@ pub async fn invoke_http(mut options: HttpInvokeOptions<'_>) -> HttpInvokeResult
             };
             send(&hop, &limits, options.stream.as_deref_mut()).await
         };
-        let raw: RawResponse = match attempt {
+        let mut raw: RawResponse = match attempt {
             Ok(raw) => raw,
             Err(failure) => {
                 warnings.extend(failure.hints);
-                return HttpInvokeResult {
+                let failed = HttpInvokeResult {
                     ok: false,
                     status_code: NO_RESPONSE_STATUS,
                     status_message: String::new(),
@@ -305,6 +330,7 @@ pub async fn invoke_http(mut options: HttpInvokeOptions<'_>) -> HttpInvokeResult
                     cut_short: None,
                     warnings,
                 };
+                return (failed, None);
             }
         };
 
@@ -323,7 +349,13 @@ pub async fn invoke_http(mut options: HttpInvokeOptions<'_>) -> HttpInvokeResult
             if redirects.len() < max_redirects {
                 // `new URL(location, url)` throws out of `invokeHttp`; here it ends the exchange
                 // the way a transport failure does, with the same text.
-                let Ok(next) = url.join(location) else {
+                let next = url.join(location).ok().and_then(|mut next| {
+                    // Same rule as for the first url, and before the origins are compared: `https` on
+                    // the host of a `wss` url is that origin.
+                    let taken = !upgrade || Schemes::WebSocket.adopt(&mut next);
+                    taken.then_some(next)
+                });
+                let Some(next) = next else {
                     let mut failed = finished(
                         raw,
                         method,
@@ -336,7 +368,7 @@ pub async fn invoke_http(mut options: HttpInvokeOptions<'_>) -> HttpInvokeResult
                         warnings,
                     );
                     failed.message = INVALID_URL.to_owned();
-                    return failed;
+                    return (failed, None);
                 };
                 redirects.push(RedirectHop {
                     status: raw.status,
@@ -362,7 +394,8 @@ pub async fn invoke_http(mut options: HttpInvokeOptions<'_>) -> HttpInvokeResult
         if let Some(reason) = &raw.cut_short {
             warnings.push(format!("the stream ended early: {reason}"));
         }
-        return finished(
+        let upgraded = raw.upgraded.take();
+        let result = finished(
             raw,
             method,
             initial_url,
@@ -373,6 +406,7 @@ pub async fn invoke_http(mut options: HttpInvokeOptions<'_>) -> HttpInvokeResult
             elapsed_ms(),
             warnings,
         );
+        return (result, upgraded);
     }
 }
 

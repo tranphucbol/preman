@@ -26,6 +26,7 @@ use preman_grpc::schema::{is_reflection_schema, split_method_path};
 use preman_http::body::{BodyBytes, FILE_MODE, FORM_DATA_MODE};
 use preman_http::headers::{normalize_properties, yaml_to_json};
 use preman_http::request::{BuildHttpRequestOptions, BuiltHttpRequest, build_http_request};
+use preman_http::target::Schemes;
 use preman_scripts::chain::{
     MESSAGE_SCRIPT_TYPES, Protocol, RequestScript, ScriptGroup, resolve_script_chain,
 };
@@ -513,6 +514,7 @@ pub fn plan_command(args: PlanCommandArgs<'_>) -> Result<CommandPlan, PremanErro
             store: args.store,
             url_override: args.url_override,
             tls_override: args.tls_override,
+            schemes: Schemes::Http,
             files: args.files,
             boundary: None,
             dynamic: &mut *args.dynamic,

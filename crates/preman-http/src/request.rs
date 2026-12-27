@@ -21,7 +21,8 @@ use super::headers::{
 };
 use super::query::merge_query;
 use super::target::{
-    HttpTarget, ResolveHttpUrlOptions, ResolvedHttpUrl, path_portion, resolve_http_url,
+    HttpTarget, ResolveHttpUrlOptions, ResolvedHttpUrl, Schemes, path_portion, resolve_http_url,
+    uses_tls,
 };
 
 const DEFAULT_METHOD: &str = "GET";
@@ -32,7 +33,6 @@ pub const HTTP_METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "H
 /// The body types that are built from parts, not from one text.
 pub const STRUCTURED_BODY_MODES: [&str; 3] = [FORM_DATA_MODE, FILE_MODE, GRAPHQL_MODE];
 const MULTIPART_CONTENT_TYPE: &str = "multipart/form-data; boundary=";
-const HTTP_SCHEMES: [&str; 2] = ["http", "https"];
 const URL_LABEL: &str = "url";
 const URL_PATH_LABEL: &str = "url path";
 const BODY_LABEL: &str = "request body";
@@ -41,7 +41,7 @@ const ROOT_PATH: &str = "/";
 
 /// `BuildHttpRequestOptions`.
 pub struct BuildHttpRequestOptions<'a> {
-    /// The parsed `http-request`, defaults applied.
+    /// The parsed `http-request`, defaults applied; or a `websocket-request`, whose handshake is one.
     pub request: &'a Yaml,
     /// Already walked up the tree; `None` means unauthenticated.
     pub auth: Option<&'a ResolvedAuth>,
@@ -49,6 +49,7 @@ pub struct BuildHttpRequestOptions<'a> {
     /// `--url`; replaces the origin only.
     pub url_override: Option<&'a str>,
     pub tls_override: Option<bool>,
+    pub schemes: Schemes,
     /// `None` refuses file-backed bodies (`NO_FILES`).
     pub files: Option<&'a FileReader>,
     /// Test seam for byte-exact multipart assertions.
@@ -171,7 +172,10 @@ fn query_params(request: &Yaml, raw_url: &str) -> Result<Vec<KeyValue>, PremanEr
 }
 
 /// `--url` as an origin, with the warnings it carries.
-fn override_origin(url_override: Option<&str>) -> Result<Option<ResolvedHttpUrl>, PremanError> {
+fn override_origin(
+    url_override: Option<&str>,
+    schemes: Schemes,
+) -> Result<Option<ResolvedHttpUrl>, PremanError> {
     if !has_override(url_override) {
         return Ok(None);
     }
@@ -179,17 +183,23 @@ fn override_origin(url_override: Option<&str>) -> Result<Option<ResolvedHttpUrl>
         raw_url: ROOT_PATH.into(),
         override_url: url_override.map(str::to_owned),
         tls_override: None,
+        schemes,
     })
     .map(Some)
 }
 
 /// The url the scripts are handed. `--url` replaces the origin before they run, so an
 /// unresolvable `{{admin_http_url}}` is never in front of them.
-fn template_url_text(raw_url: &str, url_override: Option<&str>) -> Result<String, PremanError> {
-    Ok(match override_origin(url_override)? {
-        Some(origin) => format!("{}{}", origin.target.origin, path_portion(raw_url)),
-        None => js_trim(raw_url).to_owned(),
-    })
+fn template_url_text(
+    raw_url: &str,
+    options: &BuildHttpRequestOptions<'_>,
+) -> Result<String, PremanError> {
+    Ok(
+        match override_origin(options.url_override, options.schemes)? {
+            Some(origin) => format!("{}{}", origin.target.origin, path_portion(raw_url)),
+            None => js_trim(raw_url).to_owned(),
+        },
+    )
 }
 
 /// `mergeQuery` before anything is resolved: the params to append after the url's own, disabled
@@ -248,6 +258,7 @@ fn resolve_authored_url(
         raw_url: resolved_raw,
         override_url: options.url_override.map(str::to_owned),
         tls_override: options.tls_override,
+        schemes: options.schemes,
     })?;
     let mut enabled = Vec::new();
     for param in params.iter().filter(|p| p.disabled != Some(true)) {
@@ -284,6 +295,7 @@ fn resolve_scripted_url(
             raw_url: text.clone(),
             override_url: None,
             tls_override,
+            schemes: options.schemes,
         })
     };
     let resolved = resolve(None)?;
@@ -335,7 +347,7 @@ fn build_live(
     let method =
         validate_method(&text(request, "method").unwrap_or_else(|| DEFAULT_METHOD.into()))?;
     let raw_url = text(request, "url").unwrap_or_default();
-    let url_text = template_url_text(&raw_url, options.url_override)?;
+    let url_text = template_url_text(&raw_url, options)?;
     let url = match LiveUrl::parse_template(&url_text, Vec::new()) {
         Ok(url) => url,
         Err(unparsed) => {
@@ -407,10 +419,7 @@ fn resolve(
         resolve_authored_url(&raw_url, &params, options)?
     } else {
         let (_, duplicated) = split_params(
-            &LiveUrl::parse_template(
-                &template_url_text(&raw_url, options.url_override)?,
-                Vec::new(),
-            )?,
+            &LiveUrl::parse_template(&template_url_text(&raw_url, options)?, Vec::new())?,
             &params,
         );
         (
@@ -541,7 +550,7 @@ fn resolve(
         headers.iter().map(property).collect(),
         body,
     );
-    let mut sent = finalise_http_request(&resolved, &target, prepared.as_ref())?;
+    let mut sent = finalise_http_request(&resolved, &target, prepared.as_ref(), options.schemes)?;
     warnings.append(&mut sent.warnings);
     sent.warnings = warnings;
     Ok(ResolvedHttpRequest {
@@ -556,17 +565,17 @@ pub fn finalise_http_request(
     request: &LiveRequest,
     target: &HttpTarget,
     prepared: Option<&WireBody>,
+    schemes: Schemes,
 ) -> Result<BuiltHttpRequest, PremanError> {
     let method = validate_method(request.method())?;
     let shown = request.url().to_string();
-    let url = Url::parse(&shown)
+    let mut url = Url::parse(&shown)
         .map_err(|_| PremanError::new(format!("request url \"{shown}\" is not a valid url")))?;
-    if !HTTP_SCHEMES.contains(&url.scheme()) {
-        return Err(PremanError::new(format!(
+    if !schemes.adopt(&mut url) {
+        return Err(schemes.unsupported(format!(
             "request url \"{shown}\" uses an unsupported scheme {}:",
             url.scheme()
-        ))
-        .with_details(["only http and https are supported"]));
+        )));
     }
 
     let mut headers: Vec<KeyValue> = request.headers().enabled().map(key_value).collect();
@@ -594,7 +603,7 @@ pub fn finalise_http_request(
     } else {
         SCRIPT_TARGET_SOURCE.into()
     };
-    let tls = url.scheme() == "https";
+    let tls = uses_tls(&url);
     Ok(BuiltHttpRequest {
         url,
         method,

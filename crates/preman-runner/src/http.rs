@@ -9,6 +9,7 @@ use preman_http::request::{
     BuildHttpRequestOptions, ResolvedHttpRequest, build_live_http_request, resolve_http_request,
 };
 use preman_http::sse::SseFrame;
+use preman_http::target::Schemes;
 use preman_http::transport::{HttpStreamOpen, HttpStreamSink};
 use preman_scripts::chain::{
     POST_SCRIPT_TYPES, PRE_SCRIPT_TYPES, Protocol, has_script_of, resolve_script_chain,
@@ -129,6 +130,7 @@ fn build_options<'a>(
         store,
         url_override: options.url_override,
         tls_override: options.tls_override,
+        schemes: Schemes::Http,
         files: Some(options.files),
         boundary: None,
         dynamic,
