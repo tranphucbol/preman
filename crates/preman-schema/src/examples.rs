@@ -15,7 +15,7 @@ methodPath: shop.v1.OrderService/GetOrder
 message:
   content: '{"id": "42"}'
 schema:
-  source: reflection
+  location: ../../../protos/shop/v1/orders.proto
 "#;
 
 pub const KAFKA: &str = r#"$kind: kafka-request

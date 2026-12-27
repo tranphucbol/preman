@@ -184,6 +184,8 @@ pub const FLOW_COMMAND: &str = "flow";
 pub const MOCK_COMMAND: &str = "mock";
 pub const CONNECTIONS_COMMAND: &str = "connections";
 pub const SKILL_COMMAND: &str = "skill";
+/// It has none of its own, and takes few of the others'.
+pub const SCHEMA_COMMAND: &str = "schema";
 
 /// `preman skill`'s own options (record 147).
 const SKILL_ONLY: &[OptionSpec] = &[
@@ -194,6 +196,9 @@ const SKILL_ONLY: &[OptionSpec] = &[
 
 /// The options of [`OPTIONS`] a skill command reads.
 const SKILL_SHARED: &[&str] = &["dir", "json", "help", "version"];
+
+/// The options of [`OPTIONS`] `preman schema` reads: it opens no workspace, so not `--dir`.
+const SCHEMA_SHARED: &[&str] = &["json", "help", "version"];
 
 /// The options one command line is read against.
 #[derive(Clone, Copy)]
@@ -208,7 +213,7 @@ const ANY: Table = Table {
     shared: None,
     extra: &[FLOW_ONLY, MOCK_ONLY, CONNECTIONS_ONLY, SKILL_ONLY],
 };
-/// Every command but `flow`, `mock`, `connections` and `skill`: `main.ts`'s table as it was.
+/// Every command but `flow`, `mock`, `connections`, `skill` and `schema`: `main.ts`'s table as it was.
 const COMMANDS: Table = Table {
     shared: None,
     extra: &[],
@@ -228,6 +233,10 @@ const CONNECTIONS: Table = Table {
 const SKILL: Table = Table {
     shared: Some(SKILL_SHARED),
     extra: &[SKILL_ONLY],
+};
+const SCHEMA: Table = Table {
+    shared: Some(SCHEMA_SHARED),
+    extra: &[],
 };
 
 impl Table {
@@ -459,6 +468,8 @@ fn table_for(args: &[String]) -> Table {
         CONNECTIONS
     } else if names(SKILL_COMMAND) {
         SKILL
+    } else if names(SCHEMA_COMMAND) {
+        SCHEMA
     } else {
         COMMANDS
     }

@@ -45,6 +45,7 @@ preman connections [list]
 preman connections show|test|duplicate|delete <name>
 preman connections add|edit <name> <fields>
 preman connections rename <name> <new name>
+preman schema [<type> [<field>]] [--json]
 preman skill [list | install | remove] [--agent <name>] [--project] [--force]
 ```
 
@@ -126,6 +127,18 @@ take the fields of the connection's kind, and a field of another kind is an erro
 | `--registry <url>`      | kafka      | The schema registry. An empty one drops it.                                 |
 
 `--dir`, `--env` and `--json` apply to every form, and the `--ssl-*` options and `-k` to `test`.
+
+### Schema
+
+`preman schema` shows [the fields of a workspace file](guide/cli.md#the-fields-of-a-file). It needs no
+workspace and reads no file, so of the options above it takes only `--json`. An unknown type or field exits `1`
+and lists what there is.
+
+| Form                           | Prints                                                                                                                                                              |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `preman schema`                | Each type of file and where it is. With `--json`, `types` with a `type`, `about` and `path` each.                                                                   |
+| `preman schema <type>`         | Its fields and an example. A type is a name from that list, a request's `$kind`, or `request` for every kind of request. With `--json`, a JSON Schema.              |
+| `preman schema <type> <field>` | One field, by its path with dots, and those below it. An entry of a list needs no number. The path of a connection's field, and of `request`, starts with the kind. |
 
 ### Skill
 
