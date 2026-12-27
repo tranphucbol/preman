@@ -57,9 +57,14 @@ nudge the selected blocks along the grid.
 ### Feed a request its variables
 
 A request block takes one input for each `{{variable}}` its request uses: in the URL, params, path
-variables, enabled headers, the body, auth, and a gRPC message or metadata. Dynamic variables like
+variables, enabled headers, the body, auth, a gRPC message or metadata, and the saved messages a
+[WebSocket request](websocket.md) sends. Dynamic variables like
 `{{$guid}}` and variables only a script sets are left out. An input left unwired keeps the value
 from `--var` or the environment; a wired one sends whatever packet arrives.
+
+A WebSocket request gives the next block the messages it received as `body`, a list. `status` is the close code,
+and `close` holds the `code`, the `reason` and `endedBy`, which says [what ended the run](websocket.md#when-a-run-ends).
+Two blocks never share one connection.
 
 ### Run a flow
 

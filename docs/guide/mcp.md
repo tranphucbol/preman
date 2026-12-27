@@ -88,6 +88,8 @@ its next call.
   waits up to `wait_seconds` (60 by default) and answers each request's status, headers, timings,
   tests, console and the first 32 KiB of its body. `read_body` pages through the rest by the body's
   handle; `wait_run` picks up a run that was still going.
+- `run` answers the messages of a gRPC stream or a [WebSocket](websocket.md) as `frames`, sent and received, and how a
+  WebSocket closed as `close`. The agent sends the messages the request lists, and no others.
 - `run`, `send_tab` and `run_flow` run a [SQL request](sql.md) read-only: a statement that changes
   data is refused, even when the request allows writes.
 - Over MCP a [Redis request](redis.md) is always read-only, whatever its settings say.
@@ -95,7 +97,8 @@ its next call.
   the app's [History](history.md).
 - `list_history` lists what was sent in a workspace, newest first, by the user and by agents, and
   filters by `request`, `text`, `source` (`all`, `you`, `agents`) and `outcome` (`any`, `ok`,
-  `failed`); `read_history` reads one entry whole, with its body's first 32 KiB.
+  `failed`); `read_history` reads one entry whole, with its body's first 32 KiB, a stream's first 500 messages
+  and a WebSocket's close.
 - `list_flows` lists the workspace's flows (`postman/flows/*.flow`, and those in its folders) with
   their inputs, scenarios, problems and last run. `list_flow_kinds` describes the block kinds
   preman understands, including their ports and fields. `read_flow` returns the exact JSON file and
@@ -111,7 +114,8 @@ its next call.
 - `list_flow_runs` lists kept run rows, newest first; `flow` filters to one flow, and `limit` is 20
   by default and at most 200. `run_flow` runs one, named by its id, its file name or a unique name,
   with `inputs`, `scenario`, `environment` and `timeout_seconds`, and waits like `run`; it answers
-  the stop explanation and every firing. `cancel_run` stops it. `read_flow_run` reads a kept run
+  the stop explanation and every firing. `cancel_run` stops it, or any other run an agent started. A run
+  or a connection you started is refused: only you end it. `read_flow_run` reads a kept run
   back by its run id, its number in [History](history.md) or `last`: the stop explanation, each
   firing and its outcome, the misses of each listening node grouped by reason, and a preview of
   every packet. A long run answers its first and last firings and packets, with `truncated` saying
@@ -153,6 +157,14 @@ its next call.
 - `get_variables`, `read_history`, `run_flow`, `wait_run` and `read_flow_run` hide the values of
   keys that look like credentials (`token`, `secret`, `password`, …), in a flow's inputs and in
   its packets' previews. That is a guess from the name; a run still sends the real values.
+- **A credential in a url's query is hidden in every answer**, by the same names: `?access_token=••••••&page=2`. That
+  covers urls in request files, runs, history, mock calls, response bodies, console lines and errors. A value that is
+  only a `{{variable}}` stays readable. The window, `preman run` and the stored history show the url as it was sent.
+- An agent that edits a request leaves such a line as it is and the value is kept. A text that puts `••••••` anywhere
+  else, or that would make the value readable, is refused. A command from `as_command` with `••••••` in it does not run
+  as it is.
+- Not hidden: a password before the `@` of a url, a secret in a url's path, and names the guess does not know, such as
+  `sig` or `code`.
 
 ## What is protected, and what is not
 
