@@ -44,10 +44,8 @@ scripts:
 order: 1000
 ```
 
-- `contentType` of a key or value is `text`, `json`, `hex` or `base64`. JSON is sent exactly as written, comments
-  too.
-- A message may set `partition` and `timestamp` (milliseconds since 1970). Without `partition` the key picks it as Java's
-  client does; without a key it is partition 0.
+- A JSON key or value is sent exactly as written, comments too.
+- Without a `partition` the key picks it as Java's client does; without a key it is partition 0.
 - A header named twice keeps only the last value.
 - Several `messages` are written one after the other. When one fails, those before it stay written.
 - There is no dry run and no undo: every run adds records that real consumers read.

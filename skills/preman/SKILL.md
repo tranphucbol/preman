@@ -30,20 +30,21 @@ which field, and how to verify. Then read the row of the work.
 | Run, data rows, reports, curl  | none                   | [running.md](references/running.md)                             | `preman list`           |
 | preman's MCP tools are offered | drafts in the app      | [mcp.md](references/mcp.md)                                     | `lint_flow`, `read_tab` |
 
-`preman --help`, `preman flow --help`, `preman mock --help` and `preman connections --help` describe
-the version installed here. When one of them and this skill disagree, the command is right.
+`preman schema <type>` has every field of a file: `http`, `grpc`, `kafka`, `sql`, `redis`, `collection`, `connections` and
+more. Look there before you write a field no example here has. `preman --help`, and `--help` after `flow`, `mock`,
+`connections` or `schema`, describe the version installed here. When one of them and this skill disagree, the command is right.
 
 ## What a command does to the world
 
-| Command                                                                                                          | Effect                                                                 |
-| ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `preman list`, `preman lint`, `preman protos`, `preman protos --check`, `preman flow lint`, `preman mock routes` | Reads files. Run it whenever it helps                                  |
-| `preman run`, `preman flow run`, `preman connections test`                                                       | A live call, unless all of it goes to your own mock. Ask first         |
-| `CREATE`, `ALTER`, `DROP`, `RENAME`, `TRUNCATE` on MySQL, MariaDB or TiDB                                        | Final at once. Refused without `--commit`, and in a flow always        |
-| `preman mock`                                                                                                    | Listens on this machine until stopped. Run it in the background        |
-| `preman env show`, `preman copy`                                                                                 | Prints values as they are, secrets too. Not for a personal environment |
-| `preman import`, `preman env set`, `preman protos link`, `preman protos unlink`                                  | Changes files or links. Part of the plan                               |
-| `preman connections add`, `edit`, `rename`, `delete`                                                             | Changes the connections file. Part of the plan                         |
+| Command                                                                                 | Effect                                                                 |
+| --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `preman list`, `lint`, `schema`, `protos`, `protos --check`, `flow lint`, `mock routes` | Reads files. Run it whenever it helps                                  |
+| `preman run`, `preman flow run`, `preman connections test`                              | A live call, unless all of it goes to your own mock. Ask first         |
+| `CREATE`, `ALTER`, `DROP`, `RENAME`, `TRUNCATE` on MySQL, MariaDB or TiDB               | Final at once. Refused without `--commit`, and in a flow always        |
+| `preman mock`                                                                           | Listens on this machine until stopped. Run it in the background        |
+| `preman env show`, `preman copy`                                                        | Prints values as they are, secrets too. Not for a personal environment |
+| `preman import`, `preman env set`, `preman protos link`, `preman protos unlink`         | Changes files or links. Part of the plan                               |
+| `preman connections add`, `edit`, `rename`, `delete`                                    | Changes the connections file. Part of the plan                         |
 
 A flow is written as a file by hand: no command creates one. The canvas, and MCP, need the desktop
 app open. SQL, Kafka and Redis have no mock: without a server, only their files can be checked.
