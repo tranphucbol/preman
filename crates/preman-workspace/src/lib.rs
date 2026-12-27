@@ -30,6 +30,7 @@ pub mod examples;
 pub mod files;
 pub mod js;
 pub mod kafka_cluster;
+pub mod limits;
 pub mod links;
 pub mod messages;
 pub mod mocks;

@@ -29,15 +29,16 @@ use preman_scripts::live::{LiveBody, LiveRequest, Url};
 use preman_scripts::sandbox::{ReadCounts, ScriptResponse};
 use preman_vars::store::VariableStore;
 use preman_workspace::collections::RequestEntry;
+use preman_workspace::limits::{A_SPAN, whole_at_least, whole_number};
 use preman_yaml::Value as Yaml;
 use serde_json::{Value as Json, json};
 
 use crate::emit::{Emitter, RequestEvents, timings};
 use crate::kafka::{
     BROKER_URL_SCHEME, CONNECT_TIMEOUT_MS, Connection, DEFAULT_TIMEOUT_MS, DISABLED_FIELD,
-    DURATION_TIMING, FORMAT_FIELD, JSON_CONTENT_TYPE, KEY_FIELD, MAX_SAFE_MS, MESSAGE_TYPE_FIELD,
-    PREMAN_FIELD, PROTO_FIELD, PROTO_LABEL, TIMESTAMP_FIELD, TYPE_FIELD, URL_EDIT_IGNORED,
-    VALUE_FIELD, resolve, until_cancelled,
+    DURATION_TIMING, FORMAT_FIELD, JSON_CONTENT_TYPE, KEY_FIELD, MESSAGE_TYPE_FIELD, PREMAN_FIELD,
+    PROTO_FIELD, PROTO_LABEL, TIMESTAMP_FIELD, TYPE_FIELD, URL_EDIT_IGNORED, VALUE_FIELD, resolve,
+    until_cancelled,
 };
 use crate::kafka_cluster::Cluster;
 use crate::outcome::{KafkaPartitionRead, KafkaRead, KafkaRunOutcome, RunOutcome, RunReport};
@@ -81,7 +82,6 @@ const IDLE_LABEL: &str = "stopAfter.idleMs";
 const START_TIMESTAMP_LABEL: &str = "startPosition.timestamp";
 const END_TIMESTAMP_LABEL: &str = "stopAfter.endPosition.timestamp";
 const A_COUNT: &str = "a count of records";
-const A_SPAN: &str = "a time in milliseconds";
 const A_TIME: &str = "a time in milliseconds since 1970";
 /// What makes a Postman topic name a regular expression.
 const TOPIC_PATTERN_START: char = '^';
@@ -629,43 +629,6 @@ fn within(request: &ReadRequest, deadline: Instant, now: Instant) -> ReadRequest
     request.connect_timeout = request.connect_timeout.min(left);
     request.duration = request.duration.min(left);
     request
-}
-
-/// `parent.name` as a whole number of at least `min`, `None` when it is absent or null. Any
-/// other value is refused, so a limit the file meant is never read as no limit.
-fn whole_at_least(
-    parent: Option<&Yaml>,
-    name: &str,
-    label: &str,
-    min: i64,
-    what: &str,
-) -> Result<Option<i64>, PremanError> {
-    let Some(value) = parent.and_then(|parent| parent.get(name)) else {
-        return Ok(None);
-    };
-    if matches!(value, Yaml::Null) {
-        return Ok(None);
-    }
-    whole_number(value)
-        .filter(|number| *number >= min)
-        .map(Some)
-        .ok_or_else(|| {
-            PremanError::new(format!(
-                "{label} is {}, which is not {what}",
-                value.json_stringify()
-            ))
-            .with_details([format!(
-                "set {label} to a whole number, {min} or more, or leave it out"
-            )])
-        })
-}
-
-/// A number YAML holds exactly, as an integer.
-fn whole_number(value: &Yaml) -> Option<i64> {
-    let Yaml::Num(n) = *value else {
-        return None;
-    };
-    (n.fract() == 0.0 && n.abs() <= MAX_SAFE_MS).then_some(n as i64)
 }
 
 /// Postman writes an offset as a string of digits; preman also takes a `{{variable}}` in it.
