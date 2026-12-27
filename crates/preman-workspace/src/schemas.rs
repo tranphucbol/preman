@@ -645,7 +645,7 @@ pub static SQL_REQUEST: Schema = Object(&[
             optional("queryTimeoutMs", Num)
                 .about("How long the statement may take, in milliseconds. Default: 30000; 0 means no limit."),
             optional("mutationsEnabled", Bool).about(
-                "true: writes may run. Without --commit the CLI undoes them and refuses one the server keeps at once. The app asks.",
+                "true: writes may run, undone or refused without --commit in the CLI; the app asks. Default: false, read-only.",
             ),
             optional("schema", Str)
                 .about("Postgres: the schema of names without one. It wins over the connection's."),
