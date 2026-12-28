@@ -322,6 +322,7 @@ A `text/event-stream` response is read as it arrives. The Body tab becomes a lis
 first, each with the time it landed and expandable to its full data; the header states how many have
 arrived and how many bytes, and says whether the stream is still open. Nothing about it waits for the
 stream to close, which is the point — a completion stream is worth watching, not worth waiting for.
+
 The list keeps up to the last 1,000 events, or the last 32 MB of them, and says how many are not kept.
 **Cancel** closes the socket and keeps every event that had already arrived; a stream the server or
 the network cut short instead says so above the list. `preman run` does not stream: it buffers, so
