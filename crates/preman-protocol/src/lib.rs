@@ -721,6 +721,10 @@ mod tests {
             serde_json::to_string(&close).unwrap(),
             r#"{"kind":"stream-close","runId":"run-3"}"#
         );
+        assert_eq!(
+            serde_json::to_string(&EngineCall::LetGo).unwrap(),
+            r#"{"kind":"let-go"}"#
+        );
         let mut args = RunArgs::new("a");
         assert_eq!(serde_json::to_string(&args).unwrap(), r#"{"nodeId":"a"}"#);
         args.interactive = true;

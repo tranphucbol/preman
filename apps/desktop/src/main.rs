@@ -619,6 +619,10 @@ fn engine(
                 Err(error) => EngineResponse::err(request.id, error),
             });
         }
+        EngineCall::LetGo => {
+            runs.let_go(runs::LET_GO_GRACE);
+            return raw(&EngineResponse::ok(request.id, &serde_json::Value::Null));
+        }
         EngineCall::SqlKept { run_id, run } => {
             return raw(&match runs.answer_kept(run_id, *run) {
                 Ok(()) => EngineResponse::ok(request.id, &serde_json::Value::Null),

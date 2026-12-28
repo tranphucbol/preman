@@ -445,6 +445,8 @@ pub enum EngineCall {
     StreamClose {
         run_id: String,
     },
+    /// The window left this workspace: every stream a person holds open in it ends, as by hand.
+    LetGo,
     /// The answer to [`EnginePush::SqlKept`]: send the statement and keep what it changes when
     /// `run`, leave it unsent otherwise.
     SqlKept {

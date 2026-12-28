@@ -31,7 +31,7 @@ use crate::flows::FlowRuns;
 use crate::live::{Live, Outgoing, engine_error};
 use crate::mock::MockHost;
 use crate::run_live::LiveRunner;
-use crate::runs::{Post, Runs};
+use crate::runs::{LET_GO_GRACE, Post, Runs};
 use crate::workspace::lock;
 
 /// The flag that starts the binary as an engine rather than as the app.
@@ -224,6 +224,10 @@ impl Served {
                     Ok(()) => EngineResponse::ok(request.id, &serde_json::Value::Null),
                     Err(error) => EngineResponse::err(request.id, error),
                 };
+            }
+            EngineCall::LetGo => {
+                self.runs.let_go(LET_GO_GRACE);
+                return EngineResponse::ok(request.id, &serde_json::Value::Null);
             }
             EngineCall::SqlKept { run_id, run } => {
                 return match self.runs.answer_kept(run_id, *run) {
