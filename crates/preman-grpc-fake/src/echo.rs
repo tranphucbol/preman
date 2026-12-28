@@ -16,6 +16,7 @@ use crate::codec::Raw;
 const SERVICE: &str = "test.echo.EchoService";
 const METHODS: [&str; 2] = ["Echo", "Ping"];
 const HANDLED_BY: (&str, &str) = ("x-handled-by", "test-server");
+const FAILURE: &str = "handler exploded";
 
 /// One unary method's handler.
 #[derive(Clone)]
@@ -39,9 +40,14 @@ impl UnaryService<Vec<u8>> for Echo {
                         HANDLED_BY.0,
                         tonic::metadata::MetadataValue::from_static(HANDLED_BY.1),
                     );
+                    // A text that would move a terminal is sent back as the failure's message.
+                    let message = body["text"]
+                        .as_str()
+                        .filter(|text| text.contains(char::is_control))
+                        .unwrap_or(FAILURE);
                     Err(tonic::Status::with_metadata(
                         tonic::Code::Internal,
-                        "handler exploded",
+                        message,
                         trailers,
                     ))
                 }

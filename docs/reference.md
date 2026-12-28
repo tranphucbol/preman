@@ -177,6 +177,11 @@ preman run payment -r cli,junit --reporter-junit-export junit.xml
 `--json -r cli` is rejected because both reporters would target stdout. An export flag is also
 rejected unless its reporter is enabled.
 
+Control characters from a server, a script or a file are printed as `\u001b`, tabs and line breaks
+excepted ([record 155](decisions/155-text-from-elsewhere-cannot-move-the-terminal.md)). A body in the
+`cli` report and a `junit` report keep them when stdout is not a terminal; an exported file always does.
+In `json` they are escaped, which does not change the value.
+
 JUnit emits one `<testsuite>` per request and one `<testcase>` per `pm.test`:
 
 | Run result                            | JUnit representation                                                                  |

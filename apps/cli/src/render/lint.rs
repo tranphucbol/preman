@@ -4,6 +4,7 @@ use preman_api::lint::{LintFinding, LintReport, LintSeverity};
 
 use super::to_json;
 use crate::color::{bold, cyan, dim, green, red, yellow};
+use crate::terminal::lined;
 use crate::text::plural;
 
 /// Two lines per finding: what is wrong, then what to do.
@@ -51,7 +52,7 @@ pub fn render_lint(report: &LintReport, json: bool, verbose: bool) -> String {
             "clean — {} checked",
             plural(report.checked, "request")
         )));
-        return lines.join("\n");
+        return lined(&lines);
     }
 
     let mut tally = Vec::new();
@@ -67,5 +68,5 @@ pub fn render_lint(report: &LintReport, json: bool, verbose: bool) -> String {
         tally.join(", "),
         plural(report.checked, "request")
     ));
-    lines.join("\n")
+    lined(&lines)
 }

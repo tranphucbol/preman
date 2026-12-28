@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use super::{js_ordered, to_json, value_json};
 use crate::color::{cyan, dim, green, red, yellow};
+use crate::terminal::{lined, one_line};
 use crate::text::plural;
 
 const OWN_CHECKOUT_NOTE: &str = "read from this workspace's own checkout";
@@ -78,7 +79,7 @@ pub fn render_specs(view: &SpecsView, json: bool) -> String {
     if view.specs.is_empty() {
         lines.push(yellow("(no protos declared)"));
         if view.include_dirs.is_empty() {
-            return lines.join("\n");
+            return lined(&lines);
         }
         lines.push(String::new());
     }
@@ -177,7 +178,7 @@ pub fn render_specs(view: &SpecsView, json: bool) -> String {
             lines.push(dim(&format!("  {OWN_CHECKOUT_HINT}")));
         }
     }
-    lines.join("\n").trim_end_matches(is_js_space).to_string()
+    lined(&lines).trim_end_matches(is_js_space).to_string()
 }
 
 /// `preman protos unlink`: each declaration and request location rewritten, from and to, then
@@ -222,7 +223,7 @@ pub fn render_unlink(report: &UnlinkReport, json: bool) -> String {
             .iter()
             .map(|name| dim(&format!("link {name} {UNLINK_KEEPS_LINK}"))),
     );
-    lines.join("\n")
+    lined(&lines)
 }
 
 /// `preman protos link`: the link written, then how many of the specs declared through it
@@ -263,11 +264,11 @@ pub fn render_link_write(link: &LinkView, check: Option<&SpecsCheck>, json: bool
         }
         return value_json(&js_ordered(value));
     }
-    let written = format!(
+    let written = one_line(&format!(
         "linked {} {}",
         cyan(&link.name),
         dim(&format!("-> {}", link.target.as_deref().unwrap_or("")))
-    );
+    ));
     let (Some(specs), Some((compiled, declared))) = (through, counted) else {
         return written;
     };
@@ -283,7 +284,7 @@ pub fn render_link_write(link: &LinkView, check: Option<&SpecsCheck>, json: bool
     } else {
         yellow(&summary)
     });
-    lines.join("\n")
+    lined(&lines)
 }
 
 /// One spec that did not compile: its declaration, where it breaks, why.
@@ -315,7 +316,7 @@ pub fn render_check(check: &SpecsCheck, json: bool) -> String {
     if check.specs.is_empty() {
         lines.push(yellow("(no protos declared)"));
         if check.include_dirs.is_empty() {
-            return lines.join("\n");
+            return lined(&lines);
         }
     }
     for spec in &check.specs {
@@ -351,7 +352,7 @@ pub fn render_check(check: &SpecsCheck, json: bool) -> String {
             plural(check.include_dirs.len(), "include dir")
         )));
     }
-    lines.join("\n")
+    lined(&lines)
 }
 
 /// A declared include dir this machine does not have, with the repair: its link, or its path.

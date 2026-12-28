@@ -5,6 +5,7 @@ use serde_json::json;
 
 use super::to_json;
 use crate::color::{bold, cyan, dim, yellow};
+use crate::terminal::lined;
 
 const GRPC_KIND: &str = "grpc-request";
 
@@ -77,5 +78,5 @@ pub fn render_list(snapshot: &WorkspaceSnapshot, json: bool, verbose: bool) -> S
         lines.extend(snapshot.include_dirs.iter().map(|d| dim(&format!("  {d}"))));
     }
 
-    lines.join("\n")
+    lined(&lines)
 }

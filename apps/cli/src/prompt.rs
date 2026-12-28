@@ -13,6 +13,8 @@ use preman_errors::PremanError;
 use preman_workspace::collections::{RunTarget, target_labels};
 use preman_workspace::environments::EnvironmentEntry;
 
+use crate::terminal::printable_line;
+
 /// What `@inquirer/prompts` throws on Ctrl-C.
 const FORCE_CLOSED: &str = "User force closed the prompt with SIGINT";
 
@@ -34,7 +36,10 @@ fn pick(message: &str, labels: Vec<String>) -> Result<usize, PremanError> {
     let rows: Vec<Row> = labels
         .into_iter()
         .enumerate()
-        .map(|(index, label)| Row { index, label })
+        .map(|(index, label)| Row {
+            index,
+            label: printable_line(&label),
+        })
         .collect();
     Select::new(message, rows)
         .with_scorer(&|input, _row, label, _index| {
@@ -70,7 +75,10 @@ impl SelectionPort for InteractiveSelection {
         }
         let message = match selector {
             None => "Select a request".to_string(),
-            Some(selector) => format!("Select what to run matching \"{selector}\""),
+            Some(selector) => format!(
+                "Select what to run matching \"{}\"",
+                printable_line(selector)
+            ),
         };
         let index = pick(&message, target_labels(candidates))?;
         candidates

@@ -4,6 +4,7 @@ use preman_errors::PremanError;
 use preman_report::{RunReport, stringify, to_group_json_report, to_json_report, to_junit_report};
 
 use crate::render::outcome::{render_group_outcome, render_run_outcome};
+use crate::terminal::data;
 
 const DEFAULT_REPORTER: &str = "cli";
 const REPORTER_SEPARATOR: char = ',';
@@ -73,6 +74,7 @@ pub fn render_reports(
     for resolved in reporters {
         let content = resolved.reporter.render(result, verbose);
         match &resolved.export_path {
+            None if resolved.reporter == Reporter::Junit => output = data(&content),
             None => output = content,
             Some(path) => files.push((path.clone(), content)),
         }

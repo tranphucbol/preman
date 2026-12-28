@@ -5,6 +5,7 @@ use serde_json::json;
 
 use super::to_json;
 use crate::color::{bold, cyan, dim, yellow};
+use crate::terminal::{lined, one_line};
 use crate::text::js_sorted;
 
 pub fn render_environment(env: &EnvironmentView, json: bool) -> String {
@@ -24,18 +25,22 @@ pub fn render_environment(env: &EnvironmentView, json: bool) -> String {
         };
         lines.push(format!("  {} = {shown}", cyan(key)));
     }
-    lines.join("\n")
+    lined(&lines)
 }
 
 pub fn render_environment_set(write: &EnvironmentWrite, json: bool) -> String {
     if json {
         return to_json(write);
     }
+    // The value is what the user just typed, and is shown as typed.
     format!(
-        "set {}={} in {} {}",
-        cyan(&write.key),
+        "set {}={} in {}",
+        cyan(&one_line(&write.key)),
         write.value,
-        write.name,
-        dim(&format!("({})", write.file))
+        one_line(&format!(
+            "{} {}",
+            write.name,
+            dim(&format!("({})", write.file))
+        ))
     )
 }

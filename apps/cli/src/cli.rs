@@ -48,6 +48,7 @@ use crate::reporters::{
     Reporter, has_human_reporter, render_reports, reporter_names, resolve_reporter_targets,
 };
 use crate::stream::{StreamPrinter, cancel_on_interrupt};
+use crate::terminal::{one_line, settled};
 
 pub const VERSION: &str = env!("PREMAN_CLI_VERSION");
 const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 600_000;
@@ -60,15 +61,17 @@ const IMPORT_COMMAND: &str = "import";
 const USAGE_HINT: &str = "run `preman --help` for usage";
 const HELP_TEMPLATE: &str = include_str!("help.txt");
 
+/// The one way to stdout: [`settled`] decides which control characters are written as they are.
 pub fn out(text: &str) {
     let mut stdout = std::io::stdout().lock();
-    let _ = stdout.write_all(text.as_bytes());
+    let _ = stdout.write_all(settled(text).as_bytes());
     let _ = stdout.flush();
 }
 
+/// [`out`] for stderr.
 pub fn err(text: &str) {
     let mut stderr = std::io::stderr().lock();
-    let _ = stderr.write_all(text.as_bytes());
+    let _ = stderr.write_all(settled(text).as_bytes());
     let _ = stderr.flush();
 }
 
@@ -227,7 +230,10 @@ pub(crate) fn cwd() -> String {
 }
 
 fn warn(warning: &str) {
-    err(&format!("{}\n", yellow(&format!("warn: {warning}"))));
+    err(&format!(
+        "{}\n",
+        yellow(&format!("warn: {}", one_line(warning)))
+    ));
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime, PremanError> {
@@ -366,7 +372,7 @@ pub fn main(argv: &[String]) -> Result<Exit, PremanError> {
         SCHEMA_COMMAND => crate::schema::command(rest, json),
         "open" => {
             let root = open_in_app(rest.first().map_or(dir.as_str(), String::as_str))?;
-            out(&format!("opened {root} in preman\n"));
+            out(&format!("opened {} in preman\n", one_line(&root)));
             Ok(Exit::Ok)
         }
         _ => {
