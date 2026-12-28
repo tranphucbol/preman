@@ -16,7 +16,7 @@ use super::collections::{RequestEntry, read_dir};
 use super::discover::{ROOT_PATH, or_empty};
 use super::path;
 use super::paths::{
-    REQUEST_SUFFIX, RESOURCES_DIR, next_order, node_id_for, resolve_collision,
+    ORDER_STEP, REQUEST_SUFFIX, RESOURCES_DIR, next_order, node_id_for, resolve_collision,
     resolve_collision_with, sanitise_segment, within_dir,
 };
 use super::request_file::WEBSOCKET_KIND;
@@ -212,8 +212,8 @@ pub fn write_message(
         .get(MESSAGES_KEY)
         .and_then(Value::as_str)
         .filter(|named| !named.is_empty());
-    let existing = messages_of(root, request, named)?;
-    if existing.iter().any(|message| message.name == name) {
+    let existing = read_messages(root, request, named)?;
+    if existing.messages.iter().any(|message| message.name == name) {
         return Err(PremanError::new(format!(
             "\"{}\" already has a saved message named \"{name}\"",
             request.path
@@ -221,7 +221,20 @@ pub fn write_message(
         .with_exit_code(Exit::Cli)
         .with_details(["pick another name"]));
     }
-    let message = message_document(name, content_type, content, &existing)?;
+    let unread: Vec<Unread> = existing.unreadable.iter().filter_map(unread).collect();
+    if let Some(unread) = unread.iter().find(|unread| unread.name == name) {
+        return Err(PremanError::new(format!(
+            "\"{}\" may already have a saved message named \"{name}\"",
+            request.path
+        ))
+        .with_exit_code(Exit::Cli)
+        .with_details([
+            format!("{} does not read", unread.file),
+            "mend that file, or pick another name".to_string(),
+        ]));
+    }
+    let order = order_after(&existing.messages, &unread);
+    let message = message_document(name, content_type, content, order)?;
     let root = root.to_string_lossy();
     let (folder, edited) = match named {
         Some(named) => (named.to_string(), None),
@@ -242,19 +255,59 @@ pub fn write_message(
     read_message(&root, &full, &base)
 }
 
+/// A message file that does not read. Its name and its place stay its own until somebody mends it.
+struct Unread {
+    file: String,
+    name: String,
+    /// `None` when that cannot be told.
+    order: Option<f64>,
+}
+
+fn unread(error: &PremanError) -> Option<Unread> {
+    let file = error.location()?.file.clone();
+    let text = read_utf8(&file).unwrap_or_default();
+    // The rest of the file may be broken, so each field is read from its own line.
+    let field = |key: &str| {
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(&format!("{key}:")))?;
+        parse(line, Mode::Strict).ok()?.get(key).cloned()
+    };
+    let base = path::basename(&file);
+    let name = match field("name") {
+        Some(Value::Str(name)) if !name.is_empty() => name,
+        _ => stem_of(&base).unwrap_or(&base).to_string(),
+    };
+    let order = match field("order") {
+        Some(Value::Num(order)) => Some(order),
+        _ => None,
+    };
+    Some(Unread { file, name, order })
+}
+
+/// The place after every message, with one left free for each file whose own is not known.
+fn order_after(messages: &[MessageEntry], unread: &[Unread]) -> f64 {
+    let orders: Vec<Option<f64>> = messages
+        .iter()
+        .map(|message| message.order)
+        .chain(unread.iter().map(|unread| unread.order))
+        .collect();
+    let unknown = unread.iter().filter(|unread| unread.order.is_none());
+    unknown.fold(next_order(&orders), |order, _| order + ORDER_STEP)
+}
+
 fn message_document(
     name: &str,
     content_type: &str,
     content: &str,
-    existing: &[MessageEntry],
+    order: f64,
 ) -> Result<Value, PremanError> {
-    let orders: Vec<Option<f64>> = existing.iter().map(|message| message.order).collect();
     let mut document = Map::new();
     document.insert("$kind", Value::Str(MESSAGE_KIND.into()));
     document.insert("name", Value::Str(name.into()));
     document.insert("contentType", Value::Str(content_type.into()));
     document.insert("content", Value::Str(content.into()));
-    document.insert("order", Value::Num(next_order(&orders)));
+    document.insert("order", Value::Num(order));
     let document = Value::Map(document);
     safe_parse(&WEBSOCKET_MESSAGE, &document).map_err(|issues| {
         PremanError::new(format!("\"{name}\" cannot be saved as a message"))

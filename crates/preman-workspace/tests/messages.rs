@@ -371,3 +371,36 @@ fn given_a_folder_left_by_a_deleted_request_when_a_message_is_saved_then_it_is_n
         ["New"]
     );
 }
+
+#[test]
+fn given_neighbours_that_do_not_read_when_a_message_is_added_then_it_takes_no_name_or_place_of_theirs()
+ {
+    let shop = Shop::new(POSTMAN_REQUEST);
+    shop.save(
+        &format!("{ON_DISK}/a.message.yaml"),
+        &message(Some("Hello"), Some(1000)),
+    );
+    let broken = "name: \"Later on\"\norder: 5000\ncontent: [\n";
+    shop.save(&format!("{ON_DISK}/b.message.yaml"), broken);
+    let add = |name: &str| write_message(shop.root(), &shop.request, name, "text", "hi");
+
+    let added = add("New").expect("saved");
+
+    assert_eq!((added.name.as_str(), added.order), ("New", Some(6000.0)));
+    assert_eq!(shop.text(&format!("{ON_DISK}/b.message.yaml")), broken);
+
+    shop.save(&format!("{ON_DISK}/Lost.message.yaml"), "name: [\n");
+    for (name, file) in [("Later on", "b"), ("Lost", "Lost")] {
+        let error = add(name).expect_err("it may be there already");
+        assert_eq!(
+            error.message,
+            format!("\"shop/Order Updates\" may already have a saved message named \"{name}\"")
+        );
+        assert!(
+            error.details[0].ends_with(&format!("/{file}.message.yaml does not read")),
+            "{:?}",
+            error.details
+        );
+    }
+    assert_eq!(add("Next").expect("saved").order, Some(8000.0));
+}
