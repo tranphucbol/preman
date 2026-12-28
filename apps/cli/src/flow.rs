@@ -36,6 +36,7 @@ use crate::render::flow::{
 };
 use crate::render::to_json;
 use crate::reporters::{Reporter, has_human_reporter, resolve_reporter_targets};
+use crate::terminal::{data, one_line, one_line_details, printable_line};
 use crate::text::utf16_len;
 
 /// A node waiting longer than this prints where the time goes, and again every as long.
@@ -238,19 +239,19 @@ fn resolve(root: &str, flows: &[Chosen], given: &str) -> Result<Chosen, PremanEr
                 } else {
                     flows
                         .iter()
-                        .map(|node| format!("{} ({})", node.id, node.name))
+                        .map(|node| printable_line(&format!("{} ({})", node.id, node.name)))
                         .collect()
                 },
             ),
         ),
-        FlowMatch::Many(many) => {
-            Err(
-                PremanError::new(format!("\"{given}\" names {} flows", many.len())).with_details(
-                    many.iter()
-                        .map(|&at| format!("{} ({})", flows[at].id, flows[at].name)),
-                ),
-            )
-        }
+        FlowMatch::Many(many) => Err(PremanError::new(format!(
+            "\"{given}\" names {} flows",
+            many.len()
+        ))
+        .with_details(
+            many.iter()
+                .map(|&at| printable_line(&format!("{} ({})", flows[at].id, flows[at].name))),
+        )),
     }
 }
 
@@ -558,7 +559,7 @@ fn run(
     let flow = resolve(&root, &flows, given)?;
     let workspace = require_workspace(&root)?;
     let raw = read_flow(Path::new(&flow.file))?;
-    let compiled = compile(&raw, &workspace)?;
+    let compiled = compile(&raw, &workspace).map_err(one_line_details)?;
     let log = values.string("log").map(open_log).transpose()?;
 
     let environment = match &args.environment {
@@ -595,7 +596,7 @@ fn run(
         bodies: Some(bodies),
         ..FlowPorts::default()
     };
-    let outcome = run_flow(&compiled, &args, ports);
+    let outcome = run_flow(&compiled, &args, ports).map_err(one_line_details);
     sink.stop();
     let _ = heartbeat.join();
     if let Some(recording) = recording {
@@ -617,14 +618,20 @@ fn run(
 
     // On stderr whatever the reporter: `--json` and a file-only reporter keep stdout their own.
     for warning in &outcome.warnings {
-        err(&format!("{}\n", yellow(&format!("warn: {warning}"))));
+        err(&format!(
+            "{}\n",
+            yellow(&format!("warn: {}", one_line(warning)))
+        ));
     }
     if human {
         for (key, value) in &outcome.outputs {
             let text = serde_json::to_string(value).unwrap_or_default();
             out(&format!(
                 "{}\n",
-                dim(&format!("output {key} = {}", clip(&text, OUTPUT_CHARS)))
+                dim(&printable_line(&format!(
+                    "output {key} = {}",
+                    clip(&text, OUTPUT_CHARS)
+                )))
             ));
         }
         out(&format!(
@@ -642,6 +649,7 @@ fn run(
             Reporter::Junit => to_flow_junit_report(&outcome.events, &sink.titles),
         };
         match &resolved.export_path {
+            None if resolved.reporter == Reporter::Junit => out(&format!("{}\n", data(&content))),
             None => out(&format!("{content}\n")),
             Some(path) => crate::nodefs::write_file(path, &content).map_err(|cause| {
                 PremanError::new(format!("could not write reporter output to \"{path}\""))
@@ -771,7 +779,10 @@ fn read_log(
             let record = history.flow_run(id).map_err(PremanError::new)?;
             match record.and_then(|record| record.stop_reason) {
                 Some(stop) => out(&format!("{}\n", render_stop(&stop, code == 0))),
-                None => out(&format!("{}\n", row.stop.clone().unwrap_or_default())),
+                None => out(&format!(
+                    "{}\n",
+                    printable_line(row.stop.as_deref().unwrap_or_default())
+                )),
             }
             return Ok(Exit::Ok);
         }

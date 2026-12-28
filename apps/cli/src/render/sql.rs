@@ -6,6 +6,7 @@ use preman_runner::SqlRunOutcome;
 use serde_json::Value;
 
 use crate::color::{bold, cyan, dim, green, red, yellow};
+use crate::terminal::printable_line;
 use crate::text::{pad_end, pad_start, slice_utf16, utf16_len};
 
 const SQL_METHOD_LABEL: &str = "SQL";
@@ -21,7 +22,7 @@ pub fn sql_header_lines(path: &str, outcome: &SqlRunOutcome) -> Vec<String> {
     let call = format!("{SQL_METHOD_LABEL} {}", outcome.connection);
     // The server names itself once connected; before that the url is all there is.
     let target = match &outcome.result {
-        Some(result) => format!("{} at {}", result.server, outcome.url),
+        Some(result) => format!("{} at {}", printable_line(&result.server), outcome.url),
         None => outcome.url.clone(),
     };
     vec![
@@ -81,7 +82,11 @@ pub fn sql_response_lines(outcome: &SqlRunOutcome, out: &mut Vec<String>) {
     if let Some(result) = &outcome.result
         && !result.columns.is_empty()
     {
-        let names: Vec<&str> = result.columns.iter().map(|c| c.name.as_str()).collect();
+        let names: Vec<String> = result
+            .columns
+            .iter()
+            .map(|column| printable_line(&column.name))
+            .collect();
         table_lines(&names, &result.rows, out);
     }
     if let Some(failure) = &outcome.failure {
@@ -98,7 +103,7 @@ pub fn sql_response_lines(outcome: &SqlRunOutcome, out: &mut Vec<String>) {
 }
 
 /// The rows as aligned columns: numbers to the right, `NULL` dimmed, long text cut.
-fn table_lines(names: &[&str], rows: &[Vec<Value>], out: &mut Vec<String>) {
+fn table_lines(names: &[String], rows: &[Vec<Value>], out: &mut Vec<String>) {
     let cells: Vec<Vec<String>> = rows
         .iter()
         .map(|row| row.iter().map(cell_text).collect())
@@ -166,7 +171,7 @@ fn is_figure(value: &Value) -> bool {
 fn cell_text(value: &Value) -> String {
     let text = match value {
         Value::Null => NULL_LABEL.to_owned(),
-        Value::String(text) => text.replace('\n', "\\n").replace('\t', "\\t"),
+        Value::String(text) => printable_line(text).replace('\t', "\\t"),
         other => other.to_string(),
     };
     if utf16_len(&text) > MAX_CELL_WIDTH {

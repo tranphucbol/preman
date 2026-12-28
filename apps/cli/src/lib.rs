@@ -22,6 +22,7 @@ pub mod reporters;
 pub mod schema;
 pub mod skill;
 pub mod stream;
+pub mod terminal;
 pub mod text;
 
 use std::ffi::OsString;
@@ -42,7 +43,7 @@ pub fn run<I: IntoIterator<Item = OsString>>(args: I) -> i32 {
         Err(error) => {
             let mut text = format!("{} {}\n", red("error:"), error.message);
             for detail in &error.details {
-                text.push_str(detail);
+                text.push_str(&terminal::detail(detail));
                 text.push('\n');
             }
             cli::err(&text);

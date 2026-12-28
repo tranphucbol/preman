@@ -7,6 +7,7 @@ use preman_runner::RedisRunOutcome;
 use serde_json::Value;
 
 use crate::color::{bold, cyan, dim, green, red, yellow};
+use crate::terminal::{data, printable_line};
 use crate::text::{pad_end, pad_start, utf16_len};
 
 const REDIS_METHOD_LABEL: &str = "REDIS";
@@ -21,7 +22,7 @@ pub fn redis_header_lines(path: &str, outcome: &RedisRunOutcome) -> Vec<String> 
     let call = format!("{REDIS_METHOD_LABEL} {}", outcome.connection);
     // The server names itself once connected; before that the url is all there is.
     let target = match &outcome.result {
-        Some(result) => format!("{} at {}", result.server, outcome.url),
+        Some(result) => format!("{} at {}", printable_line(&result.server), outcome.url),
         None => outcome.url.clone(),
     };
     vec![
@@ -103,7 +104,7 @@ fn reply_lines(reply: &Reply, out: &mut Vec<String>) {
             out.push(one_line(reply));
         }
         _ => match reply.plain() {
-            Value::String(text) => out.extend(text.split('\n').map(str::to_owned)),
+            Value::String(text) => out.extend(data(&text).split('\n').map(str::to_owned)),
             other => out.push(other.to_string()),
         },
     }
@@ -113,7 +114,7 @@ fn reply_lines(reply: &Reply, out: &mut Vec<String>) {
 fn one_line(reply: &Reply) -> String {
     match reply.plain() {
         Value::Null => dim(NIL_LABEL),
-        Value::String(text) => text.replace('\n', "\\n").replace('\t', "\\t"),
+        Value::String(text) => printable_line(&text).replace('\t', "\\t"),
         other => other.to_string(),
     }
 }

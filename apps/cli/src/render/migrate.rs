@@ -7,6 +7,7 @@ use preman_postman::progress::{MigrationPhase, MigrationProgress};
 
 use super::to_json;
 use crate::color::{cyan, dim, yellow};
+use crate::terminal::{lined, one_line};
 use crate::text::{js_sorted, pad_end, pad_start};
 
 const KIND_LABELS: [(&str, &str, &str); 6] = [
@@ -128,7 +129,7 @@ pub fn render_workspace_list(workspaces: &[CloudWorkspaceView], json: bool) -> S
     }
     workspaces
         .iter()
-        .map(|w| format!("  {} {}", cyan(&w.name), dim(&w.id)))
+        .map(|w| one_line(&format!("  {} {}", cyan(&w.name), dim(&w.id))))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -210,7 +211,7 @@ pub fn render_migration(outcome: &MigrationOutcome, json: bool) -> String {
         lines.push(String::new());
         lines.extend(outcome.files.iter().map(|f| format!("  {}", dim(f))));
     }
-    lines.join("\n")
+    lined(&lines)
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 
 use super::to_json;
 use crate::color::{bold, cyan, dim, green, yellow};
+use crate::terminal::lined;
 use crate::text::{pad_end, utf16_len};
 
 const NOT_FOUND: &str = "agent not found here";
@@ -148,7 +149,7 @@ pub fn render_skill(skill: &Skill, base: Base<'_>, rows: &[AgentRow], json: bool
             lines.push(format!("  {}  {}", " ".repeat(agents), dim(&detail)));
         }
     }
-    lines.join("\n")
+    lined(&lines)
 }
 
 fn results(

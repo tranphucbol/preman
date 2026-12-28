@@ -7,6 +7,7 @@ use serde_json::json;
 
 use super::to_json;
 use crate::color::{bold, cyan, dim, green, red, yellow};
+use crate::terminal::{lined, one_line};
 use crate::text::{pad_end, utf16_len};
 
 const FACT_WIDTH: usize = 16;
@@ -43,13 +44,12 @@ pub fn render_connections(places: &[ConnectionPlace], json: bool) -> String {
                 .label
                 .as_ref()
                 .map_or_else(String::new, |label| format!("  {}", dim(label)));
-            format!(
+            let line = format!(
                 "{}  {}  {at}{label}",
                 cyan(&pad_end(&place.name, names)),
                 pad_end(place.spec.kind_label(), kinds),
-            )
-            .trim_end()
-            .to_owned()
+            );
+            one_line(line.trim_end())
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -100,7 +100,7 @@ pub fn render_connection(view: &ConnectionView, json: bool) -> String {
         lines.extend([String::new(), bold("used by")]);
         lines.extend(view.used_by.iter().map(request));
     }
-    lines.join("\n")
+    lined(&lines)
 }
 
 pub fn render_connection_test(name: &str, test: &ConnectionTest, json: bool) -> String {
@@ -118,9 +118,9 @@ pub fn render_connection_test(name: &str, test: &ConnectionTest, json: bool) -> 
             };
             fact(row.label, &value)
         }));
-        return lines.join("\n");
+        return lined(&lines);
     }
-    let mut lines = vec![format!("{} {name} {took}", red("failed"))];
+    let mut lines = vec![one_line(&format!("{} {name} {took}", red("failed")))];
     lines.extend(test.message.iter().map(|message| format!("  {message}")));
     lines.extend(test.detail.iter().map(|detail| dim(&format!("  {detail}"))));
     // One that is not set is what the message says already.
@@ -129,7 +129,7 @@ pub fn render_connection_test(name: &str, test: &ConnectionTest, json: bool) -> 
         .as_ref()
         .filter(|source| source.scope.is_some())
     {
-        lines.push(variable(source));
+        lines.push(one_line(&variable(source)));
     }
     lines.join("\n")
 }
@@ -139,11 +139,11 @@ pub fn render_connection_saved(done: &str, view: &ConnectionView, json: bool) ->
     if json {
         return to_json(view);
     }
-    format!(
+    one_line(&format!(
         "{done} {} connection {}",
         view.spec.kind_label(),
         cyan(&view.name)
-    )
+    ))
 }
 
 pub fn render_name_gone(gone: &NameGone, json: bool) -> String {
@@ -158,5 +158,5 @@ pub fn render_name_gone(gone: &NameGone, json: bool) -> String {
         lines.push(yellow(&format!("these requests still name {}:", gone.name)));
         lines.extend(gone.still_named_by.iter().map(request));
     }
-    lines.join("\n")
+    lined(&lines)
 }

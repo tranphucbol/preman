@@ -866,6 +866,12 @@ both views.
 143 does the same on Windows. The buttons look and answer as Windows' own do, because a small window of
 the shell lies over them, and they work while the page hangs.
 
+145 keeps a workspace from running programs through git. A repository's own config can name a file
+monitor, a filter, a hook or a remote's program, and `git status` starts them. preman reads the
+config first and overrides what it names for that one call, so only the user's own programs run. A
+filter that only the repository names is not run, and a file it applies to can be marked when nothing
+in it changed. The index is not written either, so a read costs more after many files were touched.
+
 146 ends the PowerShell script of the Windows update, which never ran. The running preman swaps the file,
 starts the new version and only then quits, so a step that fails is undone and said.
 
@@ -895,5 +901,8 @@ preman-http's.
 through. The window, the command line and the stored history keep what was sent.
 
 154 raises the whole page's line to 6.75 MiB for WebSocket requests in the window. The wasm line holds.
+
+155 lets only preman's own control characters reach a terminal. One writer escapes every other one, which
+came from a server, a script or a file. A body in a pipe stays byte for byte as it came.
 
 `TEMPLATE.md` is the shape of a new one.

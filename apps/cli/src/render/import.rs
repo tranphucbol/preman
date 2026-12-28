@@ -8,6 +8,7 @@ use serde::Serialize;
 use super::command::{aligned_lines, warning_lines};
 use super::to_json;
 use crate::color::{bold, cyan, dim, yellow};
+use crate::terminal::{data, one_line};
 
 const GRPC_LABEL: &str = "gRPC";
 const WEBSOCKET_LABEL: &str = "WS";
@@ -89,20 +90,14 @@ pub fn render_import(report: &ImportReport<'_>, json: bool) -> String {
         spec_lines(report.plan),
         message_lines(report.plan),
     ];
-    let mut lines = vec![headline];
+    let mut lines = vec![one_line(&headline)];
     for section in sections.into_iter().filter(|s| !s.is_empty()) {
         lines.push(String::new());
-        lines.extend(section);
+        lines.extend(section.iter().map(|line| one_line(line)));
     }
     if report.file.is_none() {
         lines.push(String::new());
-        lines.push(
-            report
-                .plan
-                .contents
-                .trim_end_matches(is_js_space)
-                .to_string(),
-        );
+        lines.push(data(report.plan.contents.trim_end_matches(is_js_space)));
     }
     lines.join("\n")
 }

@@ -18,6 +18,7 @@ use crate::cli::{err, out};
 use crate::color::{bold, cyan, dim, yellow};
 use crate::history::reader_for;
 use crate::render::to_json;
+use crate::terminal::{data, one_line};
 use crate::text::{pad_end, pad_start, utf16_len};
 
 /// How often `--follow` looks for new calls: `flow log --follow`'s tick.
@@ -132,7 +133,7 @@ fn print_rows(rows: &[MockCallRow], json: bool) {
 }
 
 fn row_line(row: &MockCallRow, width: usize) -> String {
-    format!(
+    one_line(&format!(
         "{}  {}  {}{}  {}  {}",
         dim(&pad_start(&row.id.to_string(), width)),
         dim(&clock(row.at)),
@@ -140,7 +141,7 @@ fn row_line(row: &MockCallRow, width: usize) -> String {
         target(&row.path, &row.query),
         status(row.status),
         answered_by(&row_answer(row), row.status)
-    )
+    ))
 }
 
 /// A row keeps who answered by kind, the example's request and name, but not an ambiguous call's
@@ -217,11 +218,12 @@ fn render_record(record: &MockCallRecord) -> String {
     } else {
         format!("{} bytes", call.body_size)
     };
+    let mut lines: Vec<String> = lines.iter().map(|line| one_line(line)).collect();
     lines.push(format!("{}  {}", bold("body"), dim(&size)));
     match call.body_encoding {
         BodyEncoding::Text => {
             if !call.body.is_empty() {
-                lines.push(call.body.clone());
+                lines.push(data(&call.body));
             }
         }
         BodyEncoding::Base64 => lines.push(dim("not text; --json shows it as base64")),
@@ -256,9 +258,12 @@ fn as_command(record: &MockCallRecord, json: bool) -> Result<Exit, PremanError> 
             )
         ));
     } else {
-        out(&format!("{command}\n"));
+        out(&format!("{}\n", data(&command)));
         for warning in &words.warnings {
-            err(&format!("{}\n", yellow(&format!("warn: {warning}"))));
+            err(&format!(
+                "{}\n",
+                yellow(&format!("warn: {}", one_line(warning)))
+            ));
         }
     }
     Ok(Exit::Ok)
