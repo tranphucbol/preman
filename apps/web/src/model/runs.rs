@@ -40,6 +40,8 @@ pub enum RequestStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Connection {
     Idle,
+    /// Connect was pressed and its run has not begun, so there is no run to stop yet.
+    Starting,
     Connecting(String),
     /// Takes messages by hand.
     Open(String),
@@ -432,6 +434,10 @@ impl Runs {
         run.error = error.cloned();
         self.open_streams.remove(run_id);
         let items = run.items.clone();
+        // A run that ended before it reached a request leaves its click behind, and Connect waiting.
+        if items.is_empty() && self.pending_sends.len() == 1 {
+            self.drop_all_sends();
+        }
         // Nothing may be left spinning, nor its clock counting up; a cancelled stream never gets
         // its `stream-end`, so it is closed here.
         for key in items {
@@ -492,7 +498,11 @@ impl Runs {
     /// Where the WebSocket of `node_id` stands, which decides what its bar's button does.
     pub fn connection_for(&self, node_id: &str) -> Connection {
         let Some(run) = self.running_for(node_id) else {
-            return Connection::Idle;
+            return if self.pending_sends.contains_key(node_id) {
+                Connection::Starting
+            } else {
+                Connection::Idle
+            };
         };
         let run_id = run.run_id.clone();
         match &run.stream {
@@ -1572,6 +1582,24 @@ mod tests {
         assert!(current_stream(&runs).stream.as_ref().unwrap().unbroken());
         runs.apply(&frames(vec![frame(9, "nine")], SOME_BYTES, 4), NOW);
         assert!(!current_stream(&runs).stream.as_ref().unwrap().unbroken());
+    }
+
+    #[test]
+    fn given_connect_pressed_when_its_run_has_not_begun_then_the_request_is_starting_and_not_idle() {
+        let mut runs = Runs::default();
+        assert_eq!(runs.connection_for(PING_ID), Connection::Idle);
+        runs.mark_send(PING_ID, NOW);
+        assert_eq!(runs.connection_for(PING_ID), Connection::Starting);
+        single(&mut runs);
+        assert_eq!(runs.connection_for(PING_ID), Connection::Connecting(RUN_ID.to_owned()));
+    }
+
+    #[test]
+    fn given_a_run_that_ends_before_its_request_when_finished_then_connect_works_again() {
+        let mut runs = Runs::default();
+        runs.mark_send(PING_ID, NOW);
+        runs.finish(RUN_ID, &[], false, None, NOW);
+        assert_eq!(runs.connection_for(PING_ID), Connection::Idle);
     }
 
     #[test]

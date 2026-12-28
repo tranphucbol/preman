@@ -107,17 +107,24 @@ pub fn WebSocketRequestBar(node_id: String, data: Value, dirty: bool) -> Element
             // One element through every state, so the focus stays on it.
             Button {
                 id: "ws-connect",
-                variant: if connection == Connection::Idle { Variant::Primary } else { Variant::Neutral },
+                variant: if matches!(connection, Connection::Idle | Connection::Starting) { Variant::Primary } else { Variant::Neutral },
                 onclick: {
                     let connection = connection.clone();
                     move |_| match &connection {
-                        Connection::Idle => session.send_from_editor(workspace, &button_node),
+                        // Read again: a second click can come before the first one is painted.
+                        Connection::Idle => {
+                            let idle = session.runs.peek().connection_for(&button_node) == Connection::Idle;
+                            if idle {
+                                session.send_from_editor(workspace, &button_node);
+                            }
+                        }
+                        Connection::Starting => {}
                         Connection::Open(run_id) => session.stream_close(&button_node, run_id),
                         Connection::Connecting(run_id) | Connection::Ending(run_id) => session.cancel(run_id),
                     }
                 },
                 match connection {
-                    Connection::Idle => rsx! {
+                    Connection::Idle | Connection::Starting => rsx! {
                         {glyph(icons::PLUG, ICON_SIZE, "")}
                         "Connect"
                     },

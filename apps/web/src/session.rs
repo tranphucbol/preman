@@ -634,7 +634,7 @@ impl SessionStore {
         let connection = self.runs.peek().connection_for(node_id);
         match connection {
             Connection::Open(run_id) if websocket => self.stream_send(workspace, node_id, &run_id),
-            Connection::Connecting(_) | Connection::Ending(_) if websocket => {}
+            Connection::Starting | Connection::Connecting(_) | Connection::Ending(_) if websocket => {}
             _ => self.send_from_editor(workspace, node_id),
         }
     }
