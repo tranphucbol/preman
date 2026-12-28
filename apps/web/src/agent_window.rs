@@ -216,7 +216,7 @@ async fn answer(
             session.choose_environment(name.clone());
             done(json!({ "environment": name }))
         }
-        McpUiRequest::Close { node_id, client } => close(workspace, &node_id, &client),
+        McpUiRequest::Close { node_id, client } => close(workspace, &node_id, &client).await,
     }
 }
 
@@ -360,7 +360,10 @@ async fn edit(
     done(json!({ "tab": node_id, "revision": revision(&next), "dirty": true, "text": next }))
 }
 
-fn close(workspace: WorkspaceStore, node_id: &str, client: &str) -> McpUiAnswer {
+async fn close(workspace: WorkspaceStore, node_id: &str, client: &str) -> McpUiAnswer {
+    // What the reader typed a moment ago is unsaved work too.
+    editor::flush();
+    dom::sleep(0).await;
     let (owned, loses) = {
         let tabs = workspace.tabs.peek();
         let Some(tab) = tabs.get(node_id) else {

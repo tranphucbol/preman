@@ -6,12 +6,14 @@
 
 use std::rc::Rc;
 
+use dioxus::core::spawn_forever;
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use protocol::DocumentKind;
 
 use crate::brand::SqlMarkGlyph;
 use crate::dom;
+use crate::editor;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::menu::{ContextMenu, Entry};
 use crate::method::{
@@ -50,18 +52,25 @@ struct Drag {
 }
 
 /// Closes a clean tab, and asks first for a dirty one: `closeTabOrAsk`.
-pub fn close_or_ask(store: WorkspaceStore, mut confirm: Signal<Option<String>>, id: &str) {
-    let dirty = store
-        .tabs
-        .peek()
-        .tabs
-        .iter()
-        .any(|tab| tab.node_id == id && tab.dirty());
+pub fn close_or_ask(store: WorkspaceStore, confirm: Signal<Option<String>>, id: &str) {
+    let id = id.to_owned();
+    spawn_forever(async move {
+        close_unless_dirty(store, confirm, id).await;
+    });
+}
+
+/// `true` once the tab is closed. The shortcut leaves the focus in the editor, so what was typed a
+/// moment ago is taken from it before the tab is read.
+async fn close_unless_dirty(store: WorkspaceStore, mut confirm: Signal<Option<String>>, id: String) -> bool {
+    editor::flush();
+    dom::sleep(0).await;
+    let dirty = store.tabs.peek().get(&id).is_some_and(|tab| tab.dirty());
     if dirty {
-        confirm.set(Some(id.to_owned()));
+        confirm.set(Some(id));
     } else {
-        store.close(id);
+        store.close(&id);
     }
+    !dirty
 }
 
 /// The menu of one tab, opened by a right-click or the menu key on it.
@@ -193,11 +202,13 @@ fn perform_tab(
             store.reveal_node(id);
         }
         TabAction::Close => {
-            close_or_ask(store, confirm, id);
-            // A dirty tab is still open behind its question, which holds the focus.
-            if store.tabs.peek().find(id).is_none() {
-                focus_active();
-            }
+            let id = id.to_owned();
+            spawn_forever(async move {
+                // A dirty tab is still open behind its question, which holds the focus.
+                if close_unless_dirty(store, confirm, id).await {
+                    focus_active();
+                }
+            });
         }
         TabAction::CloseOthers => close_many(store, session, Some(id.to_owned())),
         TabAction::CloseAll => close_many(store, session, None),

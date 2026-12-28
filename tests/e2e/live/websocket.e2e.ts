@@ -352,6 +352,18 @@ describe("a WebSocket request in the window", () => {
     await expect($("#ws-connect")).toHaveText("Connect");
   });
 
+  it("givenAMessageJustTyped_whenCloseTabIsPressed_thenItAsksFirst", async () => {
+    await open("Order Updates");
+    await pick("#ws-message", NEW_ROW);
+    await pick("#ws-format", "text");
+    await retype("mine");
+    await invoke("e2e_menu", { id: "close-tab" });
+    await expect($("#close-confirm")).toBeDisplayed();
+    await $("#close-cancel").click();
+    await expect($("#close-confirm")).not.toBeExisting();
+    await expect($(EDITOR)).toHaveText("mine");
+  });
+
   it("givenAnAgentsTab_whenTheReaderTypedAMessage_thenTheAgentCannotCloseItNorTheReaderEditMessagesOverItsDraft", async () => {
     await serveAgents();
     expect((await call("open_request", { collection: "orders", request: "Order Updates" })).isError).toBe(false);
