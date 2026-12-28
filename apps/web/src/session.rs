@@ -28,7 +28,7 @@ use crate::model::command::draft_of;
 use crate::model::destination::Destination;
 use crate::model::flow::packet::Kept;
 use crate::model::flow::run::Runs as FlowRuns;
-use crate::model::messages::is_message_file;
+use crate::model::messages::{Composer, is_message_file};
 use crate::model::order::plan_duplicate;
 use crate::model::request::{edit, field, is_websocket, lacks_method, node_lacks_method, read_text, steps};
 use crate::model::runs::{Connection, Runs};
@@ -1063,16 +1063,26 @@ fn load_messages(workspace: WorkspaceStore, node_id: String) {
         return;
     }
     spawn_forever(async move {
-        let list = bridge::engine::<SavedMessageList>(EngineCall::Messages {
-            node_id: node_id.clone(),
-        })
-        .await
-        .unwrap_or_else(|error| SavedMessageList {
-            messages: Vec::new(),
-            problems: vec![error.message],
-        });
         let mut tabs = workspace.tabs;
-        tabs.write().update_messages(&node_id, |composer| composer.loaded(list));
+        loop {
+            let Some(reading) = tabs.write().update_messages(&node_id, Composer::reading) else {
+                return;
+            };
+            let list = bridge::engine::<SavedMessageList>(EngineCall::Messages {
+                node_id: node_id.clone(),
+            })
+            .await
+            .unwrap_or_else(|error| SavedMessageList {
+                messages: Vec::new(),
+                problems: vec![error.message],
+            });
+            let again = tabs
+                .write()
+                .update_messages(&node_id, |composer| composer.answered(reading, list));
+            if again != Some(true) {
+                return;
+            }
+        }
     });
 }
 
@@ -1097,19 +1107,26 @@ async fn write_message(
             return false;
         }
     };
+    // What was typed while the engine wrote is still in the editor, which may go with this answer.
+    editor::flush();
+    dom::sleep(0).await;
     let mut tabs = workspace.tabs;
     let mut tabs = tabs.write();
     tabs.loaded(edited.document);
     tabs.update_messages(node_id, |composer| match (edit, edited.message) {
         (MessageEdit::Rename { file, .. }, Some(message)) => composer.renamed(&file, message),
         (MessageEdit::Delete { file }, _) => composer.deleted(Some(&file)),
-        (_, Some(message)) => match draft {
-            Some(file) => composer.written(file.as_deref(), message),
-            None => {
-                let file = message.file.clone();
-                composer.written(Some(&file), message);
-                composer.pick(&file);
+        (
+            MessageEdit::Save {
+                content_type, content, ..
             }
+            | MessageEdit::Create {
+                content_type, content, ..
+            },
+            Some(message),
+        ) => match draft {
+            Some(file) => composer.written(file.as_deref(), &content_type, &content, message),
+            None => composer.added(message),
         },
         (_, None) => {}
     });
@@ -1118,15 +1135,17 @@ async fn write_message(
 
 /// Save's second half: each unsaved message into its own file, and a new one into a new file.
 async fn save_messages(session: SessionStore, workspace: WorkspaceStore, node_id: &str) -> bool {
-    let Some(composer) = workspace.tabs.peek().get(node_id).map(|tab| tab.messages.clone()) else {
-        return true;
-    };
-    let unsaved = composer.unsaved();
-    if unsaved.is_empty() {
-        return true;
-    }
-    for draft in unsaved {
-        let saved = composer.is_saved(&draft);
+    let composer = || workspace.tabs.peek().get(node_id).map(|tab| tab.messages.clone());
+    let unsaved = composer().map(|composer| composer.unsaved()).unwrap_or_default();
+    for file in unsaved.into_iter().map(|draft| draft.file) {
+        // As it reads now: it may have been typed on while the one before it was written.
+        let Some((draft, saved)) = composer().and_then(|composer| {
+            let draft = composer.unsaved_of(file.as_deref())?;
+            let saved = composer.is_saved(&draft);
+            Some((draft, saved))
+        }) else {
+            continue;
+        };
         let edit = match draft.file.clone().filter(|_| saved) {
             Some(file) => MessageEdit::Save {
                 file,

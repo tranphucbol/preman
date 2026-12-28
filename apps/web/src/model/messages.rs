@@ -118,6 +118,16 @@ pub struct Composer {
     pub problems: Vec<String>,
     picked: Picked<String>,
     drafts: Vec<MessageDraft>,
+    /// How often the folder was asked for, and a message written, in this tab: see [`Reading`].
+    reads: u32,
+    writes: u32,
+}
+
+/// One read of the folder, to tell an answer that comes late.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reading {
+    reads: u32,
+    writes: u32,
 }
 
 impl Composer {
@@ -222,6 +232,28 @@ impl Composer {
         });
     }
 
+    /// The folder is asked for now; its answer goes to [`Self::answered`].
+    pub fn reading(&mut self) -> Reading {
+        self.reads += 1;
+        Reading {
+            reads: self.reads,
+            writes: self.writes,
+        }
+    }
+
+    /// The answer to `reading`, and whether to ask again. One that a later read follows is dropped,
+    /// and one asked for before a message was written may still have its old text.
+    pub fn answered(&mut self, reading: Reading, list: SavedMessageList) -> bool {
+        if reading.reads != self.reads {
+            return false;
+        }
+        if reading.writes != self.writes {
+            return true;
+        }
+        self.loaded(list);
+        false
+    }
+
     /// The folder as the engine read it. A message with unsaved text that changed on disk is in
     /// conflict.
     pub fn loaded(&mut self, list: SavedMessageList) {
@@ -245,12 +277,27 @@ impl Composer {
         self.drop_unchanged();
     }
 
-    /// `file`'s message was written as `message`: its draft is done, and it stays the one shown.
-    pub fn written(&mut self, file: Option<&str>, message: SavedMessage) {
-        let shown = self.shown_file() == file;
-        self.drafts.retain(|draft| draft.file.as_deref() != file);
+    /// `file`'s message was written with this format and text, and is `message` now. Its draft is done
+    /// unless more was typed meanwhile, which stays unsaved.
+    pub fn written(&mut self, file: Option<&str>, content_type: &str, content: &str, message: SavedMessage) {
+        self.drafts.retain(|draft| {
+            draft.file.as_deref() != file || draft.content_type != content_type || draft.content != content
+        });
         for draft in &mut self.drafts {
-            if draft.file.as_deref() == Some(message.file.as_str()) {
+            if draft.file.as_deref() == file {
+                draft.conflicted = false;
+            }
+        }
+        self.became(file, message);
+    }
+
+    /// `file`'s message is `message` now. It stays the one shown, and its unsaved text goes along.
+    fn became(&mut self, file: Option<&str>, message: SavedMessage) {
+        self.writes += 1;
+        let shown = self.shown_file() == file;
+        for draft in &mut self.drafts {
+            if draft.file.as_deref() == file {
+                draft.file = Some(message.file.clone());
                 draft.name.clone_from(&message.name);
             }
         }
@@ -265,22 +312,23 @@ impl Composer {
             Some(at) => self.saved[at] = message,
             None => self.saved.push(message),
         }
+        self.drop_unchanged();
     }
 
-    /// `file`'s message has another name, and with it maybe another file; its unsaved text goes along.
+    /// `file`'s message has another name, and with it maybe another file.
     pub fn renamed(&mut self, file: &str, message: SavedMessage) {
-        let draft = self.draft(Some(file)).cloned();
-        self.written(Some(file), message.clone());
-        if let Some(draft) = draft {
-            self.write(Some(&message.file), |now| {
-                now.content = draft.content;
-                now.content_type = draft.content_type;
-                now.conflicted = draft.conflicted;
-            });
-        }
+        self.became(Some(file), message);
+    }
+
+    /// A copy was written, which is the one shown now.
+    pub fn added(&mut self, message: SavedMessage) {
+        let file = message.file.clone();
+        self.became(Some(&file), message);
+        self.pick(&file);
     }
 
     pub fn deleted(&mut self, file: Option<&str>) {
+        self.writes += 1;
         self.drafts.retain(|draft| draft.file.as_deref() != file);
         self.saved.retain(|message| Some(message.file.as_str()) != file);
         self.picked = Picked::First;
@@ -325,6 +373,11 @@ impl Composer {
                 draft
             })
             .collect()
+    }
+
+    /// What Save writes for `file`'s message as it reads now; `None` once nothing in it is unsaved.
+    pub fn unsaved_of(&self, file: Option<&str>) -> Option<MessageDraft> {
+        self.unsaved().into_iter().find(|draft| draft.file.as_deref() == file)
     }
 
     /// Whether `draft` has a file to be written to.
@@ -401,10 +454,77 @@ mod tests {
         let mut composer = composer();
         composer.pick_new();
         composer.write(None, |draft| draft.content = "hi".to_owned());
-        composer.written(None, message(NEW_MESSAGE, "hi"));
+        composer.written(None, JSON, "hi", message(NEW_MESSAGE, "hi"));
         assert_eq!(composer.shown().file, Some(file(NEW_MESSAGE)));
         assert!(!composer.dirty());
         assert_eq!(composer.new_name(), "New message 2");
+    }
+
+    #[test]
+    fn given_text_typed_while_its_message_is_saved_when_the_answer_comes_then_it_stays_unsaved() {
+        let mut composer = composer();
+        let cancel = file("Cancel");
+        composer.pick(&cancel);
+        composer.write(Some(&cancel), |draft| draft.content = "[1]".to_owned());
+        composer.write(Some(&cancel), |draft| draft.content = "[1, 2]".to_owned());
+        composer.written(Some(&cancel), JSON, "[1]", message("Cancel", "[1]"));
+        assert_eq!(composer.shown().content, "[1, 2]");
+        assert!(composer.dirty() && !composer.conflicted());
+        composer.written(Some(&cancel), JSON, "[1, 2]", message("Cancel", "[1, 2]"));
+        assert!(!composer.dirty());
+    }
+
+    #[test]
+    fn given_text_typed_while_a_new_message_is_saved_when_it_has_a_file_then_the_text_is_that_files() {
+        let mut composer = composer();
+        composer.pick_new();
+        composer.write(None, |draft| draft.content = "hi".to_owned());
+        composer.write(None, |draft| draft.content = "hi there".to_owned());
+        composer.written(None, JSON, "hi", message(NEW_MESSAGE, "hi"));
+        let unsaved = composer.unsaved();
+        assert_eq!(unsaved.len(), 1);
+        assert_eq!(
+            (
+                unsaved[0].file.clone(),
+                unsaved[0].name.as_str(),
+                unsaved[0].content.as_str()
+            ),
+            (Some(file(NEW_MESSAGE)), NEW_MESSAGE, "hi there")
+        );
+        assert_eq!(composer.shown(), unsaved[0]);
+    }
+
+    #[test]
+    fn given_two_unsaved_messages_when_the_second_is_typed_on_while_the_first_is_saved_then_its_last_text_is_next() {
+        let mut composer = composer();
+        composer.write(Some(&file("Subscribe")), |draft| draft.content = "1".to_owned());
+        composer.write(Some(&file("Cancel")), |draft| draft.content = "2".to_owned());
+        composer.write(Some(&file("Cancel")), |draft| draft.content = "23".to_owned());
+        composer.written(Some(&file("Subscribe")), JSON, "1", message("Subscribe", "1"));
+        assert_eq!(composer.unsaved_of(Some(&file("Subscribe"))), None);
+        assert_eq!(composer.unsaved_of(Some(&file("Cancel"))).unwrap().content, "23");
+    }
+
+    #[test]
+    fn given_an_answer_asked_for_before_a_write_when_it_comes_after_then_the_folder_is_read_again() {
+        let mut composer = composer();
+        let old = composer.reading();
+        composer.write(Some(&file("Cancel")), |draft| draft.content = "[1]".to_owned());
+        composer.written(Some(&file("Cancel")), JSON, "[1]", message("Cancel", "[1]"));
+        assert!(composer.answered(old, list(vec![message("Cancel", "[]")])));
+        assert_eq!(composer.saved()[1].content, "[1]");
+        let again = composer.reading();
+        assert!(!composer.answered(again, list(vec![message("Cancel", "[1]")])));
+        assert_eq!(composer.saved().len(), 1);
+    }
+
+    #[test]
+    fn given_two_reads_when_the_first_answers_last_then_the_second_stands() {
+        let mut composer = composer();
+        let (first, second) = (composer.reading(), composer.reading());
+        assert!(!composer.answered(second, list(vec![message("Cancel", "new")])));
+        assert!(!composer.answered(first, list(vec![message("Cancel", "old")])));
+        assert_eq!(composer.saved()[0].content, "new");
     }
 
     #[test]
