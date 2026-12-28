@@ -141,3 +141,45 @@ fn given_a_refused_handshake_when_run_then_the_flow_exits_3_and_names_the_status
     assert_eq!(outcome.exit_code, Exit::Business, "{}", outcome.sentence);
     assert!(outcome.sentence.contains("401"), "{}", outcome.sentence);
 }
+
+#[test]
+fn given_a_message_to_send_when_the_flow_compiles_then_its_variables_are_inputs_but_not_those_in_comments()
+ {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    copy_dir(&repo_root().join("tests/fixtures/websocket-ws"), dir.path());
+    let request = dir.path().join(UPDATES);
+    let listed = std::fs::read_to_string(&request).expect("read the request");
+    let one = listed.replace(
+        "  send:\n    - Subscribe\n    - Raw Frame\n",
+        "  send: Subscribe\n",
+    );
+    assert_ne!(one, listed);
+    let doc = flow_doc(
+        "updates",
+        json!({
+            "upd4tes1": node("task/http-request@2", json!({
+                "element": { "name": "Updates", "path": UPDATES },
+                "parseBody": "auto",
+                "requestVariables": [],
+                "ignoreTestResults": false,
+            })),
+        }),
+        json!({}),
+    );
+    let flow_path = dir.path().join("postman/flows").join(FLOW);
+    std::fs::create_dir_all(flow_path.parent().expect("a flows dir")).expect("create the dir");
+    std::fs::write(&flow_path, doc.to_string()).expect("write the flow");
+    for text in [listed, one] {
+        std::fs::write(&request, &text).expect("write the request");
+        let workspace = require_workspace(&dir.path().to_string_lossy()).expect("the workspace");
+        let flow = read_flow(&flow_path).expect("the flow");
+        let compiled = compile_with(&flow, &workspace, KINDS, Vec::new()).expect("compiles");
+        let labels: Vec<&str> = compiled.nodes[0]
+            .ports
+            .inputs
+            .iter()
+            .map(|port| port.label.as_str())
+            .collect();
+        assert_eq!(labels, ["Run after", "wsUrl", "orderId"], "{text}");
+    }
+}

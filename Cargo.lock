@@ -5308,6 +5308,7 @@ dependencies = [
  "jsonschema",
  "preman-errors",
  "preman-grpc",
+ "preman-json",
  "preman-kafka-fake",
  "preman-protobuf",
  "preman-runner",

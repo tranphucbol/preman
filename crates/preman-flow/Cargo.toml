@@ -17,6 +17,7 @@ default = ["engine"]
 engine = [
     "preman-runner/engine",
     "dep:preman-errors",
+    "dep:preman-json",
     "dep:preman-scripts",
     "dep:preman-workspace",
     "dep:preman-yaml",
@@ -33,6 +34,7 @@ preman-runner = { path = "../preman-runner", default-features = false }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 preman-errors = { workspace = true, optional = true }
+preman-json = { workspace = true, optional = true }
 preman-scripts = { workspace = true, optional = true }
 preman-workspace = { workspace = true, optional = true }
 preman-yaml = { workspace = true, optional = true }

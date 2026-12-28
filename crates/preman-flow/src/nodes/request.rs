@@ -13,7 +13,7 @@ use preman_runner::RunOutcome;
 use preman_runner::events::flatten_headers;
 use preman_scripts::TestStatus;
 use preman_workspace::collections::RequestEntry;
-use preman_workspace::messages::{MESSAGES_KEY, MessageEntry, read_messages};
+use preman_workspace::messages::{MESSAGES_KEY, read_messages};
 use preman_workspace::request_file::WEBSOCKET_KIND;
 use serde_json::{Map, Value, json};
 
@@ -280,24 +280,34 @@ pub(crate) fn used_variables(ws: &WorkspaceView<'_>, request: &RequestEntry) -> 
     names
 }
 
-/// What the messages named in `preman.send` hold, in its order.
+/// What the messages named in `preman.send` hold, in its order, as the run fills them in: JSON goes
+/// out without its comments, so a variable in one is no input.
 fn sent_messages(root: &Path, request: &RequestEntry, doc: &preman_yaml::Value) -> Vec<String> {
     use preman_yaml::Value::{Seq, Str};
+    const JSON: &str = "json";
     let named = doc.get(MESSAGES_KEY).and_then(preman_yaml::Value::as_str);
-    let Some(Seq(names)) = doc.get("preman").and_then(|own| own.get("send")) else {
-        return Vec::new();
+    let names: Vec<String> = match doc.get("preman").and_then(|own| own.get("send")) {
+        Some(Seq(names)) => names
+            .iter()
+            .filter_map(preman_yaml::Value::js_string)
+            .collect(),
+        Some(Str(one)) => vec![one.clone()],
+        _ => return Vec::new(),
     };
     let Ok(saved) = read_messages(root, request, named) else {
         return Vec::new();
     };
     names
         .iter()
-        .filter_map(|name| {
-            let is_named =
-                |message: &&MessageEntry| matches!(name, Str(name) if *name == message.name);
-            saved.messages.iter().find(is_named)
+        .filter_map(|name| saved.messages.iter().find(|message| message.name == *name))
+        .map(|message| {
+            let written = message.content.clone();
+            if message.content_type != JSON {
+                return written;
+            }
+            // Text whose comments cannot be told apart fails the run, which says why.
+            preman_json::mask_comments(written.clone()).unwrap_or(written)
         })
-        .map(|message| message.content.clone())
         .collect()
 }
 
