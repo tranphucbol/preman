@@ -144,7 +144,7 @@ pub(crate) fn FrameRow(frame: SseFrame, open: bool, offset: i32, talk: bool, on_
                 }
                 if frame.base64 {
                     span { class: summary_class,
-                        span { class: "text-ink-dim", "binary {format_bytes(base64_len(&frame.data) as u64)}  " }
+                        span { class: "mr-3 text-ink-dim", "binary {format_bytes(base64_len(&frame.data) as u64)}" }
                         "{hex(&decode_base64(frame.data.get(..BINARY_PREVIEW).unwrap_or(&frame.data)))}"
                     }
                 } else {

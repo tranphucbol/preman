@@ -365,7 +365,8 @@ Phosphor has no mark per protocol, so `HTTP_REQUEST` (a request out, a response 
 Phosphor's grid: 256 units, a 16-unit stroke with round ends, one filled path. A new kind glyph is
 drawn the same way and checked at 16px beside its Phosphor neighbours. `REDIS_REQUEST` is the one
 product's mark among them, scaled to the same grid: that kind reaches one product, and the mark
-wears the verb's colour like the others. The tint is the kind's method
+wears the verb's colour like the others. `WEBSOCKET_REQUEST` is Phosphor's `chat`, because
+`GRPC_REQUEST` is a plug already and the two tints are close. The tint is the kind's method
 token: HTTP takes `GET`'s, since a new HTTP request starts as one. The sidebar's **New request**
 submenu, the `+` form's Type and a flow's request card all read it, so a kind looks the same
 wherever it is picked or shown.

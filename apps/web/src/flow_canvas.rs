@@ -329,7 +329,7 @@ pub fn node_glyph(kind: Option<&KindDescriptor>, config: &Value, tree: &Tree) ->
             Verb::Kafka { .. } => (icons::KAFKA_REQUEST, KAFKA_CLASS),
             Verb::Sql => (icons::SQL_REQUEST, SQL_CLASS),
             Verb::Redis => (icons::REDIS_REQUEST, REDIS_CLASS),
-            Verb::WebSocket => (icons::PLUG, WEBSOCKET_CLASS),
+            Verb::WebSocket => (icons::WEBSOCKET_REQUEST, WEBSOCKET_CLASS),
             Verb::Http { class, .. } => (icons::HTTP_REQUEST, class),
             Verb::Unsupported => (icons::HTTP_REQUEST, GLYPH_TINT),
         };

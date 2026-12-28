@@ -50,7 +50,7 @@ pub fn kind_glyph(kind: RequestKind) -> (&'static str, &'static str) {
         RequestKind::KafkaProducer | RequestKind::KafkaConsumer => (icons::KAFKA_REQUEST, KAFKA_CLASS),
         RequestKind::SqlRequest => (icons::SQL_REQUEST, SQL_CLASS),
         RequestKind::RedisRequest => (icons::REDIS_REQUEST, REDIS_CLASS),
-        RequestKind::WebSocketRequest => (icons::PLUG, WEBSOCKET_CLASS),
+        RequestKind::WebSocketRequest => (icons::WEBSOCKET_REQUEST, WEBSOCKET_CLASS),
     }
 }
 

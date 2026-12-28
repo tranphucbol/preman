@@ -9,7 +9,7 @@ unless the file says otherwise, and fails when one fails.**
 [Decision 152](../decisions/152-a-websocket-request-is-a-bounded-session.md) explains why it is built this
 way. The file is Postman's own; the keys that Postman may drop [are named below](#in-postman).
 
-The desktop app lists these requests and does not open a connection from their tab yet.
+In the desktop app you connect and send by hand instead: [A WebSocket request](desktop.md#a-websocket-request).
 
 ## A request
 

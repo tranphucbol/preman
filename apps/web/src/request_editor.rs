@@ -2232,7 +2232,7 @@ fn SettingsPane(node_id: String, data: Value) -> Element {
                 WebSocketSettings { node_id: node_id.clone(), data: data.clone() }
             } else {
             div {
-                p { class: "mb-1 text-2xs font-medium tracking-wide text-ink-faint uppercase", "Settings" }
+                p { class: "mb-1 text-xs font-medium text-ink", "Settings" }
                 if settings.is_empty() {
                     p { class: "text-2xs text-ink-faint", "{NO_SETTINGS}" }
                 } else {

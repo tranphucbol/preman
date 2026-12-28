@@ -4,13 +4,10 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use futures_util::FutureExt;
 use protocol::MessageEdit;
 use serde_json::Value;
 
-use crate::controls::{
-    Banner, BannerTone, Button, Choice, CopyButton, CopyRead, Field, IconButton, Select, Tier, Variant,
-};
+use crate::controls::{Banner, BannerTone, Button, Choice, Field, IconButton, Select, Tier, Variant};
 use crate::editor::{self, CodeEditor, EditorEvent};
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::menu::{ContextMenu, Entry};
@@ -284,12 +281,7 @@ pub fn WebSocketMessagePane(node_id: String, messages: Composer) -> Element {
     let pick_node = node_id.clone();
     let beautify_node = node_id.clone();
     let act_node = node_id.clone();
-    let copy_node = node_id.clone();
     let send_node = node_id.clone();
-    let read: CopyRead = Callback::new(move |()| {
-        let node_id = copy_node.clone();
-        async move { shown_now(workspace, &node_id).await.map(|shown| shown.content) }.boxed_local()
-    });
     rsx! {
         div { id: "ws-message-pane", class: "flex min-h-0 flex-1 flex-col",
             div { class: "flex h-tab shrink-0 items-center gap-1.5 border-b border-line px-gutter",
@@ -356,7 +348,6 @@ pub fn WebSocketMessagePane(node_id: String, messages: Composer) -> Element {
                             {glyph(icons::FORMAT, ICON_SIZE, "")}
                         }
                     }
-                    CopyButton { label: "Copy message", read }
                     IconButton {
                         id: "ws-more",
                         label: "Rename, duplicate or delete",

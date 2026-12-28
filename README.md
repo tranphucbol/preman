@@ -35,7 +35,7 @@ does the rest: history, branches and review. There is nothing to host and nothin
 ## Features
 
 - [gRPC](docs/guide/protos.md), unary and streaming, from a `.proto` or server reflection
-- [HTTP](docs/guide/cli.md#what-runs), [WebSocket](docs/guide/websocket.md) from the terminal, Kafka, and [SQL](docs/guide/sql.md) on MySQL, TiDB,
+- [HTTP](docs/guide/cli.md#what-runs), [WebSocket](docs/guide/websocket.md), Kafka, and [SQL](docs/guide/sql.md) on MySQL, TiDB,
   Postgres and SQLite, and [Redis](docs/guide/redis.md)
 - [Saved connections](docs/guide/connections.md) for databases, Kafka clusters and Redis servers, shared by the
   requests that name them

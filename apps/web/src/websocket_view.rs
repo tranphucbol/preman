@@ -131,7 +131,7 @@ pub fn ConversationView(run: RequestRun) -> Element {
 /// `connected`, `closed` or `dropped`: a row with nothing to open.
 fn event_row(word: &str, mark: &'static str, danger: bool, text: &str, at: Option<f64>, offset: i32) -> Element {
     let (mark_class, text_class) = if danger {
-        ("shrink-0 text-danger", "text-danger")
+        ("shrink-0 text-danger", "text-ink")
     } else {
         ("shrink-0 text-ink-faint", "text-ink-dim")
     };

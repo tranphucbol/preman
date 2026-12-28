@@ -79,8 +79,8 @@ Measured on an M4, release builds.
 | longest task in any of those               | ≤ 50ms          | within                       | `tests/e2e/specs/editor-perf.e2e.ts`  |
 | a 5MiB response, click to its first window | < 1000ms        | within                       | `tests/e2e/specs/editor-perf.e2e.ts`  |
 | total idle RSS, every process of the app   | ≤ 350MB\*\*     | 188-267MB in five processes  | `tests/e2e/perf/launch.e2e.ts`        |
-| the embedded page's wasm                   | ≤ 5.5MiB†       | 5,535,332B                   | `tests/e2e/perf/launch.e2e.ts`        |
-| the whole embedded page                    | ≤ 6.25MiB†      | 6,513,205B                   | `tests/e2e/perf/launch.e2e.ts`        |
+| the embedded page's wasm                   | ≤ 5.5MiB†       | 5,662,708B                   | `tests/e2e/perf/launch.e2e.ts`        |
+| the whole embedded page                    | ≤ 6.75MiB†      | 6,640,806B                   | `tests/e2e/perf/launch.e2e.ts`        |
 | theme switch                               | ≤ 16ms          | not asserted\*\*\*           |                                       |
 | density switch                             | ≤ 50ms          | not asserted\*\*\*           |                                       |
 | resource sampling, Resources tab shut      | zero reads      | not asserted\*\*\*           |                                       |
@@ -178,6 +178,11 @@ The sidebar a person arranges ([decision 150](decisions/150-a-person-arranges-th
 main it started from, which had grown to 5,499,408B and 6,476,847B since the figures above. Both
 lines hold, but little is left: 231,836B under the wasm line and 40,395B under the whole page, about
 one more change of this size.
+
+The whole page raised a seventh time with WebSocket requests in the window
+([decision 154](decisions/154-the-page-budget-takes-websocket-requests.md)), from 6.25MiB. They add
+112,688B of wasm, 5,662,708B, and 112,879B in all, 6,640,806B, measured on macOS against the build
+before them, which weighed 5,550,020B and 6,527,927B. The wasm line holds with 104,460B left.
 
 The mock's route table has no row for a workspace with no examples, which is the common case: a
 request without a `.resources` folder of examples costs one `stat`. The 1000-example row reads a

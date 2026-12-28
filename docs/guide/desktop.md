@@ -153,6 +153,27 @@ and shows each one's health: its method count or where it fails, the requests th
 directories its imports resolve from. See [Protos](protos.md) for the chip's states, the picker's
 notices and the pane, and [ADR 084](../decisions/084-a-requests-proto-is-its-schema-location.md).
 
+## A WebSocket request
+
+A WebSocket request shows **WS** where an HTTP request shows its method. Its bar holds the url and one button:
+**Connect**, **Cancel** while the server has not answered, and **Disconnect**.
+
+**Message** holds one message at a time. The first list picks a saved message or **New message**, the second its
+format, and the menu beside them renames, duplicates or deletes it. **Send** is there while you are connected and
+sends what the editor shows, saved or not. `⌘↵` connects, and sends once you are connected.
+
+**`⌘S` saves the messages you changed; Connect does not.** Connect saves the request, as Send does, and leaves an
+unsaved message as it is.
+
+**Conversation** lists what was sent and received, newest first, from the row that says `connected` to the one that
+says how it ended. Open a row to read all of it. A binary message opens as **Hex** or **Base64**, and can be copied or
+saved to a file. The list keeps the last 1,000 messages and says how many it let go.
+
+**A connection you open stays open until you or the server ends it, also when you close its tab.** Open the request
+again to see it. The messages ticked under
+**Settings → Sent in a run**, and the limits below them, are for the CLI, flows and agents. See
+[Talking to a WebSocket](websocket.md).
+
 ## A SQL request
 
 A SQL request shows **SQL** where an HTTP request shows its method, or the database's logo when

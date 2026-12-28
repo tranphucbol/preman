@@ -308,7 +308,8 @@ pub fn ResponseView(
             class: "relative flex min-h-0 flex-1 flex-col",
             "data-run": "{run.run_id}",
             "data-status": if running { "running" } else { "done" },
-            if running {
+            // An open connection waits for nothing; its strip says it is connected.
+            if running && !(websocket && run.stream.is_some()) {
                 div { class: "inflight-bar" }
             }
             div { class: if compact { "flex shrink-0 items-center gap-1 border-b border-line pr-2" } else { "flex shrink-0 items-center gap-2 border-b border-line pr-2" },
