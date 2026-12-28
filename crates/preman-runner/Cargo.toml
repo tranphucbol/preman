@@ -23,7 +23,6 @@ engine = [
     "dep:preman-grpc",
     "dep:preman-http",
     "dep:base64",
-    "dep:preman-json",
     "dep:preman-kafka",
     "dep:preman-protobuf",
     "dep:preman-redis",
@@ -49,7 +48,6 @@ preman-errors = { workspace = true, optional = true }
 preman-grpc = { workspace = true, optional = true }
 preman-http = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
-preman-json = { workspace = true, optional = true }
 preman-kafka = { workspace = true, optional = true }
 preman-protobuf = { workspace = true, optional = true }
 preman-redis = { workspace = true, optional = true }

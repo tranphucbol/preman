@@ -1,4 +1,4 @@
-//! `command/format.ts`: the two programs a command line is for, shared by import and copy.
+//! `command/format.ts`: the programs a command line is for, shared by import and copy.
 
 use serde::Serialize;
 
@@ -8,6 +8,8 @@ use serde::Serialize;
 pub enum CommandFormat {
     Curl,
     Grpcurl,
+    /// A WebSocket request's (record 152).
+    Wscat,
 }
 
 impl CommandFormat {
@@ -15,6 +17,7 @@ impl CommandFormat {
         match self {
             CommandFormat::Curl => "curl",
             CommandFormat::Grpcurl => "grpcurl",
+            CommandFormat::Wscat => "wscat",
         }
     }
 
@@ -23,6 +26,7 @@ impl CommandFormat {
         match program {
             "curl" => Some(CommandFormat::Curl),
             "grpcurl" => Some(CommandFormat::Grpcurl),
+            "wscat" => Some(CommandFormat::Wscat),
             _ => None,
         }
     }

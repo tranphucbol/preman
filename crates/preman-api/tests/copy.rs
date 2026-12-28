@@ -263,3 +263,129 @@ fn given_collection_variables_when_a_grpc_request_is_copied_then_grpcurl_gets_th
     assert!(words.iter().any(|word| word.contains("\"hello\"")));
     assert_eq!(revealed, ["grpc_url collection", "greeting collection"]);
 }
+
+const FIXTURE_WEBSOCKET_WS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fixtures/websocket-ws"
+);
+const WEBSOCKET_VARS: [(&str, &str); 3] = [
+    ("wsUrl", "ws://localhost:8765"),
+    ("orderId", "1001"),
+    ("token", "tok"),
+];
+
+fn copied_websocket(root: &str, selector: &str) -> preman_api::command::plan::CommandPlan {
+    let args = CopySelectionArgs {
+        dir: root.to_owned(),
+        selector: Some(selector.to_owned()),
+        env: EnvironmentChoice::NoEnvironment,
+        vars: WEBSOCKET_VARS
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+        ..CopySelectionArgs::default()
+    };
+    copy_selection(&args, None, &mut NoGenerators).unwrap().plan
+}
+
+#[test]
+fn given_a_websocket_that_sends_one_text_when_copied_then_wscat_connects_and_sends_it() {
+    let ws = clone_of(FIXTURE_WEBSOCKET_WS);
+
+    let plan = copied_websocket(&ws.root, "orders/Checked Updates");
+
+    assert_eq!(
+        plan.words,
+        [
+            "wscat",
+            "-c",
+            "ws://localhost:8765/echo",
+            "-H",
+            "Authorization: Bearer tok",
+            "-x",
+            r#"{"action": "subscribe", "orderId": "1001"}"#,
+        ]
+    );
+    let revealed: Vec<_> = plan
+        .revealed
+        .iter()
+        .map(|each| each.name.as_str())
+        .collect();
+    assert_eq!(revealed, ["auth", "wsUrl", "token", "orderId"]);
+    let left: Vec<_> = plan
+        .unexpressed
+        .iter()
+        .map(|each| each.field.as_str())
+        .collect();
+    for field in ["redirects", "preman.stopAfter", "onMessage"] {
+        assert!(left.contains(&field), "{field} in {left:?}");
+    }
+}
+
+#[test]
+fn given_a_websocket_that_sends_several_when_copied_then_none_is_sent_and_each_is_named() {
+    let ws = clone_of(FIXTURE_WEBSOCKET_WS);
+
+    let plan = copied_websocket(&ws.root, "orders/Order Updates");
+
+    assert_eq!(
+        plan.words,
+        ["wscat", "-c", "ws://localhost:8765/echo", "-s", "orders.v1"]
+    );
+    let left: Vec<_> = plan
+        .unexpressed
+        .iter()
+        .filter(|each| each.field.starts_with("message "))
+        .map(|each| (each.field.as_str(), each.reason.as_str()))
+        .collect();
+    assert_eq!(
+        left,
+        [
+            (
+                "message \"Subscribe\"",
+                "wscat before 6.1 sends only one message with -x; type it once it has connected"
+            ),
+            ("message \"Raw Frame\"", "wscat sends text only"),
+        ]
+    );
+    assert!(plan.revealed.iter().all(|each| each.name != "orderId"));
+}
+
+#[test]
+fn given_an_unchecked_certificate_and_a_header_twice_when_copied_then_n_is_there_and_the_loss_is_said()
+ {
+    let ws = clone_of(FIXTURE_WEBSOCKET_WS);
+    add_to(
+        &ws.root,
+        "postman/collections/orders/Loose.request.yaml",
+        "$kind: websocket-request\nname: Loose\nurl: https://orders.test/live\nheaders:\n  - key: X-Team\n    value: a\n  - key: x-team\n    value: b\n  - key: Upgrade\n    value: h2c\nsettings:\n  strictSSL: false\n  maxPayload: 4\n",
+    );
+
+    let plan = copied_websocket(&ws.root, "orders/Loose");
+
+    assert_eq!(
+        plan.words,
+        [
+            "wscat",
+            "-c",
+            "wss://orders.test/live",
+            "-H",
+            "X-Team: a",
+            "-H",
+            "x-team: b",
+            "-n",
+        ]
+    );
+    assert!(
+        plan.warnings.contains(
+            &"header x-team comes more than once, and wscat sends only the last".to_owned()
+        ),
+        "{:?}",
+        plan.warnings
+    );
+    assert!(
+        plan.unexpressed
+            .iter()
+            .any(|each| each.field == "settings.maxPayload")
+    );
+}

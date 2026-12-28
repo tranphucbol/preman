@@ -32,6 +32,7 @@ fn format_named(name: &str) -> Option<CommandFormat> {
     match name {
         "curl" => Some(CommandFormat::Curl),
         "grpcurl" => Some(CommandFormat::Grpcurl),
+        "wscat" => Some(CommandFormat::Wscat),
         _ => None,
     }
 }
@@ -44,7 +45,7 @@ pub fn import_format(raw: Option<&str>) -> Result<Option<CommandFormat>, PremanE
         Some(format) => Ok(Some(format)),
         None => Err(usage(
             format!("unknown import format \"{raw}\""),
-            ["expected curl or grpcurl".to_string()],
+            ["expected curl, grpcurl or wscat".to_string()],
         )),
     }
 }
@@ -222,6 +223,7 @@ mod tests {
             import_format(Some(" CURL ")).ok().flatten(),
             Some(CommandFormat::Curl)
         );
+        assert!(is_import_format("wscat"));
         let error = import_format(Some("httpie")).err().unwrap_or_default();
         assert_eq!(error.message, "unknown import format \"httpie\"");
         assert!(!is_import_format("Curl"));

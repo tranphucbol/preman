@@ -6,6 +6,8 @@ use preman_errors::PremanError;
 
 /// Postman's `contentType` values.
 pub const CONTENT_TYPES: [&str; 6] = ["text", "json", "xml", "html", "hex", "base64"];
+const JSON: &str = "json";
+const TEXT: &str = "text";
 const HEX_RADIX: u32 = 16;
 
 /// One message, sent or received.
@@ -47,6 +49,29 @@ pub fn encode(subject: &str, content_type: &str, content: &str) -> Result<Payloa
         )),
     };
     encoded.map_err(|why| PremanError::new(format!("{subject} {why}")))
+}
+
+/// `content` without its comments, which only `json` has. Before the variables are filled: a comment
+/// may name one nobody set, and a value may look like a comment.
+pub fn without_comments(
+    subject: &str,
+    content_type: &str,
+    content: &str,
+) -> Result<String, PremanError> {
+    if content_type != JSON {
+        return Ok(content.to_owned());
+    }
+    preman_json::mask_comments(content.to_owned())
+        .map_err(|why| PremanError::new(format!("{subject} {why}")))
+}
+
+/// What to [`encode`] a content of [`without_comments`] as once its variables are filled.
+pub fn filled_type(content_type: &str) -> &str {
+    if content_type == JSON {
+        TEXT
+    } else {
+        content_type
+    }
 }
 
 /// Hex digits, with any whitespace between them ignored so a dump can be pasted as it is.

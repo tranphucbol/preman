@@ -17,9 +17,9 @@ ${pc.bold("usage")}
   preman protos --check               compile each declared proto and list its methods
   preman protos link <name> <dir>     point a shared link at a local checkout
   preman protos unlink [<name>]       name protos in this workspace relative again, not via a link
-  preman import [curl|grpcurl] [--into <group>] [-- <pasted command…>]
-                                      import a pasted curl or grpcurl command
-  preman copy <collection/request>     print it as a curl or grpcurl command
+  preman import [curl|grpcurl|wscat] [--into <group>] [-- <pasted command…>]
+                                      import a pasted curl, grpcurl or wscat command
+  preman copy <collection/request>     print it as a curl, grpcurl or wscat command
   preman migrate --list               list the cloud workspaces Postman can see
   preman migrate --workspace <id|name> --out <dir> [--dry-run]
                                       copy a Postman cloud workspace to disk
@@ -89,7 +89,8 @@ ${pc.bold("options")}
       --json            alias for --reporter json
   -v, --verbose         show request body, script logs, headers, metadata and
                         trailers
-      --format <name>   import only: curl or grpcurl, when the paste does not say
+      --format <name>   import only: curl, grpcurl or wscat, when the paste does
+                        not say
       --into <group>    import only: the collection or folder to import into
                         (adopted automatically when the workspace has one)
       --name <text>     import only: the request's name, instead of the proposal
@@ -134,7 +135,7 @@ ${pc.bold("lint")}
   mistake and reporting it would make the clean case unreachable.
 
 ${pc.bold("import")}
-  Turns a pasted curl or grpcurl command into a request file. The paste comes
+  Turns a pasted curl, grpcurl or wscat command into a request file. The paste comes
   from stdin, from --from <file>, or from the words after a ${pc.bold("--")} fence — and the
   fence is not optional for that last form, because preman owns -d, -k, -o and
   -v and would otherwise take them for itself and drop them from the paste
@@ -147,11 +148,11 @@ ${pc.bold("import")}
   goes through --ssl-* and --insecure, redirects and timeouts are run options,
   and -o, -s and -v only ever affected curl's own output. A grpcurl -proto
   becomes the request's schema.location and is declared; -import-path says
-  where to find it.
+  where to find it. What wscat -x sends becomes saved messages.
 
 ${pc.bold("copy")}
   The reverse of import: resolves one request against the chosen environment and
-  prints it as a curl (HTTP) or grpcurl (gRPC) command. The format is not a
+  prints it as a curl (HTTP), grpcurl (gRPC) or wscat (WebSocket) command. The format is not a
   choice — the request's kind decides it.
 
     preman copy admin/Profile --env QC

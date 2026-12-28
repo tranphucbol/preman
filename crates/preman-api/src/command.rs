@@ -1,4 +1,4 @@
-//! `api/command.ts`: copying a request back out as a `curl` or `grpcurl` command.
+//! `api/command.ts`: copying a request back out as a `curl`, `grpcurl` or `wscat` command.
 //!
 //! The reverse of [`crate::import`], and the same shape: a plan is a value, so the CLI's stdout
 //! and the desktop's preview render one thing rather than running two code paths.
@@ -15,6 +15,9 @@ pub mod format;
 pub mod grpcurl;
 pub mod plan;
 pub mod shell;
+pub mod wscat;
+
+use std::path::Path;
 
 use indexmap::{IndexMap, IndexSet};
 use preman_auth::credentials::{RenderedAuth, render_auth};
@@ -33,10 +36,12 @@ use preman_scripts::chain::{
 use preman_tls::certs::{TlsCertInput, TlsCertLayer, TlsCertOptions, resolve_tls_certs};
 use preman_vars::interpolate::{DynamicSource, interpolate_strict, next_token};
 use preman_vars::store::{Scope, VariableStore};
+use preman_websocket::content::{Payload, encode, filled_type, without_comments};
 use preman_workspace::collections::{RequestEntry, RunTarget, list_requests};
 use preman_workspace::discover::{load_preman_config, require_workspace};
 use preman_workspace::environments::load_globals;
 use preman_workspace::files::{FileReader, ResolvedAuth, ScriptLevel, resolve_auth};
+use preman_workspace::messages::{MESSAGES_KEY, messages_of, pick_messages};
 use preman_workspace::request_file::{
     Protocol as RequestProtocol, parse_request_document, parse_request_file,
 };
@@ -49,6 +54,7 @@ use self::format::CommandFormat;
 use self::grpcurl::{GrpcurlCall, render_grpcurl};
 use self::plan::{AUTH_SCOPE, CommandCerts, CommandPlan, Revealed, Unexpressed};
 use self::shell::quote_words;
+use self::wscat::{WscatMessage, render_wscat};
 use crate::mutate::RequestKind;
 use crate::select::{FAIL_ON_AMBIGUITY, SelectionPort};
 use crate::selection::{
@@ -68,6 +74,15 @@ const CONTENT_LABEL: &str = "body.content";
 const CONTENT_KEY: &str = "content";
 const URLENCODED_LABEL: &str = "body.urlencoded";
 const METADATA_LABEL: &str = "metadata";
+const PREMAN_KEY: &str = "preman";
+const SEND_KEY: &str = "send";
+const SETTINGS_KEY: &str = "settings";
+const STRICT_SSL_KEY: &str = "strictSSL";
+const STOP_AFTER_KEY: &str = "stopAfter";
+const STOP_AFTER_REASON: &str = "wscat ends 2 seconds after -x, or when you stop it";
+/// Settings of a WebSocket request that wscat has no flag for.
+const SETTINGS_WITHOUT_A_FLAG: [&str; 2] = ["handshakeTimeout", "maxPayload"];
+const NO_FLAG_REASON: &str = "wscat has no flag for it";
 const COPY_ONE_DETAIL: &str = "copy one request at a time";
 
 const SCRIPT_REASON: &str = "not run; a script that sets a header is not in this command";
@@ -97,7 +112,7 @@ const CLIENT_KEY_PATH: &str = "clientKey";
 
 /// `PlanCommandArgs`.
 pub struct PlanCommandArgs<'a> {
-    /// The workspace directory; only the gRPC dialect reads anything out of it.
+    /// The workspace directory, for a gRPC request's protos and a WebSocket's saved messages.
     pub root: &'a str,
     pub entry: &'a RequestEntry,
     pub store: &'a VariableStore,
@@ -423,8 +438,8 @@ fn properties(
     normalize_properties(value.map(yaml_to_json).as_ref(), label)
 }
 
-/// `httpAuthoredStrings`: the authored strings a variable could have been substituted into.
-fn http_authored_strings(request: &Yaml) -> Result<Vec<String>, PremanError> {
+/// The part of [`http_authored_strings`] a WebSocket request has too: its url, headers and query.
+fn target_authored_strings(request: &Yaml) -> Result<Vec<String>, PremanError> {
     let mut texts = vec![text_of(request, "url").unwrap_or_default().to_owned()];
     for label in [HEADERS_LABEL, QUERY_LABEL] {
         for entry in properties(request.get(label), label)? {
@@ -432,6 +447,12 @@ fn http_authored_strings(request: &Yaml) -> Result<Vec<String>, PremanError> {
             texts.push(entry.value);
         }
     }
+    Ok(texts)
+}
+
+/// `httpAuthoredStrings`: the authored strings a variable could have been substituted into.
+fn http_authored_strings(request: &Yaml) -> Result<Vec<String>, PremanError> {
+    let mut texts = target_authored_strings(request)?;
     let Some(body) = request.get("body") else {
         return Ok(texts);
     };
@@ -494,10 +515,7 @@ pub fn plan_command(args: PlanCommandArgs<'_>) -> Result<CommandPlan, PremanErro
     };
     if matches!(
         parsed.protocol,
-        RequestProtocol::Kafka
-            | RequestProtocol::Sql
-            | RequestProtocol::Redis
-            | RequestProtocol::WebSocket
+        RequestProtocol::Kafka | RequestProtocol::Sql | RequestProtocol::Redis
     ) {
         return Err(PremanError::new(format!(
             "\"{}\" is a {}-request, which has no curl or grpcurl form",
@@ -508,6 +526,10 @@ pub fn plan_command(args: PlanCommandArgs<'_>) -> Result<CommandPlan, PremanErro
     }
     let certs = command_certs(args.tls_certs);
     let request = &parsed.request;
+
+    if parsed.protocol == RequestProtocol::WebSocket {
+        return plan_wscat(args, request, certs);
+    }
 
     if parsed.protocol == RequestProtocol::Http {
         let auth = resolve_auth(args.entry, request.get("auth"));
@@ -607,6 +629,117 @@ pub fn plan_command(args: PlanCommandArgs<'_>) -> Result<CommandPlan, PremanErro
     Ok(CommandPlan {
         format: CommandFormat::Grpcurl,
         kind: RequestKind::Grpc,
+        command: quote_words(&rendered.words),
+        words: rendered.words,
+        unexpressed,
+        revealed: revealed_with(credential, &authored, args.store),
+        warnings,
+    })
+}
+
+/// What `preman.send` names, which a run sends in this order: one name or a list.
+fn sent_names(request: &Yaml) -> Vec<String> {
+    match request.get(PREMAN_KEY).and_then(|own| own.get(SEND_KEY)) {
+        Some(Yaml::Str(name)) => vec![name.clone()],
+        Some(Yaml::Seq(names)) => names
+            .iter()
+            .filter_map(Yaml::as_str)
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A WebSocket request: its handshake, and the message it sends when that is one of text.
+fn plan_wscat(
+    args: PlanCommandArgs<'_>,
+    request: &Yaml,
+    certs: CommandCerts,
+) -> Result<CommandPlan, PremanError> {
+    let auth = resolve_auth(args.entry, request.get(AUTH_NAME));
+    let built = build_http_request(BuildHttpRequestOptions {
+        request,
+        auth: auth.as_ref(),
+        store: args.store,
+        url_override: args.url_override,
+        tls_override: args.tls_override,
+        schemes: Schemes::WebSocket,
+        files: args.files,
+        boundary: None,
+        dynamic: &mut *args.dynamic,
+    })?;
+    let mut authored = target_authored_strings(request)?;
+    authored.extend(auth_authored_strings(auth.as_ref()));
+
+    let mut messages = Vec::new();
+    let names = sent_names(request);
+    if !names.is_empty() {
+        let workspace = require_workspace(args.root)?;
+        let folder = text_of(request, MESSAGES_KEY);
+        let saved = messages_of(Path::new(&workspace.root), args.entry, folder)?;
+        for message in pick_messages(args.entry, &saved, &names)? {
+            let subject = format!("message \"{}\"", message.name);
+            // As a run does it: the comments go before the variables are filled.
+            let content = without_comments(&subject, &message.content_type, &message.content)?;
+            let filled = interpolate_strict(
+                &content,
+                args.store,
+                &subject,
+                &mut Vec::new(),
+                &mut *args.dynamic,
+            )?;
+            let payload = encode(&subject, filled_type(&message.content_type), &filled)?;
+            authored.push(content);
+            messages.push(WscatMessage {
+                name: message.name.clone(),
+                text: match payload {
+                    Payload::Text(text) => Some(text),
+                    Payload::Binary(_) => None,
+                },
+            });
+        }
+    }
+    // Only a message in the command has put its variables there.
+    if !matches!(messages.as_slice(), [WscatMessage { text: Some(_), .. }]) {
+        authored.truncate(authored.len() - messages.len());
+    }
+
+    let settings = request.get(SETTINGS_KEY);
+    let insecure =
+        settings.and_then(|settings| settings.get(STRICT_SSL_KEY)) == Some(&Yaml::Bool(false));
+    let rendered = render_wscat(&built, &messages, insecure, &certs);
+    let mut unexpressed = rendered.unexpressed;
+    if request
+        .get(PREMAN_KEY)
+        .and_then(|own| own.get(STOP_AFTER_KEY))
+        .is_some()
+    {
+        unexpressed.push(Unexpressed::new(
+            format!("{PREMAN_KEY}.{STOP_AFTER_KEY}"),
+            STOP_AFTER_REASON,
+        ));
+    }
+    for key in SETTINGS_WITHOUT_A_FLAG {
+        if settings.and_then(|settings| settings.get(key)).is_some() {
+            unexpressed.push(Unexpressed::new(
+                format!("{SETTINGS_KEY}.{key}"),
+                NO_FLAG_REASON,
+            ));
+        }
+    }
+    let scripts = scripts_unexpressed(args.entry, request, Protocol::WebSocket);
+    // The renderer has named the passphrase already, in wscat's own words.
+    let certs = CommandCerts {
+        passphrase: false,
+        ..certs
+    };
+    let unexpressed = unexpressed_for(unexpressed, scripts, &certs);
+    let credential = auth_revealed(auth.as_ref(), args.store, &mut *args.dynamic)?;
+    let mut warnings = built.warnings;
+    warnings.extend(rendered.warnings);
+    Ok(CommandPlan {
+        format: CommandFormat::Wscat,
+        kind: RequestKind::WebSocket,
         command: quote_words(&rendered.words),
         words: rendered.words,
         unexpressed,

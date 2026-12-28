@@ -22,7 +22,7 @@ use preman_scripts::live::LiveRequest;
 use preman_scripts::sandbox::ScriptResponse;
 use preman_tls::certs::TlsCertOptions;
 use preman_vars::store::VariableStore;
-use preman_websocket::content::{Payload, encode};
+use preman_websocket::content::{Payload, encode, filled_type, without_comments};
 use preman_websocket::handshake::{Outcome, connect};
 use preman_websocket::session::{
     DROPPED, End, EndedBy, Event, Limits, NO_CODE, NORMAL, Session, max_payload_bytes,
@@ -66,9 +66,8 @@ const SETTINGS_FIELD: &str = "settings";
 const PREMAN_FIELD: &str = "preman";
 const SEND_FIELD: &str = "send";
 const STRICT_SSL_FIELD: &str = "strictSSL";
-const JSON_CONTENT: &str = "json";
-/// A message whose comments are gone and whose variables are filled is sent as it stands.
-const READY_CONTENT: &str = "text";
+/// A typed message that names no format is sent as it stands.
+const TYPED_CONTENT: &str = "text";
 /// How long a session without `preman.stopAfter.idleMs` waits in silence.
 const DEFAULT_IDLE_MS: u64 = 2_000;
 const NOT_SET: i64 = 0;
@@ -179,7 +178,8 @@ fn payload_of(message: &MessageEntry, store: &VariableStore) -> Result<Payload, 
     let content = without_comments(&subject, &message.content_type, &message.content)
         .map_err(|error| in_file(error, message))?;
     let filled = resolve(&content, store, &subject)?;
-    encode(&subject, ready(&message.content_type), &filled).map_err(|error| in_file(error, message))
+    encode(&subject, filled_type(&message.content_type), &filled)
+        .map_err(|error| in_file(error, message))
 }
 
 fn in_file(error: PremanError, message: &MessageEntry) -> PremanError {
@@ -188,30 +188,10 @@ fn in_file(error: PremanError, message: &MessageEntry) -> PremanError {
 
 /// The same for a message typed into an open connection.
 fn typed_payload(typed: &StreamMessage, store: &VariableStore) -> Result<Payload, PremanError> {
-    let format = typed.format.as_deref().unwrap_or(READY_CONTENT);
+    let format = typed.format.as_deref().unwrap_or(TYPED_CONTENT);
     let content = without_comments(TYPED_SUBJECT, format, &typed.text)?;
     let filled = resolve(&content, store, TYPED_SUBJECT)?;
-    encode(TYPED_SUBJECT, ready(format), &filled)
-}
-
-fn without_comments(
-    subject: &str,
-    content_type: &str,
-    content: &str,
-) -> Result<String, PremanError> {
-    if content_type != JSON_CONTENT {
-        return Ok(content.to_owned());
-    }
-    preman_json::mask_comments(content.to_owned())
-        .map_err(|why| PremanError::new(format!("{subject} {why}")))
-}
-
-fn ready(content_type: &str) -> &str {
-    if content_type == JSON_CONTENT {
-        READY_CONTENT
-    } else {
-        content_type
-    }
+    encode(TYPED_SUBJECT, filled_type(format), &filled)
 }
 
 fn build_options<'a>(
