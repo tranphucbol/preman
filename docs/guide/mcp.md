@@ -162,15 +162,20 @@ its next call.
   password in a web url. That covers what was sent and what came back, gRPC metadata and `Set-Cookie` among it. In a url,
   `sig` and names that end in `signature` count too. The name stays, so an agent sees that one was sent. A value that is
   only a `{{variable}}` stays readable. The window, `preman run` and the stored history show what was sent.
-- What an agent's run sent or got as such a credential is also hidden where it comes back under another name, in a body, a
-  console line or a failed test, when it has at least 8 characters.
-- An agent that edits a request leaves such a line as it is and the value is kept. A text that puts `••••••` anywhere
-  else, or under another name, or that would make the value readable, is refused. When the tab has unsaved changes,
-  `edit_tab` is the way. A command from `as_command` with `••••••` in it does not run as it is.
+- While the app is open, a credential in the url or the headers of a request an agent ran is also hidden where it comes
+  back under another name, in a body, a console line or a failed test, when it has at least 8 characters.
+- An agent that writes a request leaves such a line as it is and the value is kept. A text that puts `••••••` anywhere
+  else, or under another name, or that would make the value readable, is refused. So is one that changes a list in which one
+  name has two values, and one for a tab with unsaved changes; `edit_tab` is the way there. A command from `as_command` with
+  `••••••` in it does not run as it is.
 - **Not hidden.** This is a guess, not a wall:
   - an agent that may run scripts can print a credential in another form, and can send one to another host;
   - names the guess does not know, such as `code`, `key` or `jwt`, and secrets in a url's path;
   - a field of a body, such as `"token"`, that preman did not send as a credential;
+  - under another name: a token in a redirect's `Location` that the last page repeats, a header given to `pm.sendRequest`
+    that a console line repeats, a console line of a request that stopped before it was sent, and an agent's flow run
+    that is read after the app was restarted;
+  - that a value is the right one, to an agent that already has the whole of it;
   - in a request file, a row that is commented out, a value used by a YAML alias, and a secret written into a script;
   - a token beside a password (`https://TOKEN:x@host`), the rest of a value after a space in a url without quotes, and
     a password with an unescaped `/`, `#` or quote;

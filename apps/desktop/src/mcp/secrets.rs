@@ -11,11 +11,11 @@ use std::collections::HashMap;
 use preman_yaml::parse::{Kind, Mode, Node, parse_document};
 use protocol::history::{HistoryRow, MASK};
 use protocol::mcp::McpTextEdit;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::headers::{
-    in_json, in_json_headers, in_lines, is_hidden, is_hidden_param, is_open, is_open_header, mask_command,
-    mask_headers, template,
+    in_json, in_json_headers, in_lines, is_hidden, is_hidden_param, is_hidden_variable, is_open, is_open_header,
+    mask_command, mask_headers, template,
 };
 use super::known::{Found, Known, LONGEST};
 use super::tools::Refusal;
@@ -28,6 +28,7 @@ const SCHEME_END: &str = "://";
 /// Fields that hold a query without its `?`.
 const QUERY_FIELD: &str = "query";
 const CONSOLE_FIELD: &str = "console";
+const NAME_FIELD: &str = "key";
 const TEMPLATE_OPEN: &str = "{{";
 const TEMPLATE_CLOSE: &str = "}}";
 /// How a shell writes a `'` inside a `'…'` word, as `as_command` does.
@@ -539,7 +540,7 @@ pub(super) fn mask_answer(known: &Known, value: &mut Value) {
     let mut found = Vec::new();
     mask_fields(value, "", &mut found);
     known.keep(&found);
-    mask_under(known, value, "", false);
+    mask_under(&known.with(&found), value, "", false);
 }
 
 /// Masks the headers of an answer, and adds to `found` what they and its urls hold.
@@ -576,7 +577,12 @@ fn mask_under(known: &Known, value: &mut Value, field: &str, console: bool) {
             } else {
                 Shape::Text
             };
-            let mut masked = scan(known, text, shape);
+            // A name is no value, though a value may be the same word.
+            let mut masked = if field == NAME_FIELD {
+                scan(&Known::default(), text, shape)
+            } else {
+                scan(known, text, shape)
+            };
             if console {
                 masked = covered(&masked, 0, masked.len(), &apart(in_json(&masked)));
             }
@@ -586,14 +592,19 @@ fn mask_under(known: &Known, value: &mut Value, field: &str, console: bool) {
             .iter_mut()
             .for_each(|item| mask_under(known, item, field, console)),
         Value::Object(fields) => {
-            let named = std::mem::take(fields);
-            *fields = named
-                .into_iter()
-                .map(|(key, mut inner)| {
-                    mask_under(known, &mut inner, &key, console || key == CONSOLE_FIELD);
-                    (masked_text(known, &key), inner)
-                })
-                .collect::<Map<_, _>>();
+            for (key, mut inner) in std::mem::take(fields) {
+                mask_under(known, &mut inner, &key, console || key == CONSOLE_FIELD);
+                let shown = masked_text(&Known::default(), &key);
+                let mut name = shown.clone();
+                // Two urls that differ in what is masked are two entries still.
+                for number in 2.. {
+                    if !fields.contains_key(&name) {
+                        break;
+                    }
+                    name = format!("{shown} ({number})");
+                }
+                fields.insert(name, inner);
+            }
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
@@ -684,8 +695,10 @@ fn credentials<'a>(node: &'a Node, out: &mut Vec<Credential<'a>>) {
                 let key = scalar(key).unwrap_or_default();
                 if key == QUERY_PARAMS {
                     secret_values(value, &key, is_hidden_param, out);
-                } else if HEADER_PARTS.contains(&key.as_str()) || VARIABLE_PARTS.contains(&key.as_str()) {
+                } else if HEADER_PARTS.contains(&key.as_str()) {
                     secret_values(value, &key, is_hidden, out);
+                } else if VARIABLE_PARTS.contains(&key.as_str()) {
+                    secret_values(value, &key, is_hidden_variable, out);
                 } else if key == AUTH {
                     // What the auth makes a header of: a token, or a login's password.
                     out.extend(api_key(value));
@@ -731,7 +744,7 @@ fn masked_url(known: &Known, text: &str, node: &Node) -> Option<String> {
 /// A request's or a group's YAML as an agent reads it. It has as many lines as the file.
 pub(super) fn masked_file(known: &Known, text: &str) -> String {
     let Some(root) = root_of(text) else {
-        return masked_text(known, &without_values(text));
+        return masked_but_names(known, &without_values(text));
     };
     let mut splices: Vec<(usize, usize, String)> = Vec::new();
     if let Some(url) = at(&root, URL)
@@ -759,7 +772,25 @@ pub(super) fn masked_file(known: &Known, text: &str) -> String {
         copied = end;
     }
     out.push_str(&text[copied..]);
-    masked_text(known, &out)
+    masked_but_names(known, &out)
+}
+
+/// A file's text masked, but not a name in it that is the same word as a known value.
+fn masked_but_names(known: &Known, text: &str) -> String {
+    let mut ranges = known.ranges(text);
+    ranges.retain(|(from, to)| !is_name(text, *from, *to));
+    ranges.extend(hidden_text(&Known::default(), text));
+    covered(text, 0, text.len(), &apart(ranges))
+}
+
+/// Whether `from..to` is the whole of a `key: name`, or the name of a line `name: value`.
+fn is_name(text: &str, from: usize, to: usize) -> bool {
+    let start = text[..from].rfind('\n').map_or(0, |end| end + 1);
+    let before = text[start..from].trim_end_matches(['"', '\'']).trim_matches([' ', '-']);
+    let after = text[to..].trim_start_matches(['"', '\'']);
+    let ends = after.is_empty() || after.starts_with(['\n', '\r']);
+    (before == "key:" && ends)
+        || (before.is_empty() && [": ", ":\n", ":\r"].iter().any(|colon| after.starts_with(colon)))
 }
 
 /// A text that does not parse says nothing about its parameters, headers and auth, so none of their
@@ -831,10 +862,7 @@ pub(super) fn refuse_unnamed_login(plan: &Value) -> Result<(), Refusal> {
     let server = url.split_once(SCHEME_END).map_or(url, |(_, rest)| rest);
     let server = server.split(['/', '?', '#']).next().unwrap_or_default();
     if decoded(server).contains('@') || !logins(url, Shape::Url).is_empty() {
-        return Err(
-            Refusal::new("a url with a login needs a `name`")
-                .with_details(vec!["give it a `name`".to_owned()]),
-        );
+        return Err(Refusal::new("a url with a login needs a `name`"));
     }
     Ok(())
 }
@@ -842,7 +870,7 @@ pub(super) fn refuse_unnamed_login(plan: &Value) -> Result<(), Refusal> {
 fn not_restored(why: String) -> Refusal {
     Refusal::new(MASK_BACK).with_details(vec![
         why,
-        "leave a line with ••••••, and the name it belongs to, as they were, or write a {{variable}}".to_owned(),
+        "change it with `edit_tab`, which keeps every value it does not touch, or write a {{variable}}".to_owned(),
     ])
 }
 
@@ -850,13 +878,72 @@ fn line_at(text: &str, at: usize) -> usize {
     text[..at].matches('\n').count() + 1
 }
 
-/// `sent` with each masked value of `original` as the file has it: a header, a parameter or a login by
-/// the part it is in and its name, and a url by its line. Anything else would be a guess, and is refused.
+/// Where each top-level key of `text` begins and what belongs to it ends.
+fn blocks(text: &str, root: &Node) -> Vec<(String, usize, usize)> {
+    let Kind::Map { pairs, .. } = &root.kind else {
+        return Vec::new();
+    };
+    let starts: Vec<usize> = pairs.iter().map(|(key, _)| key.start).collect();
+    // `{ url: …, headers: … }` is one line, which has no blocks.
+    if starts.iter().any(|start| *start > 0 && !text[..*start].ends_with('\n')) {
+        return Vec::new();
+    }
+    let ends = starts.iter().skip(1).copied().chain([text.len()]);
+    pairs
+        .iter()
+        .zip(starts.iter().zip(ends))
+        .map(|((key, _), (start, end))| (scalar(key).unwrap_or_default(), *start, end))
+        .collect()
+}
+
+/// `sent` with every top-level block that is exactly as an agent read it as `original` has it.
+fn with_blocks(known: &Known, sent: &str, original: &str) -> String {
+    let shown = masked_file(known, original);
+    let (Some(to), Some(read), Some(from)) = (root_of(sent), root_of(&shown), root_of(original)) else {
+        return sent.to_owned();
+    };
+    let (read, from) = (blocks(&shown, &read), blocks(original, &from));
+    let newlines = |text: &str| text[text.trim_end().len()..].matches('\n').count();
+    let mut out = String::with_capacity(original.len());
+    let mut copied = 0;
+    for (key, start, end) in blocks(sent, &to) {
+        let block = &sent[start..end];
+        let Some(((_, seen, seen_end), (_, real, real_end))) = read
+            .iter()
+            .zip(&from)
+            .find(|((read, ..), (from, ..))| *read == key && *from == key)
+        else {
+            continue;
+        };
+        let (seen, real) = (&shown[*seen..*seen_end], &original[*real..*real_end]);
+        if !has_mask(block) || !block.trim_end().lines().eq(seen.trim_end().lines()) {
+            continue;
+        }
+        out.push_str(&sent[copied..start]);
+        if sent.contains('\r') {
+            out.push_str(real.trim_end());
+        } else {
+            out.push_str(&real.trim_end().replace("\r\n", "\n"));
+        }
+        // `masked_file` kept the count of lines with empty ones, which the value takes again.
+        let tail = &block[block.trim_end().len()..];
+        let empty = newlines(seen).saturating_sub(newlines(real));
+        copied = end - tail.len() + (tail.len() - tail.trim_start_matches('\n').len()).min(empty);
+    }
+    out.push_str(&sent[copied..]);
+    out
+}
+
+/// `sent` with each masked value of `original` as the file has it. A top-level block that is as it was
+/// read goes back whole. In a changed one, a header, a parameter or a login goes by the part it is in and
+/// its name, when all the values there are one, and a url by its line. Anything else would be a guess,
+/// and is refused.
 pub(super) fn restored(known: &Known, sent: &str, original: &str) -> Result<String, Refusal> {
     if !has_mask(sent) {
         return Ok(sent.to_owned());
     }
-    let (Some(to), Some(from)) = (root_of(sent), root_of(original)) else {
+    let whole = with_blocks(known, sent, original);
+    let (Some(to), Some(from)) = (root_of(&whole), root_of(original)) else {
         return Err(not_restored(
             "the text, or the request as it is now, is not valid YAML".to_owned(),
         ));
@@ -865,15 +952,8 @@ pub(super) fn restored(known: &Known, sent: &str, original: &str) -> Result<Stri
     credentials(&to, &mut masked);
     credentials(&from, &mut values);
     masked.sort_by_key(|credential| credential.value.start);
-    values.sort_by_key(|credential| credential.value.start);
     masked.dedup_by_key(|credential| credential.value.start);
-    values.dedup_by_key(|credential| credential.value.start);
-    let alike = |all: &[Credential<'_>], one: &Credential<'_>| -> Vec<(usize, usize)> {
-        all.iter()
-            .filter(|other| other.part == one.part && other.name == one.name)
-            .map(|other| (other.value.start, other.value.end))
-            .collect()
-    };
+    values.retain(|credential| scalar(credential.value).is_none_or(|value| !is_open_header(&value)));
     let mut out = String::with_capacity(original.len());
     let mut copied = 0;
     for credential in &masked {
@@ -881,36 +961,25 @@ pub(super) fn restored(known: &Known, sent: &str, original: &str) -> Result<Stri
         if !scalar(value).is_some_and(|value| value == MASK) {
             continue;
         }
-        // A name that is there twice is told apart by its place among them.
-        let (here, there) = (alike(&masked, credential), alike(&values, credential));
-        let first = there.first().map(|(from, to)| &original[*from..*to]);
-        let same = there.iter().all(|(from, to)| Some(&original[*from..*to]) == first);
-        let place = here
+        let refusal = |why: &str| not_restored(format!("line {}: {why}", line_at(&whole, value.start)));
+        let mut alike = values
             .iter()
-            .position(|(from, _)| *from == value.start)
-            .unwrap_or_default();
-        let source = if same {
-            first
-        } else {
-            there
-                .get(place)
-                .filter(|_| here.len() == there.len())
-                .map(|(from, to)| &original[*from..*to])
-        };
-        let source = source.ok_or_else(|| {
-            not_restored(format!(
-                "line {}: the request has no such value under this name",
-                line_at(sent, value.start)
-            ))
-        })?;
-        out.push_str(&sent[copied..value.start]);
+            .filter(|other| other.part == credential.part && other.name == credential.name)
+            .map(|other| &original[other.value.start..other.value.end]);
+        let source = alike
+            .next()
+            .ok_or_else(|| refusal("the request has no such value under this name"))?;
+        if alike.any(|other| other != source) {
+            return Err(refusal("the request has several values under this name"));
+        }
+        out.push_str(&whole[copied..value.start]);
         out.push_str(source);
         // As `masked_file` kept the count of lines.
         let kept = source.matches('\n').count();
-        let rest = &sent[value.end..];
+        let rest = &whole[value.end..];
         copied = value.end + (rest.len() - rest.trim_start_matches('\n').len()).min(kept);
     }
-    out.push_str(&sent[copied..]);
+    out.push_str(&whole[copied..]);
     let out = with_lines(known, &out, original)?;
     still_masked(known, sent, &out)?;
     Ok(out)
@@ -918,7 +987,7 @@ pub(super) fn restored(known: &Known, sent: &str, original: &str) -> Result<Stri
 
 /// `text` with each line that still holds the mask as `original` has it: a url, or a value that shows
 /// masked because preman sent it as a credential elsewhere. The line of a credential is none of them,
-/// for it goes back by its name alone.
+/// for it goes back by its name alone, and neither is one that does not say whose value it holds.
 fn with_lines(known: &Known, text: &str, original: &str) -> Result<String, Refusal> {
     if !has_mask(text) {
         return Ok(text.to_owned());
@@ -930,38 +999,34 @@ fn with_lines(known: &Known, text: &str, original: &str) -> Result<String, Refus
     }
     let named: Vec<usize> = named.iter().map(|one| line_at(original, one.value.start)).collect();
     let shown = masked_file(known, original);
-    let mut lines: HashMap<(&str, &str), Option<&str>> = HashMap::new();
-    let mut above = "";
+    let mut lines: HashMap<&str, Option<&str>> = HashMap::new();
     for (number, (line, value)) in (1..).zip(shown.lines().zip(original.lines())) {
         let (line, value) = (line.trim(), value.trim());
-        if has_mask(line) && !named.contains(&number) {
-            let kept = lines.entry(place(above, line)).or_insert(Some(value));
+        if has_mask(line) && !named.contains(&number) && !is_bare(line) {
+            let kept = lines.entry(line).or_insert(Some(value));
             // Two values that show alike cannot be told apart.
             *kept = kept.filter(|kept| *kept == value);
         }
-        above = line;
     }
     let mut out = String::with_capacity(text.len());
-    let mut above = "";
     for (index, line) in text.split_inclusive('\n').enumerate() {
         let bare = line.trim();
         if has_mask(bare) {
-            let value = lines.get(&place(above, bare)).copied().flatten();
+            let value = lines.get(bare).copied().flatten();
             let value = value.ok_or_else(|| not_restored(format!("line {} is not as it was read", index + 1)))?;
             out.push_str(&line.replacen(bare, value, 1));
         } else {
             out.push_str(line);
         }
-        above = bare;
     }
     Ok(out)
 }
 
-/// What tells a masked line from others: itself, and for `value: "••••••"` the line above, which names it.
-fn place<'a>(above: &'a str, line: &'a str) -> (&'a str, &'a str) {
-    let value = line.trim_start_matches(['-', ' ']).strip_prefix("value:");
-    let is_bare = value.is_some_and(|value| is_open(value.trim().trim_matches(['"', '\''])));
-    (if is_bare { above } else { "" }, line)
+/// Whether a masked line is only a value, as in `value: "••••••"`: another line names it.
+fn is_bare(line: &str) -> bool {
+    let value = line.trim_start_matches(['-', ' ']);
+    let value = value.strip_prefix("value:").unwrap_or(value);
+    is_open(value.trim().trim_matches(['"', '\'']))
 }
 
 /// Refuses a text whose masked lines would not be masked any more, such as one that renames
@@ -976,7 +1041,7 @@ fn still_masked(known: &Known, shown: &str, text: &str) -> Result<(), Refusal> {
         if line.contains(MASK) && bare(line) != bare(after) {
             return Err(Refusal::new(MASK_BACK).with_details(vec![
                 format!("line {} would show it", index + 1),
-                "keep the parameter's name, or write a {{variable}} for its value".to_owned(),
+                "keep its name, change the rest with `edit_tab`, or write a {{variable}} for its value".to_owned(),
             ]));
         }
     }

@@ -2,7 +2,7 @@
 //! or a failed test repeats them under any name and in any shape, which the rules on names in
 //! `headers` and `secrets` cannot all know. They are kept in memory only.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Mutex, PoisonError};
 
 use base64::Engine as _;
@@ -12,12 +12,22 @@ use serde_json::{Value, json};
 use super::headers::{AUTH_SCHEMES, is_open};
 use super::secrets::{covered, decoded, hidden_text, mask_fields};
 
-/// Values kept; the oldest go first.
+/// Spellings kept, of which one credential has several; the oldest go first.
 const KEPT: usize = 256;
 /// A shorter value is a part of ordinary words, and hiding it everywhere would eat them.
 const SHORTEST: usize = 8;
 /// The longest value looked for, and so how much more of a text is read before it is cut.
 pub(super) const LONGEST: usize = 8 * 1024;
+/// Placeholders and plain words that are sent as a credential by mistake or on a developer's machine.
+const COMMON: [&str; 7] = [
+    "password",
+    "undefined",
+    "localhost",
+    "anonymous",
+    "username",
+    "changeme",
+    "accepted",
+];
 const COOKIES: [&str; 2] = ["cookie", "set-cookie"];
 
 /// A name and the value under it.
@@ -44,6 +54,19 @@ impl Known {
                 kept.push_back(form);
             }
         }
+    }
+
+    /// These and all of `found`, for one answer: a long one may hold more than are kept.
+    pub(super) fn with(&self, found: &[Found]) -> Self {
+        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut seen: HashSet<String> = kept.iter().cloned().collect();
+        let mut all = kept.clone();
+        for form in found.iter().flat_map(|(name, value)| forms(name, value)) {
+            if seen.insert(form.clone()) {
+                all.push_back(form);
+            }
+        }
+        Self(Mutex::new(all))
     }
 
     /// Where the kept values are in `text`.
@@ -94,7 +117,8 @@ fn forms(name: &str, value: &str) -> Vec<String> {
     for part in parts {
         let written = json!(part).to_string();
         for form in [written[1..written.len() - 1].to_owned(), percent_encoded(&part), part] {
-            if (SHORTEST..=LONGEST).contains(&form.len()) && !is_open(&form) && !forms.contains(&form) {
+            let is_common = COMMON.iter().any(|word| form.eq_ignore_ascii_case(word));
+            if (SHORTEST..=LONGEST).contains(&form.len()) && !is_common && !is_open(&form) && !forms.contains(&form) {
                 forms.push(form);
             }
         }
@@ -147,6 +171,11 @@ mod tests {
         known.learn(&json!({ "headers": [["X-Token", "test"]] }));
 
         assert_eq!(known.clip("the latest test", 1024).0, "the latest test");
+        known.learn(&json!({ "headers": [
+            ["Authorization", "Basic YWRtaW46cGFzc3dvcmQ="], ["X-Token", "Bearer undefined"], ["Cookie", "host=localhost"],
+        ] }));
+        let text = "password is undefined at localhost";
+        assert_eq!(known.clip(text, 1024).0, text);
     }
 
     #[test]

@@ -30,7 +30,7 @@ use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::headers::is_hidden;
+use super::headers::is_hidden_variable;
 use super::known::LONGEST;
 use super::runs::BODY_TEXT_BYTES;
 use super::secrets;
@@ -1796,7 +1796,6 @@ pub(super) fn waited(shared: &Shared, root: &str, run_id: &str, wait_seconds: Op
     Ok(summary)
 }
 
-/// The draft an agent left for `node_id` (record 100), new or an edit of a file.
 /// `text` with each mask replaced by the value of the request it was read from: its draft, else its file.
 /// Where the open tab has unsaved changes that give another text, the agent may have read those.
 fn unmasked(shared: &Shared, root: &str, node_id: &str, text: &str) -> Result<String, Refusal> {
@@ -1820,6 +1819,7 @@ fn unmasked(shared: &Shared, root: &str, node_id: &str, text: &str) -> Result<St
     whole
 }
 
+/// The draft an agent left for `node_id` (record 100), new or an edit of a file.
 pub(super) fn draft_of(shared: &Shared, root: &str, node_id: &str) -> Option<ScratchItem> {
     shared.backend.scratch()?.get(root, node_id)
 }
@@ -2059,7 +2059,7 @@ fn mask(view: &mut Value) {
             .filter_map(Value::as_object_mut)
         {
             for (key, value) in values.iter_mut() {
-                if is_hidden(key) {
+                if is_hidden_variable(key) {
                     *value = json!(MASK);
                 }
             }
@@ -2067,7 +2067,7 @@ fn mask(view: &mut Value) {
     }
     if let Some(bindings) = view.get_mut("bindings").and_then(Value::as_array_mut) {
         for binding in bindings {
-            if binding["key"].as_str().is_some_and(is_hidden) {
+            if binding["key"].as_str().is_some_and(is_hidden_variable) {
                 binding["value"] = json!(MASK);
             }
         }
@@ -2082,12 +2082,20 @@ mod tests {
     fn given_secret_looking_keys_when_masked_then_only_they_are_hidden() {
         let mut view = json!({
             "layers": [{ "values": { "baseUrl": "http://x", "accessToken": "abc" } }],
-            "bindings": [{ "key": "API_KEY", "value": "k" }, { "key": "host", "value": "h" }],
+            "bindings": [
+                { "key": "API_KEY", "value": "k" },
+                { "key": "host", "value": "h" },
+                { "key": "RATELIMIT_SECRET", "value": "k" },
+                { "key": "FB_PAGE_TOKEN", "value": "k" },
+                { "key": "PAGE_TOKEN", "value": "k" },
+            ],
         });
         mask(&mut view);
         assert_eq!(view["layers"][0]["values"]["baseUrl"], "http://x");
         assert_eq!(view["layers"][0]["values"]["accessToken"], MASK);
-        assert_eq!(view["bindings"][0]["value"], MASK);
+        for secret in [0, 2, 3, 4] {
+            assert_eq!(view["bindings"][secret]["value"], MASK, "{secret}");
+        }
         assert_eq!(view["bindings"][1]["value"], "h");
     }
 

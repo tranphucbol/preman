@@ -269,6 +269,8 @@ impl Collected {
             let Some(entry) = requests.last_mut() else {
                 continue;
             };
+            // A long run may have pushed out what this request sent, and its body is cut below.
+            learn(known, event);
             describe(entry, event, known);
         }
         let mut summary = Map::new();

@@ -12,7 +12,7 @@ use protocol::history::{FlowPacket, MASK};
 use protocol::{RunEvent, TestStatus};
 use serde_json::{Map, Value, json};
 
-use super::headers::is_hidden;
+use super::headers::{is_hidden, is_hidden_variable};
 use super::known::{Known, LONGEST};
 
 /// How much of a packet an answer carries.
@@ -129,8 +129,8 @@ pub fn mask_json_text(text: &str) -> String {
     masked
 }
 
-/// A JSON value with every value under a credential-looking key masked, at any depth.
-fn mask_value(value: &mut Value) {
+/// A flow's inputs with every value under a credential-looking key masked, at any depth.
+fn mask_inputs(value: &mut Value) {
     match value {
         Value::Object(map) => {
             for (key, inner) in map.iter_mut() {
@@ -138,14 +138,14 @@ fn mask_value(value: &mut Value) {
                     Value::Array(items) => !items.iter().any(|item| item.is_object() || item.is_array()),
                     inner => !inner.is_object(),
                 };
-                if is_hidden(key) && of_values(inner) {
+                if is_hidden_variable(key) && of_values(inner) {
                     *inner = json!(MASK);
                 } else {
-                    mask_value(inner);
+                    mask_inputs(inner);
                 }
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(mask_value),
+        Value::Array(items) => items.iter_mut().for_each(mask_inputs),
         _ => {}
     }
 }
@@ -261,7 +261,7 @@ pub fn summary(events: &[FlowEnvelope], packets: &[FlowPacket], titles: &Titles,
                     answer.insert("environment".into(), json!(environment));
                 }
                 let mut inputs = inputs.clone();
-                mask_value(&mut inputs);
+                mask_inputs(&mut inputs);
                 answer.insert("inputs".into(), inputs);
             }
             FlowEvent::FiringStart { node, firing, .. } => {
@@ -298,7 +298,7 @@ pub fn summary(events: &[FlowEnvelope], packets: &[FlowPacket], titles: &Titles,
                         .iter()
                         .map(|value| {
                             let shown = value.value.as_ref().map(|packet| {
-                                if is_hidden(&value.name) {
+                                if is_hidden_variable(&value.name) {
                                     json!(MASK)
                                 } else {
                                     json!(clip(known, &packet.preview, PACKET_PREVIEW_BYTES).0)

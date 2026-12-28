@@ -29,24 +29,60 @@ const TEMPLATE_BYTES: usize = 1024;
 /// Deeper JSON is not looked into, so that a body cannot use up the stack.
 const MAX_DEPTH: usize = 64;
 
-/// Whether a header, a variable or a field names a credential, as an agent is answered: `is_secret`,
-/// however the words are joined. `is_secret` itself also decides what the history file keeps.
+/// Names of headers, parameters and fields that hold one of the words and no credential, joined.
+const HARMLESS: [&str; 13] = [
+    "accesscontrolallowcredentials",
+    "accesscontrolallowprivatenetwork",
+    "accesscontrolrequestprivatenetwork",
+    "maxtokens",
+    "maxinputtokens",
+    "maxoutputtokens",
+    "maxcompletiontokens",
+    "maxnewtokens",
+    "pagetoken",
+    "nextpagetoken",
+    "prevpagetoken",
+    "previouspagetoken",
+    "isprivate",
+];
+const RATE_LIMIT: &str = "ratelimit";
+/// All the words a header that counts a rate limit is made of, such as `x-ratelimit-remaining-tokens`.
+const COUNTER_WORDS: [&str; 14] = [
+    "x",
+    "anthropic",
+    RATE_LIMIT,
+    "remaining",
+    "limit",
+    "reset",
+    "input",
+    "output",
+    "requests",
+    "tokens",
+    "second",
+    "minute",
+    "hour",
+    "day",
+];
+
+/// Whether a header or a field names a credential, as an agent is answered.
 pub(super) fn is_hidden(name: &str) -> bool {
-    let joined = joined(name);
-    (is_secret(name) || is_secret(&joined)) && !is_harmless(name, &joined)
+    is_hidden_variable(name) && !HARMLESS.contains(&joined(name).as_str()) && !is_counter(name)
+}
+
+/// The same for a variable, whose name anybody may choose: `is_secret`, however the words are joined.
+/// `is_secret` itself also decides what the history file keeps.
+pub(super) fn is_hidden_variable(name: &str) -> bool {
+    is_secret(name) || is_secret(&joined(name))
+}
+
+fn is_counter(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let mut words = name.split('-');
+    name.contains(RATE_LIMIT) && words.all(|word| COUNTER_WORDS.contains(&word))
 }
 
 fn joined(name: &str) -> String {
     name.replace(['-', '_'], "").to_ascii_lowercase()
-}
-
-/// Names that hold one of the words and no credential.
-fn is_harmless(name: &str, joined: &str) -> bool {
-    name.to_ascii_lowercase().starts_with("access-control-")
-        || joined.contains("ratelimit")
-        || (joined.starts_with("max") && joined.ends_with("tokens"))
-        || joined.ends_with("pagetoken")
-        || joined == "isprivate"
 }
 
 /// Whether a text that says `name: value` shows a header. A word such as `token` says too little.
@@ -499,7 +535,7 @@ pub(super) fn in_json(text: &str) -> Vec<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{in_lines, is_hidden, is_hidden_param};
+    use super::{in_lines, is_hidden, is_hidden_param, is_hidden_variable};
 
     #[test]
     fn given_a_name_when_asked_then_hyphens_and_underscores_do_not_decide() {
@@ -531,6 +567,19 @@ mod tests {
         ] {
             assert!(!is_hidden(name) && !is_hidden_param(name), "{name}");
         }
+        for name in [
+            "RATELIMIT_SECRET",
+            "UPSTASH_RATELIMIT_TOKEN",
+            "x-ratelimit-api-key",
+            "ratelimit-token",
+            "FB_PAGE_TOKEN",
+            "max_secret_tokens",
+            "Access-Control-Token",
+        ] {
+            assert!(is_hidden(name) && is_hidden_param(name), "{name}");
+        }
+        // Whoever named a variable meant something else by it than a protocol does.
+        assert!(is_hidden_variable("PAGE_TOKEN") && is_hidden_variable("max_tokens"));
         assert!(!is_hidden_param("design") && !is_hidden_param("signature_version") && !is_hidden_param("code"));
     }
 

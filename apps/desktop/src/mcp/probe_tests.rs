@@ -431,3 +431,115 @@ fn given_a_tool_that_panics_with_a_credential_when_answered_then_it_does_not_sho
     let error = answer.err().unwrap().message.into_owned();
     assert!(!error.contains("s3cr3t") && error.contains(MASK), "{error}");
 }
+
+#[test]
+fn given_a_variable_with_a_secret_name_when_read_then_no_exception_shows_it() {
+    let serving = serving_with(&simple("http://a.test", ""));
+    for name in ["RATELIMIT_SECRET", "FB_PAGE_TOKEN", "PAGE_TOKEN"] {
+        asked(
+            &serving,
+            "set_variable",
+            json!({ "scope": "environment", "environment": "QC", "key": name, "value": "k3pt-value" }),
+        );
+    }
+
+    let read = asked(&serving, "get_variables", json!({ "environment": "QC" }));
+
+    let text = read.to_string();
+    assert!(
+        !text.contains("k3pt-value") && text.contains("RATELIMIT_SECRET"),
+        "{text}"
+    );
+}
+
+#[test]
+fn given_one_name_with_two_values_when_their_block_changed_then_it_is_refused_and_edit_tab_named() {
+    let two = "headers:\n  - key: Authorization\n    value: AAA\n    description: dev\n  - key: Authorization\n    value: BBB\n    description: prod\n    disabled: true\nmethod: GET\n";
+    let row = |more: &str| format!("  - key: Authorization\n    value: \"••••••\"\n    description: {more}\n");
+    let (dev, prod) = (row("dev"), row("prod\n    disabled: true"));
+    let kafka = "$kind: kafka-request\nmessages:\n  - topic: a\n    headers:\n      - key: token\n        value: AAA\n  - topic: b\n    headers:\n      - key: token\n        value: BBB\n";
+    let swapped = file_of(kafka)
+        .replace("topic: a", "topic: z")
+        .replace("topic: b", "topic: a")
+        .replace("topic: z", "topic: b");
+
+    for (text, original) in [
+        (format!("headers:\n{prod}{dev}method: GET\n"), two),
+        (format!("headers:\n{prod}method: GET\n"), two),
+        (format!("headers:\n{dev}{prod}{dev}method: GET\n"), two),
+        (swapped, kafka),
+    ] {
+        let refusal = restored(&Known::default(), &text, original).err().unwrap();
+        assert!(refusal.details.concat().contains("edit_tab"), "{text}");
+    }
+    // The block is as it was, whatever changed around it.
+    let around = |text: &str| format!("description: new\n{}", text.replace("GET", "POST"));
+    assert_eq!(written(&around(&file_of(two)), two).unwrap(), around(two));
+}
+
+#[test]
+fn given_a_known_value_in_rows_that_changed_when_written_back_then_it_is_refused() {
+    let known = Known::default();
+    known.learn(&json!({ "headers": [["X-Token", "known-one"], ["X-Token", "known-two"]] }));
+    let file = "headers:\n  - value: known-one\n    key: X-A\n  - value: known-two\n    key: X-B\nmethod: GET\n";
+    let shown = masked_file(&known, file);
+    let swapped = shown
+        .replace("X-A", "Z")
+        .replace("X-B", "X-A")
+        .replace("key: Z", "key: X-B");
+
+    assert_eq!(restored(&known, &shown, file).ok().unwrap(), file);
+    assert!(restored(&known, &swapped, file).is_err());
+}
+
+#[test]
+fn given_a_url_with_a_token_when_its_page_changed_then_the_refusal_names_edit_tab() {
+    let file = "url: https://a.test/v1?token=AAA&page=2\nmethod: GET\n";
+    let text = file_of(file).replace("page=2", "page=3");
+
+    let refusal = restored(&Known::default(), &text, file).err().unwrap();
+
+    assert!(refusal.details.concat().contains("edit_tab"));
+}
+
+#[test]
+fn given_an_answer_with_more_credentials_than_are_kept_when_masked_then_none_shows() {
+    let known = Known::default();
+    let token = |index: usize| format!("s3cr3t-value-{index:04}");
+    let requests: Vec<Value> = (0..400)
+        .map(|index| {
+            json!({
+                "sent": { "url": "http://a.test/", "headers": [["Authorization", format!("Bearer {}", token(index))]] },
+                "headers": [["Set-Cookie", format!("sid=cookie-{index:06}; Path=/")]],
+                "body": { "text": format!("{{\"seen\":\"{}\"}}", token(index)) },
+            })
+        })
+        .collect();
+    let mut answer = json!({ "requests": requests });
+
+    mask_answer(&known, &mut answer);
+
+    assert!(!answer.to_string().contains("s3cr3t"));
+}
+
+#[test]
+fn given_a_name_that_is_the_same_word_as_a_credential_when_masked_then_the_name_stays() {
+    let known = Known::default();
+    known.learn(&json!({ "headers": [["X-Token", "customer"], ["X-Token", "supplier"]] }));
+    let file = "headers:\n  - key: customer\n    value: a\nvariables:\n  customer: b\ndescription: customer\n";
+
+    let shown = masked_file(&known, file);
+    assert_eq!(shown, file.replace("description: customer", "description: ••••••"));
+    let mut answer = json!({
+        "values": { "customer": 1, "supplier": 2 },
+        "rows": [{ "key": "customer", "value": "customer" }],
+        "https://a.test/?token=AAA": 1,
+        "https://a.test/?token=BBB": 2,
+    });
+    mask_answer(&known, &mut answer);
+    assert_eq!(answer["values"], json!({ "customer": 1, "supplier": 2 }));
+    assert_eq!(answer["rows"], json!([{ "key": "customer", "value": MASK }]));
+    let text = answer.to_string();
+    assert!(!text.contains("AAA") && !text.contains("BBB"), "{text}");
+    assert_eq!(answer.as_object().unwrap().len(), 4, "{text}");
+}

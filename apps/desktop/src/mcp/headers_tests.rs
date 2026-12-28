@@ -314,7 +314,7 @@ fn given_a_token_in_what_an_agent_creates_when_answered_then_it_is_not_repeated(
         json!({ "command": command, "into": "admin" }),
     );
     assert!(
-        unnamed.contains("give it a `name`") && !unnamed.contains(SECRET),
+        unnamed.contains("a url with a login needs a `name`") && !unnamed.contains(SECRET),
         "{unnamed}"
     );
     let imported = asked(
