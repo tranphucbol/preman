@@ -693,6 +693,34 @@ impl SessionStore {
         });
     }
 
+    /// A rename or a move of a request or a group. An open request with an unsaved message goes
+    /// along, and its connection with it.
+    pub fn relocate(self, workspace: WorkspaceStore, ops: Vec<MutateOp>) {
+        let from = ops.iter().find_map(|op| match op {
+            MutateOp::Rename { target_id, .. } | MutateOp::Move { target_id, .. } => Some(target_id.clone()),
+            _ => None,
+        });
+        spawn_forever(async move {
+            editor::flush();
+            dom::sleep(0).await;
+            match (from, apply(ops).await) {
+                (Some(from), Ok(Some(to))) => self.follow_messages(workspace, &from, &to),
+                (_, Ok(_)) => {}
+                (_, Err(error)) => self.fail(error),
+            }
+        });
+    }
+
+    fn follow_messages(mut self, workspace: WorkspaceStore, from: &str, to: &str) {
+        let mut moved = workspace.tabs.peek().moved_with_messages(from, to);
+        // An agent's draft is kept under the old id, and its tab with it.
+        moved.retain(|pair| workspace.draft(&pair.from).is_none());
+        for pair in &moved {
+            self.runs.write().rekey(&pair.from, &pair.to);
+        }
+        workspace.moved(&moved);
+    }
+
     /// One mutation, its refusal on the failure banner; whether it was carried out.
     pub async fn mutated(self, op: MutateOp) -> bool {
         match apply(vec![op]).await {
@@ -1034,7 +1062,15 @@ pub(crate) fn load(workspace: WorkspaceStore, node_id: String) {
         match answer {
             Ok(document) => {
                 let mut tabs = tabs.write();
+                // A YAML draft that moved with its request was typed over the text of before.
+                let behind = tabs.get(&node_id).is_some_and(|tab| {
+                    tab.text.as_ref().is_some_and(|draft| *draft != document.text)
+                        && tab.saved.as_ref().is_some_and(|was| was.text != document.text)
+                });
                 tabs.loaded(document);
+                if behind {
+                    tabs.conflict(&node_id);
+                }
                 // An agent's draft shows over the file as unsaved work: Save writes it, the file
                 // stays as it was until then (record 100).
                 if let Some(item) = workspace.draft(&node_id)

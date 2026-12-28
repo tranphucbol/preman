@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
-use protocol::{CatalogNode, CatalogNodeKind, Intent, MutateOp, RequestKind};
+use protocol::{CatalogNode, CatalogNodeKind, MutateOp, RequestKind};
 use wasm_bindgen::JsCast;
 
 use crate::agent_window::{AgentsStore, held};
@@ -578,10 +578,11 @@ fn perform(store: WorkspaceStore, session: SessionStore, action: Action, node: &
                 "Rename",
                 node.name.clone(),
                 move |name| {
-                    session.mutate(MutateOp::Rename {
+                    let op = MutateOp::Rename {
                         target_id: node_id.clone(),
                         name,
-                    });
+                    };
+                    session.relocate(store, vec![op]);
                 },
             );
         }
@@ -1237,7 +1238,7 @@ fn TreeView() -> Element {
                         if let Some(parent) = destination(&ops) {
                             store.expand(parent);
                         }
-                        store.intent(Intent::Apply { ops });
+                        session.relocate(store, ops);
                     }
                 },
                 onpointerleave: move |_| drag.set(None),

@@ -8,9 +8,8 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 use protocol::connection::ConnectionPlace;
 use protocol::scratch::{self, ScratchItem, ScratchList};
-use protocol::{Catalog, CatalogNode, GitFileStatus, GitStatus, Intent, SnapshotEnvironment};
+use protocol::{Catalog, CatalogNode, GitFileStatus, GitStatus, SnapshotEnvironment};
 
-use crate::bridge;
 use crate::model::connection::Tested;
 use crate::model::git::{self, GitDecoration};
 use crate::model::tabs::Tabs;
@@ -237,10 +236,5 @@ impl WorkspaceStore {
     /// Closes a tab without asking; the strip asks first for a dirty one.
     pub fn close(mut self, id: &str) {
         self.tabs.write().close(id);
-    }
-
-    /// Hands what needs an engine to the shell, which logs it this round.
-    pub fn intent(self, intent: Intent) {
-        bridge::intent(intent);
     }
 }

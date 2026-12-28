@@ -483,6 +483,24 @@ impl Tabs {
         true
     }
 
+    /// What renaming or moving `from` to `to` does to the tabs of a request with an unsaved message:
+    /// under its old id a save would look for messages that are not there any more.
+    pub fn moved_with_messages(&self, from: &str, to: &str) -> Vec<protocol::Moved> {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.messages.dirty())
+            .filter_map(|tab| {
+                let rest = tab.node_id.strip_prefix(from)?;
+                let node = format!("{to}{rest}");
+                let inside = rest.is_empty() || rest.starts_with('/');
+                (inside && self.find(&node).is_none()).then(|| protocol::Moved {
+                    from: tab.node_id.clone(),
+                    to: node,
+                })
+            })
+            .collect()
+    }
+
     pub fn retitle(&mut self, node_id: &str, title: String) {
         self.update(node_id, |tab| tab.title = title);
     }
@@ -764,6 +782,26 @@ mod tests {
             }],
             problems: Vec::new(),
         }
+    }
+
+    #[test]
+    fn given_an_unsaved_message_when_its_group_is_renamed_then_only_that_tab_goes_along() {
+        let mut tabs = Tabs::default();
+        for id in ["shop/a", "shop/in/b", "shopping/c"] {
+            tabs.open(&request(id, "shop", 1.0, 1));
+        }
+        assert!(tabs.moved_with_messages("shop", "store").is_empty());
+        typed_message(&mut tabs, "shop/in/b");
+        typed_message(&mut tabs, "shopping/c");
+        let moved = tabs.moved_with_messages("shop", "store");
+        assert_eq!(moved.len(), 1);
+        assert_eq!(
+            (moved[0].from.as_str(), moved[0].to.as_str()),
+            ("shop/in/b", "store/in/b")
+        );
+        assert_eq!(tabs.moved_with_messages("shop/in/b", "b")[0].to, "b");
+        assert!(tabs.rekey(&moved[0].from, &moved[0].to));
+        assert!(tabs.get("store/in/b").unwrap().messages.dirty());
     }
 
     #[test]

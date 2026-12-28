@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -386,6 +386,39 @@ describe("a WebSocket request in the window", () => {
     await expect($("#ask-dialog")).not.toBeExisting();
     await pick("#ws-message", NEW_ROW);
     await expect($(EDITOR)).toHaveText("mine");
+  });
+
+  it("givenAnUnsavedMessageAndAConnection_whenTheirGroupIsRenamed_thenBothGoAlongAndSaveWritesTheMovedFile", async () => {
+    const rename = async (from: string, to: string) => {
+      await rightClick(from);
+      await pickItem("Rename");
+      await $("#ask-name").setValue(to);
+      await $("#ask-submit").click();
+      await expect($("#ask-dialog")).not.toBeExisting();
+    };
+    const moved = MESSAGES.replace("/collections/orders/", "/collections/trades/");
+    const names = readdirSync(MESSAGES).sort();
+    await open("Order Updates");
+    await pickMessage("Subscribe");
+    const before = readFileSync(join(MESSAGES, "Subscribe.message.yaml"), "utf8");
+    await connect();
+    await retype("[7]");
+    await rename("orders", "trades");
+    try {
+      await browser.waitUntil(() => existsSync(moved));
+      await expect($(EDITOR)).toHaveText("[7]");
+      await expect($("#stream-state")).toHaveText("Connected");
+      await browser.pause(SETTLE_MS);
+      await browser.keys([MOD, "s"]);
+      const file = join(moved, "Subscribe.message.yaml");
+      await browser.waitUntil(() => readFileSync(file, "utf8").includes("[7]"));
+      expect(readdirSync(moved).sort()).toEqual(names);
+      await disconnect();
+      writeFileSync(file, before);
+    } finally {
+      await rename("trades", "orders");
+      await browser.waitUntil(() => existsSync(MESSAGES));
+    }
   });
 
   // Last: it leaves the workspace and comes back.

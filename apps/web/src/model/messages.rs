@@ -130,6 +130,10 @@ pub struct Reading {
     writes: u32,
 }
 
+fn file_name(file: &str) -> &str {
+    file.rsplit('/').next().unwrap_or(file)
+}
+
 impl Composer {
     pub fn saved(&self) -> &[SavedMessage] {
         &self.saved
@@ -254,9 +258,41 @@ impl Composer {
         false
     }
 
+    /// The files of a messages folder that moved, with its group or alone, have other paths now.
+    /// What was typed into them goes along, or a save would make each a second time.
+    fn follow_moved(&mut self, now: &[SavedMessage]) {
+        let moved: Vec<(String, String)> = self
+            .saved
+            .iter()
+            .filter(|was| !now.iter().any(|is| is.file == was.file))
+            .filter_map(|was| {
+                let is = now.iter().find(|is| {
+                    is.name == was.name && file_name(&is.file) == file_name(&was.file) && !self.has(&is.file)
+                })?;
+                Some((was.file.clone(), is.file.clone()))
+            })
+            .collect();
+        for (from, to) in moved {
+            if self.picked == Picked::File(from.clone()) {
+                self.pick(&to);
+            }
+            for draft in &mut self.drafts {
+                if draft.file.as_ref() == Some(&from) {
+                    draft.file = Some(to.clone());
+                }
+            }
+            for saved in &mut self.saved {
+                if saved.file == from {
+                    saved.file.clone_from(&to);
+                }
+            }
+        }
+    }
+
     /// The folder as the engine read it. A message with unsaved text that changed on disk is in
     /// conflict.
     pub fn loaded(&mut self, list: SavedMessageList) {
+        self.follow_moved(&list.messages);
         for draft in &mut self.drafts {
             let file = draft.file.as_deref();
             let was = self.saved.iter().find(|m| Some(m.file.as_str()) == file);
@@ -525,6 +561,23 @@ mod tests {
         assert!(!composer.answered(second, list(vec![message("Cancel", "new")])));
         assert!(!composer.answered(first, list(vec![message("Cancel", "old")])));
         assert_eq!(composer.saved()[0].content, "new");
+    }
+
+    #[test]
+    fn given_unsaved_text_when_the_folder_moves_then_it_is_the_moved_files_and_no_second_message() {
+        let mut composer = composer();
+        composer.pick(&file("Cancel"));
+        composer.write(Some(&file("Cancel")), |draft| draft.content = "[1]".to_owned());
+        let moved = |name: &str, content: &str| SavedMessage {
+            file: format!("trades/{}", file(name)),
+            ..message(name, content)
+        };
+        composer.loaded(list(vec![moved("Subscribe", "{}"), moved("Cancel", "[]")]));
+        let unsaved = composer.unsaved();
+        assert_eq!(unsaved.len(), 1);
+        assert_eq!(unsaved[0].file, Some(moved("Cancel", "").file));
+        assert!(composer.is_saved(&unsaved[0]) && !composer.conflicted());
+        assert_eq!(composer.shown(), unsaved[0]);
     }
 
     #[test]
