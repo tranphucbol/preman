@@ -246,6 +246,10 @@ impl Composer {
             },
         };
         change(&mut draft);
+        // The draft moves to the end below, which must not bring another one into view.
+        if let Some(file) = file.filter(|file| self.shown_file() == Some(*file)) {
+            self.pick(file);
+        }
         self.drafts.retain(|draft| draft.file.as_deref() != file);
         self.drafts.push(draft);
         self.drop_unchanged();
@@ -663,6 +667,18 @@ mod tests {
         let subscribe = file("Subscribe");
         assert_eq!(composer.listed(), [(subscribe.as_str(), "Subscribe", JSON)]);
         composer.pick(&subscribe);
+        assert_eq!(composer.shown().content, "[1]");
+    }
+
+    #[test]
+    fn given_two_unsaved_messages_without_a_file_when_one_is_typed_into_then_it_stays_the_one_shown() {
+        let mut composer = Composer::default();
+        let drafts = ["Subscribe", "Cancel"].map(|name| MessageDraft::from(&message(name, "[]")));
+        composer.restore(drafts.to_vec());
+        composer.loaded(list(Vec::new()));
+        composer.write(Some(&file("Subscribe")), |draft| draft.content = "[1]".to_owned());
+        assert_eq!(composer.shown().name, "Subscribe");
+        composer.write(Some(&file("Cancel")), |draft| draft.content = "[2]".to_owned());
         assert_eq!(composer.shown().content, "[1]");
     }
 
