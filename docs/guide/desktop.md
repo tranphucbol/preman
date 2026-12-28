@@ -144,7 +144,9 @@ Right-click a tab, or focus it and press the menu key, for its menu:
    and `↓ received`, newest first. Send on a client or bidirectional stream keeps it open after the
    request's messages: the **Message** tab's **Send message** sends what its editor holds, **End
    streaming** ends your side, and the request bar's **Cancel** ends the call
-   ([Streaming methods](../reference.md#streaming-methods)).
+   ([Streaming methods](../reference.md#streaming-methods)). Closing the tab keeps the stream open.
+   Leaving the workspace ends it: preman ends your side, and cancels the call if the server still
+   keeps it open after five seconds. A server-streaming call runs on.
 8. **Save.** `Cmd+S` writes the request file; until then the chip, the picker and Generate read the
    draft.
 

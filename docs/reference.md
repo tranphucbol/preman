@@ -1120,6 +1120,10 @@ The JSON report of a stream has `messages` (the kept messages), `sent`, `receive
 The desktop app, MCP and flows bound only the wait for the response headers and send no
 `grpc-timeout`, so an open stream lasts until the server ends it or you cancel it.
 
+In the desktop app, a client-streaming or bidirectional stream held open by hand also ends when the
+window leaves the workspace: preman ends your side as **End streaming** does, and cancels the call if
+the server still keeps it open after five seconds. Closing its tab ends nothing.
+
 Ctrl-C during `preman run` cancels the request in flight, for any request, and prints
 `cancelling the request; Ctrl-C again to quit at once`; a second Ctrl-C exits `2` at once. A
 cancelled stream is a finished one: its status is `CANCELLED`, it warns
