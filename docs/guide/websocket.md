@@ -96,8 +96,8 @@ Most servers never close, so a run ends at the first of these:
 preman then closes with 1000 and waits up to a second for the server's answer. After an `error` it closes with 1009,
 1007 or 1002 instead.
 
-A connection opened in the desktop app has none of the `stopAfter` limits: it stays open until you disconnect or the
-server closes. It sends what you send by hand, and not the listed messages.
+A connection opened in the desktop app has none of the `stopAfter` limits: it stays open until you disconnect, the
+server closes, or the window leaves the workspace. It sends what you send by hand, and not the listed messages.
 
 - Every listed message is sent, even when the server has already sent `maxMessages`. What arrives meanwhile is not
   kept.

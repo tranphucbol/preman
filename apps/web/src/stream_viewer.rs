@@ -4,6 +4,7 @@
 //! Virtualized by `VirtualRows`, keyed by the frame's sequence.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use dioxus::prelude::*;
 use protocol::SseFrame;
@@ -42,7 +43,7 @@ const BINARY_PREVIEW: usize = 64;
 pub fn StreamViewer(stream: StreamState, content_type: Option<String>, #[props(default)] grpc: bool) -> Element {
     let mut expanded = use_signal(HashSet::<String>::new);
     // Newest first: the store appends in wire order, reversing is this pane's business.
-    let rows: Vec<SseFrame> = stream.frames.iter().rev().cloned().collect();
+    let rows: Vec<Rc<SseFrame>> = stream.frames.iter().rev().cloned().collect();
     let keys: Vec<String> = rows.iter().map(|frame| frame.seq.to_string()).collect();
     let shown = stream.frames.len() as u64;
     let content_type =
@@ -53,9 +54,9 @@ pub fn StreamViewer(stream: StreamState, content_type: Option<String>, #[props(d
         (false, false) => ("text-ink-faint", CLOSED_LABEL),
     };
     let count = if grpc {
-        message_count_label(shown, stream.total)
+        message_count_label(shown, stream.total, stream.unbroken())
     } else {
-        frame_count_label(shown, stream.total)
+        frame_count_label(shown, stream.total, stream.unbroken())
     };
     let hint = match (stream.open, grpc) {
         (true, true) => GRPC_WAITING_HINT,
@@ -109,7 +110,13 @@ pub fn StreamViewer(stream: StreamState, content_type: Option<String>, #[props(d
 
 /// `talk`: the frame is a message, sent or received, rather than an event.
 #[component]
-pub(crate) fn FrameRow(frame: SseFrame, open: bool, offset: i32, talk: bool, on_toggle: EventHandler<u64>) -> Element {
+pub(crate) fn FrameRow(
+    frame: Rc<SseFrame>,
+    open: bool,
+    offset: i32,
+    talk: bool,
+    on_toggle: EventHandler<u64>,
+) -> Element {
     let seq = frame.seq;
     let caret = format!(
         "shrink-0 transition-transform duration-(--duration-glyph) ease-out text-glyph{}",
@@ -165,7 +172,7 @@ pub(crate) fn FrameRow(frame: SseFrame, open: bool, offset: i32, talk: bool, on_
 }
 
 #[component]
-fn FrameDetail(frame: SseFrame) -> Element {
+fn FrameDetail(frame: Rc<SseFrame>) -> Element {
     let store = use_context::<AppearanceStore>();
     let variant = use_memo(move || store.variant());
     let pretty = frame_pretty(&frame.data);

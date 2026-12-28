@@ -14,6 +14,27 @@ pub use preman_runner::wire::{
     SideRequestRecord, SseFrame, Status, StreamClose, TestResult, TestStatus, Timings,
 };
 
+/// The most text the window holds of one stream, and the most one batch of its frames carries. Two of
+/// the largest messages a WebSocket takes by default, 10 MB each and a third longer in base64, fit:
+/// the one sent and its answer. So do 1,000 messages of 32 KB.
+pub const STREAM_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+/// How many of the oldest frames to let go, so that at most `max` are left and their text fits
+/// [`STREAM_MAX_BYTES`]. `sizes` is each frame's text, newest first; the newest stays at any size.
+pub fn frames_over(sizes: impl ExactSizeIterator<Item = usize>, max: usize) -> usize {
+    let held = sizes.len();
+    let mut bytes = 0_usize;
+    let kept = sizes
+        .take(max)
+        .enumerate()
+        .take_while(|(at, size)| {
+            bytes = bytes.saturating_add(*size);
+            *at == 0 || bytes <= STREAM_MAX_BYTES
+        })
+        .count();
+    held - kept
+}
+
 /// What `run` takes. `environment` absent leaves the choice to the engine; `null` runs with none.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

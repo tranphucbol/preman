@@ -68,6 +68,15 @@ queued, closes with 1000 and lets `afterResponse` run. It is the call that ends 
 `cancel`, which drops the socket and loses the close code and the tests. A message that cannot be sent as its
 format is refused alone, and the connection goes on.
 
+**It ends when the window leaves the workspace.** Nobody could see it or end it there. The engine closes it as
+`Disconnect` does, and cancels it after five seconds if the server has not let go. gRPC streams held open by hand end the
+same way. Closing a tab ends nothing: the request opens again on its conversation.
+
+**The window keeps a conversation by count and by size.** It holds the last 1,000 messages and at most 32 MiB of their
+text, and lets the oldest go first; the newest stays at any size. The size is two of the largest messages preman takes by
+default, one sent and its answer, 10 MB each and a third longer in base64. The shell cuts its batch of at most 500
+messages in 32 ms by the same rule, so a fast burst keeps fewer. The rule is one function for WebSocket, gRPC and SSE.
+
 **Extensions are refused, not ignored.** With `permessage-deflate` agreed, every frame would be one
 preman cannot read.
 

@@ -167,12 +167,14 @@ unsaved message as it is.
 
 **Conversation** lists what was sent and received, newest first, from the row that says `connected` to the one that
 says how it ended. Open a row to read all of it. A binary message opens as **Hex** or **Base64**, and can be copied or
-saved to a file. The list keeps the last 1,000 messages and says how many it let go.
+saved to a file. The list keeps up to the last 1,000 messages, or the last 32 MB of them, and lets the oldest go first.
+It keeps fewer when they arrive very fast. It says how many are not kept.
 
 **A connection you open stays open until you or the server ends it, also when you close its tab.** Open the request
-again to see it. The messages ticked under
-**Settings → Sent in a run**, and the limits below them, are for the CLI, flows and agents. See
-[Talking to a WebSocket](websocket.md).
+again to see it. It ends when you open another workspace or close this one, as with **Disconnect**.
+
+The messages ticked under **Settings → Sent in a run**, and the limits below them, are for the CLI, flows and agents.
+See [Talking to a WebSocket](websocket.md).
 
 ## A SQL request
 

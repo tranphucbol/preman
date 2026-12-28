@@ -9,17 +9,19 @@
 
 use crate::model::kafka::{CANCELLED_REASON, KafkaRead};
 use crate::model::response::{ConsoleRow, DURATION_KEY, NO_TESTS, Stamped, TestTotals, add_test, merge_console};
-use protocol::run::ExitCode;
+use protocol::run::{ExitCode, frames_over};
 use protocol::{
     ConsoleLine, EngineError, ResponseBody, ResponseFailure, ResponseHead, RunEvent, SentRequest, SideRequestRecord,
     SseFrame, Status, StreamClose, TestResult,
 };
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// A script in a loop must not be able to exhaust the heap.
 pub const CONSOLE_MAX_LINES: usize = 5000;
 /// Frames of a stream kept to be shown, dropped from the front: a reader watches a stream's end,
 /// and every byte is still reachable through the body handle. `StreamState::total` says how many.
+/// Fewer when their text would pass `STREAM_MAX_BYTES`.
 pub const STREAM_MAX_FRAMES: usize = 1000;
 /// Iterations are zero-based on the wire; a run has entered one the moment it starts.
 const SINGLE_ITERATION: u32 = 1;
@@ -49,7 +51,8 @@ pub enum Connection {
 #[derive(Clone, Debug, PartialEq)]
 pub struct StreamState {
     /// The most recent frames, oldest first; at most `STREAM_MAX_FRAMES`.
-    pub frames: Vec<SseFrame>,
+    /// Shared, since every paint takes the list and a frame can be megabytes.
+    pub frames: Vec<Rc<SseFrame>>,
     /// Every frame the stream dispatched, including those no longer in `frames`.
     pub total: u64,
     /// Raw bytes read off the wire so far.
@@ -62,6 +65,17 @@ pub struct StreamState {
     pub opened_at: Option<f64>,
     /// How a WebSocket's connection ended, and when.
     pub close: Option<(StreamClose, f64)>,
+}
+
+impl StreamState {
+    /// Whether the frames kept follow one another, so that every one let go came before them. A burst
+    /// leaves a hole: the shell drops from the front of a batch, behind what is already here.
+    pub fn unbroken(&self) -> bool {
+        match (self.frames.first(), self.frames.last()) {
+            (Some(first), Some(last)) => last.seq.saturating_sub(first.seq) + 1 == self.frames.len() as u64,
+            _ => true,
+        }
+    }
 }
 
 /// What a stream looks like before its first frame: known to exist, known to be empty.
@@ -324,8 +338,10 @@ impl Runs {
                 let stream = item.stream.get_or_insert_with(|| empty_stream(now));
                 // Concatenate then trim: the window is over the stream, not the batch, and the
                 // dropped frames existed so they count.
-                stream.frames.extend(frames.iter().cloned());
-                keep_last(&mut stream.frames, STREAM_MAX_FRAMES);
+                stream.frames.extend(frames.iter().cloned().map(Rc::new));
+                let sizes = stream.frames.iter().rev().map(|frame| frame.data.len());
+                let over = frames_over(sizes, STREAM_MAX_FRAMES);
+                stream.frames.drain(..over);
                 stream.total += frames.len() as u64 + dropped;
                 stream.byte_length = *byte_length;
             }
@@ -624,7 +640,7 @@ impl Runs {
 mod tests {
     use super::*;
     use crate::model::response::{test_totals, waited_ms};
-    use protocol::run::{EXIT_OK, EXIT_TEST, EXIT_TRANSPORT};
+    use protocol::run::{EXIT_OK, EXIT_TEST, EXIT_TRANSPORT, STREAM_MAX_BYTES};
     use protocol::{ConsoleLevel, EnginePush, FailureStage, ScriptLevel, ScriptOrigin, Status, TestStatus, Timings};
 
     const RUN_ID: &str = "run-1";
@@ -1528,6 +1544,34 @@ mod tests {
             stream.and_then(|s| s.frames.last().map(|f| f.data.clone())),
             Some(format!("frame {overflow}"))
         );
+    }
+
+    #[test]
+    fn given_frames_with_more_text_than_the_window_takes_when_applied_then_the_newest_that_fit_are_kept() {
+        let mut runs = open_stream();
+        let half = "x".repeat(STREAM_MAX_BYTES / 2);
+        for seq in 1..=3 {
+            runs.apply(&frames(vec![frame(seq, &half)], SOME_BYTES, NOTHING_DROPPED), NOW);
+        }
+        let kept = |runs: &Runs| {
+            let stream = current_stream(runs).stream.clone().unwrap();
+            let seqs: Vec<u64> = stream.frames.iter().map(|frame| frame.seq).collect();
+            (seqs, stream.total)
+        };
+        assert_eq!(kept(&runs), (vec![2, 3], 3));
+
+        let larger = "x".repeat(STREAM_MAX_BYTES + 1);
+        runs.apply(&frames(vec![frame(4, &larger)], SOME_BYTES, NOTHING_DROPPED), NOW);
+        assert_eq!(kept(&runs), (vec![4], 4));
+    }
+
+    #[test]
+    fn given_a_burst_the_shell_cut_when_applied_then_the_frames_are_known_to_have_a_hole() {
+        let mut runs = open_stream();
+        runs.apply(&frames(vec![frame(3, "three"), frame(4, "four")], SOME_BYTES, 2), NOW);
+        assert!(current_stream(&runs).stream.as_ref().unwrap().unbroken());
+        runs.apply(&frames(vec![frame(9, "nine")], SOME_BYTES, 4), NOW);
+        assert!(!current_stream(&runs).stream.as_ref().unwrap().unbroken());
     }
 
     #[test]

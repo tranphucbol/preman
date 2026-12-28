@@ -2,6 +2,7 @@
 //! from the row that says it connected to the one that says how it ended.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use dioxus::prelude::*;
 use futures_util::FutureExt;
@@ -13,9 +14,9 @@ use crate::dom;
 use crate::icons::{self, CARET_SIZE, ICON_SIZE, glyph};
 use crate::model::body::format_bytes;
 use crate::model::runs::RequestRun;
-use crate::model::stream::frame_time;
+use crate::model::stream::{frame_time, message_count_label};
 use crate::model::websocket::{
-    DROPPED, DUMP_BYTES, close_text, count_label, decode_base64, dump, dump_note, hex, subprotocol, tells_failure,
+    DROPPED, DUMP_BYTES, close_text, decode_base64, dump, dump_note, hex, subprotocol, tells_failure,
 };
 use crate::response_pane::records_compact;
 use crate::stream_viewer::{ARROW_SIZE, DIRECTION_COLUMN, FrameRow, TIME_COLUMN, editor_box_height};
@@ -34,7 +35,7 @@ const BINARY_NAME: &str = "message.bin";
 #[derive(Debug, Clone, PartialEq)]
 enum Row {
     Connected,
-    Frame(SseFrame),
+    Frame(Rc<SseFrame>),
     Closed,
 }
 
@@ -68,7 +69,7 @@ pub fn ConversationView(run: RequestRun) -> Element {
     } else {
         ("text-ink-faint", "Closed")
     };
-    let count = count_label(stream.frames.len() as u64, stream.total);
+    let count = message_count_label(stream.frames.len() as u64, stream.total, stream.unbroken());
     let failure = run
         .failure
         .as_ref()
@@ -154,20 +155,19 @@ fn event_row(word: &str, mark: &'static str, danger: bool, text: &str, at: Optio
 
 /// An opened binary message: its bytes beside the text in them, or as Base64.
 #[component]
-pub fn BinaryDetail(frame: SseFrame) -> Element {
+pub fn BinaryDetail(frame: Rc<SseFrame>) -> Element {
     let mut view = use_signal(|| HEX_VIEW.to_owned());
     let mut failure = use_signal(|| None::<String>);
     let seq = frame.seq;
     let bytes = use_memo(use_reactive!(|frame| decode_base64(&frame.data)));
-    let encoded = frame.data.clone();
     let as_hex = view.read().as_str() == HEX_VIEW;
     let read: CopyRead = {
-        let encoded = encoded.clone();
+        let frame = Rc::clone(&frame);
         Callback::new(move |()| {
             let text = if view.peek().as_str() == HEX_VIEW {
                 hex(&bytes.peek())
             } else {
-                encoded.clone()
+                frame.data.clone()
             };
             async move { Some(text) }.boxed_local()
         })
@@ -176,9 +176,8 @@ pub fn BinaryDetail(frame: SseFrame) -> Element {
     let held = bytes.read();
     let shown = &held[..held.len().min(DUMP_BYTES)];
     let note = dump_note(held.len());
-    let mut base64 = encoded.clone();
-    base64.truncate(DUMP_BYTES);
-    let save = encoded.clone();
+    let base64 = frame.data.get(..DUMP_BYTES).unwrap_or(&frame.data).to_owned();
+    let save = Rc::clone(&frame);
     rsx! {
         div { class: "flex flex-col gap-1 pt-0.5 pr-2 pb-2 pl-7",
             div { class: "flex items-center gap-1",
@@ -199,7 +198,7 @@ pub fn BinaryDetail(frame: SseFrame) -> Element {
                     id: "ws-save-{seq}",
                     label: "Save to a file",
                     onclick: move |_| {
-                        let ask = DialogAsk::SaveBytes { suggested_name: BINARY_NAME.to_owned(), base64: save.clone() };
+                        let ask = DialogAsk::SaveBytes { suggested_name: BINARY_NAME.to_owned(), base64: save.data.clone() };
                         async move { failure.set(bridge::dialog(&ask).await.err().map(|error| error.message)) }
                     },
                     {glyph(icons::EXPORT, ICON_SIZE, "")}

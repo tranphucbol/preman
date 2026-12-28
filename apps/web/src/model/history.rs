@@ -1,6 +1,8 @@
 //! The history pane's and the response picker's logic: rows grouped by day, who sent what, the
 //! as-sent request as a command line, and an entry as the response view's run.
 
+use std::rc::Rc;
+
 use protocol::history::{HistoryEntry, HistoryKind, HistoryRow, HistorySource, HistoryVia, UNNAMED_AGENT};
 use protocol::{HeaderPairs, ResponseBody, SentRequest};
 
@@ -334,7 +336,7 @@ pub fn history_handle(id: i64) -> String {
 pub fn entry_run(entry: &HistoryEntry) -> RequestRun {
     let started_at = entry.row.at as f64;
     let stream = (!entry.frames.is_empty() || entry.close.is_some()).then(|| StreamState {
-        frames: entry.frames.clone(),
+        frames: entry.frames.iter().cloned().map(Rc::new).collect(),
         total: entry.frames.len() as u64,
         byte_length: entry.body.as_ref().map_or(0, |body| body.byte_length),
         open: false,

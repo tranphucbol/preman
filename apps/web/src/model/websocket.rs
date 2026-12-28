@@ -167,19 +167,6 @@ pub fn dump_note(len: usize) -> Option<String> {
     })
 }
 
-/// How many messages, and how many of the first are no longer held.
-pub fn count_label(kept: u64, total: u64) -> String {
-    let messages = if total == 1 {
-        "1 message".to_owned()
-    } else {
-        format!("{total} messages")
-    };
-    match total.saturating_sub(kept) {
-        0 => messages,
-        gone => format!("{messages} · first {gone} not kept"),
-    }
-}
-
 /// Whether a run's failure says something the last row does not: preman's reason to stop, or the
 /// messages a Disconnect left unsent. A drop and the server's own code are told by the row.
 pub fn tells_failure(close: &StreamClose) -> bool {
@@ -332,9 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn given_more_messages_than_are_kept_when_counted_then_it_says_how_many_are_gone() {
-        assert_eq!(count_label(1, 1), "1 message");
-        assert_eq!(count_label(1000, 1284), "1284 messages · first 284 not kept");
+    fn given_more_bytes_than_are_drawn_when_dumped_then_a_note_says_how_many_are() {
         assert_eq!(dump_note(DUMP_BYTES), None);
         assert!(dump_note(DUMP_BYTES + 1).is_some_and(|note| note.starts_with("first ")));
     }

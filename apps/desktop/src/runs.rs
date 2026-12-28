@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use preman_api::PremanError;
 use preman_runner::{AbortSignal, BodyStore, KeptPort, KeptQuestion, RunEventSink, StreamMessage, StreamPort};
-use protocol::run::{FailureStage, ResponseFailure};
+use protocol::run::{FailureStage, ResponseFailure, frames_over};
 use protocol::{CatalogNode, CatalogNodeKind, CatalogProtocol, EngineError, EnginePush, RunArgs, RunEvent, SseFrame};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
@@ -134,7 +134,10 @@ impl State {
         pending.frames.extend(frames);
         pending.dropped += dropped;
         pending.byte_length = byte_length;
-        let excess = pending.frames.len().saturating_sub(FRAME_BATCH_MAX);
+        let excess = frames_over(
+            pending.frames.iter().rev().map(|frame| frame.data.len()),
+            FRAME_BATCH_MAX,
+        );
         if excess > 0 {
             pending.frames.drain(..excess);
             pending.dropped += u64::try_from(excess).unwrap_or(u64::MAX);
@@ -541,7 +544,7 @@ fn no_open_stream(run_id: &str) -> EngineError {
 mod tests {
     use std::sync::mpsc;
 
-    use protocol::run::EXIT_OK;
+    use protocol::run::{EXIT_OK, STREAM_MAX_BYTES};
 
     use super::*;
 
@@ -797,6 +800,30 @@ mod tests {
             let _ = message.done.send(answer);
         }
         Ok(kept)
+    }
+
+    #[test]
+    fn given_frames_with_more_text_than_a_batch_takes_when_emitted_then_the_oldest_are_dropped_and_counted() {
+        let (runs, receiver) = runs(|run| {
+            let mut event = frames(run, "n", 1, 3);
+            if let RunEvent::ResponseFrames { frames, .. } = &mut event {
+                for frame in frames {
+                    frame.data = "x".repeat(STREAM_MAX_BYTES / 2);
+                }
+            }
+            run.emit(event);
+            Ok(Vec::new())
+        });
+        runs.start(RunArgs::new("n"), None);
+        let seen = until_done(&receiver);
+        let EnginePush::RunEvent {
+            event: RunEvent::ResponseFrames { frames, dropped, .. },
+        } = &seen[0]
+        else {
+            panic!("not frames");
+        };
+        assert_eq!(frames.iter().map(|frame| frame.seq).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(*dropped, 1);
     }
 
     #[test]
