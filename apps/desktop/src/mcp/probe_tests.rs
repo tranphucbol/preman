@@ -478,6 +478,51 @@ fn given_one_name_with_two_values_when_their_block_changed_then_it_is_refused_an
 }
 
 #[test]
+fn given_one_name_with_two_values_in_two_parts_when_a_row_moved_then_it_is_refused_and_edit_tab_named() {
+    let row = |value: &str, more: &str| format!("  - key: api_key\n    value: {value}\n    description: {more}\n");
+    let file = |query: &str, headers: &str| {
+        let part = |key: &str, rows: &str| {
+            if rows.is_empty() {
+                String::new()
+            } else {
+                format!("{key}:\n{rows}")
+            }
+        };
+        format!(
+            "{}{}method: GET\n",
+            part("queryParams", query),
+            part("headers", headers)
+        )
+    };
+    let original = file(&row("QUERY-VALUE", "query"), &row("HEADER-VALUE", "header"));
+    let shown = file_of(&original);
+    assert!(!shown.contains("-VALUE"), "{shown}");
+    let (query, header) = (row("\"••••••\"", "query"), row("\"••••••\"", "header"));
+    let both = format!("{query}{header}");
+
+    for text in [
+        file("", &both),
+        file(&both, ""),
+        file(&query, &both),
+        file(&both, &header),
+        file("", &query),
+        file(&header, ""),
+        file(&header, &query),
+    ] {
+        let refusal = restored(&Known::default(), &text, &original).err();
+        let refusal = refusal.unwrap_or_else(|| panic!("written: {text}"));
+        assert!(refusal.details.concat().contains("edit_tab"), "{text}");
+    }
+    // Each part is as it was read, or gone, so no value has moved.
+    let around = |text: &str| text.replace("GET", "POST");
+    assert_eq!(written(&around(&shown), &original).unwrap(), around(&original));
+    assert_eq!(
+        written(&file("", &header), &original).unwrap(),
+        file("", &row("HEADER-VALUE", "header"))
+    );
+}
+
+#[test]
 fn given_a_known_value_in_rows_that_changed_when_written_back_then_it_is_refused() {
     let known = Known::default();
     known.learn(&json!({ "headers": [["X-Token", "known-one"], ["X-Token", "known-two"]] }));

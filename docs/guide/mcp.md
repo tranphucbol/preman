@@ -165,9 +165,9 @@ its next call.
 - While the app is open, a credential in the url or the headers of a request an agent ran is also hidden where it comes
   back under another name, in a body, a console line or a failed test, when it has at least 8 characters.
 - An agent that writes a request leaves such a line as it is and the value is kept. A text that puts `••••••` anywhere
-  else, or under another name, or that would make the value readable, is refused. So is one that changes a list in which one
-  name has two values, and one for a tab with unsaved changes; `edit_tab` is the way there. A command from `as_command` with
-  `••••••` in it does not run as it is.
+  else, or under another name, or that would make the value readable, is refused. So is one that changes a list with a
+  name that has two values in the request, in that list or in another such as the url's parameters, and one for a tab with
+  unsaved changes; `edit_tab` is the way there. A command from `as_command` with `••••••` in it does not run as it is.
 - **Not hidden.** This is a guess, not a wall:
   - an agent that may run scripts can print a credential in another form, and can send one to another host;
   - names the guess does not know, such as `code`, `key` or `jwt`, and secrets in a url's path;
@@ -179,6 +179,9 @@ its next call.
   - in a request file, a row that is commented out, a value used by a YAML alias, and a secret written into a script;
   - a token beside a password (`https://TOKEN:x@host`), the rest of a value after a space in a url without quotes, and
     a password with an unescaped `/`, `#` or quote;
+  - after about 36 later requests that each send a token and cookies of their own, an old token in a body that is read
+    again by its handle;
+  - a credential that was sent and comes back in a field named `key`;
   - a number as a header's value in JSON, and part of a value where preman cuts a packet's or a Kafka record's preview.
 - `import_request` with a url that has a login needs a `name`.
 

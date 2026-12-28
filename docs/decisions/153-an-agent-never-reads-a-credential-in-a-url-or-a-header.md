@@ -34,8 +34,9 @@ what came back.
   credential at the cut is still seen whole.
 - **A value that is only a `{{variable}}` stays**, `Bearer {{token}}` too, because it says where the credential is and not what it is.
 - **The mask is never written.** `write_request` puts a top-level block, such as `headers:`, back as it was when the agent
-  left it as it read it. In a block that changed, a value goes back under its name, when that part of the request has one
-  value under it, and a url where its line is the same. Two `Authorization` rows with different values are not told apart by
+  left it as it read it. In a block that changed, a value goes back under its name, when that part of the request has it and
+  no part has another value under that name (else a row moved from the parameters to the headers would take the wrong
+  one), and a url where its line is the same. Two `Authorization` rows with different values are not told apart by
   their order. Every other text with the mask is refused, and so is one that would make a hidden value readable, such as
   renaming `access_token` to `page`, or one for a tab with unsaved changes that would give another value. The refusal names
   `edit_tab`, which changes the text around a value.

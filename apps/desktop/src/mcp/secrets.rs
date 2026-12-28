@@ -936,8 +936,8 @@ fn with_blocks(known: &Known, sent: &str, original: &str) -> String {
 
 /// `sent` with each masked value of `original` as the file has it. A top-level block that is as it was
 /// read goes back whole. In a changed one, a header, a parameter or a login goes by the part it is in and
-/// its name, when all the values there are one, and a url by its line. Anything else would be a guess,
-/// and is refused.
+/// its name, when all the values under that name in the file are one, and a url by its line. Anything
+/// else would be a guess, and is refused.
 pub(super) fn restored(known: &Known, sent: &str, original: &str) -> Result<String, Refusal> {
     if !has_mask(sent) {
         return Ok(sent.to_owned());
@@ -962,14 +962,14 @@ pub(super) fn restored(known: &Known, sent: &str, original: &str) -> Result<Stri
             continue;
         }
         let refusal = |why: &str| not_restored(format!("line {}: {why}", line_at(&whole, value.start)));
-        let mut alike = values
-            .iter()
-            .filter(|other| other.part == credential.part && other.name == credential.name)
-            .map(|other| &original[other.value.start..other.value.end]);
-        let source = alike
-            .next()
+        let text_of = |other: &Credential| &original[other.value.start..other.value.end];
+        let named = || values.iter().filter(|other| other.name == credential.name);
+        let source = named()
+            .find(|other| other.part == credential.part)
+            .map(text_of)
             .ok_or_else(|| refusal("the request has no such value under this name"))?;
-        if alike.any(|other| other != source) {
+        // In another part too: the row may have come from there.
+        if named().any(|other| text_of(other) != source) {
             return Err(refusal("the request has several values under this name"));
         }
         out.push_str(&whole[copied..value.start]);
