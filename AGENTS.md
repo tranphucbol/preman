@@ -92,7 +92,7 @@ crates/                          the engine; no crate here depends on preman-pro
   preman-report/                 the json, junit and xml reports of a finished run
   preman-api/                    what a front end calls: catalog, edits, mutations, inspect, lint,
                                  specs, select (the only ambiguity escape), watch, git, grep
-  preman-postman/, preman-import/  Postman cloud migration; pasted curl and grpcurl commands
+  preman-postman/, preman-import/  Postman cloud migration; pasted curl, grpcurl and wscat commands
   preman-skill/                  the skill for coding agents: skills/ embedded, where each agent looks,
                                  what is there now, install, update and remove (record 147)
   preman-appearance/             themes, density, fonts; palettes/ are vendored upstream (NOTICE)

@@ -518,7 +518,7 @@ pub fn plan_command(args: PlanCommandArgs<'_>) -> Result<CommandPlan, PremanErro
         RequestProtocol::Kafka | RequestProtocol::Sql | RequestProtocol::Redis
     ) {
         return Err(PremanError::new(format!(
-            "\"{}\" is a {}-request, which has no curl or grpcurl form",
+            "\"{}\" is a {}-request, which has no curl, grpcurl or wscat form",
             args.entry.name,
             parsed.protocol.name()
         ))

@@ -76,7 +76,7 @@ fn given_a_kafka_request_when_copied_then_it_says_there_is_no_command_for_it() {
 
     assert_eq!(
         error.message,
-        "\"Produce\" is a kafka-request, which has no curl or grpcurl form"
+        "\"Produce\" is a kafka-request, which has no curl, grpcurl or wscat form"
     );
     assert_eq!(error.details, ["run it with preman run instead"]);
 }
