@@ -14,8 +14,9 @@ use dioxus::prelude::*;
 use futures_channel::oneshot;
 use protocol::flow::{KindDescriptor, PacketId};
 use protocol::{
-    EngineCall, EngineError, EnginePush, FieldEdit, Intent, MethodChoice, MutateOp, MutateResult, NodeDocument,
-    RequestDraft, RequestKind, RunEvent, SchemaDescription, SnapshotEnvironment,
+    CatalogProtocol, EditedMessage, EngineCall, EngineError, EnginePush, FieldEdit, Intent, MessageEdit, MethodChoice,
+    MutateOp, MutateResult, NodeDocument, RequestDraft, RequestKind, RunEvent, SavedMessageList, SchemaDescription,
+    SnapshotEnvironment,
 };
 use serde_json::Value;
 
@@ -27,9 +28,10 @@ use crate::model::command::draft_of;
 use crate::model::destination::Destination;
 use crate::model::flow::packet::Kept;
 use crate::model::flow::run::Runs as FlowRuns;
+use crate::model::messages::is_message_file;
 use crate::model::order::plan_duplicate;
-use crate::model::request::{edit, field, lacks_method, node_lacks_method, read_text, steps};
-use crate::model::runs::Runs;
+use crate::model::request::{edit, field, is_websocket, lacks_method, node_lacks_method, read_text, steps};
+use crate::model::runs::{Connection, Runs};
 use crate::workspace::WorkspaceStore;
 
 /// When the last response body reached the page, for the e2e budget on opening one.
@@ -525,7 +527,8 @@ impl SessionStore {
                 }
                 None => None,
             };
-            if draft.is_none() && !commit_and_save(self, workspace, &node_id).await {
+            // A message is sent as it shows, so its own file need not be written first.
+            if draft.is_none() && !commit_document(self, workspace, &node_id).await {
                 self.runs.write().drop_send(&node_id);
                 return;
             }
@@ -596,14 +599,53 @@ impl SessionStore {
             let Some(data) = workspace.tabs.peek().get(&node_id).and_then(|tab| tab.data()) else {
                 return;
             };
-            let message = read_text(&data, field::MESSAGE);
-            match bridge::engine::<Value>(EngineCall::StreamSend { run_id, message, format: None }).await {
+            let (message, format) = if is_websocket(&data) {
+                let Some(shown) = workspace.tabs.peek().get(&node_id).map(|tab| tab.messages.shown()) else {
+                    return;
+                };
+                (shown.content, Some(shown.content_type))
+            } else {
+                (read_text(&data, field::MESSAGE), None)
+            };
+            match bridge::engine::<Value>(EngineCall::StreamSend {
+                run_id,
+                message,
+                format,
+            })
+            .await
+            {
                 Ok(_) => self.settle(FailureSource::StreamMessage),
                 Err(error) => {
                     let mut failure = Failure::from(error);
                     failure.source = Some(FailureSource::StreamMessage);
                     self.fail_on(&node_id, failure);
                 }
+            }
+        });
+    }
+
+    /// Cmd+Enter: connects a WebSocket that is not connected, and sends its message once it is.
+    pub fn send_shown(self, workspace: WorkspaceStore, node_id: &str) {
+        let websocket = workspace
+            .tree
+            .peek()
+            .get(node_id)
+            .is_some_and(|node| node.protocol == Some(CatalogProtocol::WebSocket));
+        let connection = self.runs.peek().connection_for(node_id);
+        match connection {
+            Connection::Open(run_id) if websocket => self.stream_send(workspace, node_id, &run_id),
+            Connection::Connecting(_) | Connection::Ending(_) if websocket => {}
+            _ => self.send_from_editor(workspace, node_id),
+        }
+    }
+
+    /// One change to a WebSocket request's saved messages. The engine writes the request too, so
+    /// what is unsaved in it goes first, as before a Send.
+    pub fn edit_message(self, workspace: WorkspaceStore, node_id: &str, edit: MessageEdit) {
+        let node_id = node_id.to_owned();
+        spawn_forever(async move {
+            if commit_document(self, workspace, &node_id).await {
+                write_message(self, workspace, &node_id, None, edit).await;
             }
         });
     }
@@ -912,9 +954,17 @@ impl SessionStore {
 /// only fail, and its error would paint over the banner written for exactly this.
 fn external_change(workspace: WorkspaceStore, node_ids: &[String]) {
     let mut tabs = workspace.tabs;
+    // A message file is no node. Which request it belongs to is the engine's to say, so each open
+    // one reads its folder again.
+    if node_ids.iter().any(|id| is_message_file(id)) {
+        let open: Vec<String> = tabs.peek().tabs.iter().map(|tab| tab.node_id.clone()).collect();
+        for node_id in open {
+            load_messages(workspace, node_id);
+        }
+    }
     for node_id in node_ids {
         let dirty = match tabs.peek().get(node_id) {
-            Some(tab) => tab.dirty(),
+            Some(tab) => tab.document_dirty(),
             None => continue,
         };
         if workspace.tree.peek().get(node_id).is_none() {
@@ -962,10 +1012,112 @@ pub(crate) fn load(workspace: WorkspaceStore, node_id: String) {
                     tabs.set_text(&node_id, item.text.clone());
                     tabs.mark_agent(&node_id, crate::agent_window::draft_author(&item), false, true);
                 }
+                drop(tabs);
+                load_messages(workspace, node_id);
             }
             Err(error) => tabs.write().failed(&node_id, error),
         }
     });
+}
+
+/// A WebSocket request's saved messages, read beside it. Any other tab has none to read.
+fn load_messages(workspace: WorkspaceStore, node_id: String) {
+    let websocket = workspace
+        .tabs
+        .peek()
+        .get(&node_id)
+        .and_then(|tab| tab.data())
+        .is_some_and(|data| is_websocket(&data));
+    if !websocket {
+        return;
+    }
+    spawn_forever(async move {
+        let list = bridge::engine::<SavedMessageList>(EngineCall::Messages {
+            node_id: node_id.clone(),
+        })
+        .await
+        .unwrap_or_else(|error| SavedMessageList {
+            messages: Vec::new(),
+            problems: vec![error.message],
+        });
+        let mut tabs = workspace.tabs;
+        let mut tabs = tabs.write();
+        if tabs.update_messages(&node_id, |composer| composer.loaded(list)) == Some(true) {
+            tabs.conflict(&node_id);
+        }
+    });
+}
+
+/// Writes one message and shows what was written. `draft` is the unsaved message `edit` saves, by
+/// its file; the outer `None` is an edit that saves no draft.
+async fn write_message(
+    session: SessionStore,
+    workspace: WorkspaceStore,
+    node_id: &str,
+    draft: Option<Option<String>>,
+    edit: MessageEdit,
+) -> bool {
+    let answer = bridge::engine::<EditedMessage>(EngineCall::EditMessage {
+        node_id: node_id.to_owned(),
+        edit: edit.clone(),
+    })
+    .await;
+    let edited = match answer {
+        Ok(edited) => edited,
+        Err(error) => {
+            session.fail_on(node_id, error);
+            return false;
+        }
+    };
+    let mut tabs = workspace.tabs;
+    let mut tabs = tabs.write();
+    tabs.loaded(edited.document);
+    tabs.update_messages(node_id, |composer| match (edit, edited.message) {
+        (MessageEdit::Rename { file, .. }, Some(message)) => composer.renamed(&file, message),
+        (MessageEdit::Delete { file }, _) => composer.deleted(Some(&file)),
+        (_, Some(message)) => match draft {
+            Some(file) => composer.written(file.as_deref(), message),
+            None => {
+                let file = message.file.clone();
+                composer.written(Some(&file), message);
+                composer.pick(&file);
+            }
+        },
+        (_, None) => {}
+    });
+    true
+}
+
+/// Save's second half: each unsaved message into its own file, and a new one into a new file.
+async fn save_messages(session: SessionStore, workspace: WorkspaceStore, node_id: &str) -> bool {
+    let Some(composer) = workspace.tabs.peek().get(node_id).map(|tab| tab.messages.clone()) else {
+        return true;
+    };
+    let unsaved = composer.unsaved();
+    if unsaved.is_empty() {
+        return true;
+    }
+    for draft in unsaved {
+        let saved = composer.is_saved(&draft);
+        let edit = match draft.file.clone().filter(|_| saved) {
+            Some(file) => MessageEdit::Save {
+                file,
+                content_type: draft.content_type,
+                content: draft.content,
+            },
+            None => MessageEdit::Create {
+                name: draft.name,
+                content_type: draft.content_type,
+                content: draft.content,
+            },
+        };
+        if !write_message(session, workspace, node_id, Some(draft.file), edit).await {
+            return false;
+        }
+    }
+    let mut tabs = workspace.tabs;
+    tabs.write().keep_mine(node_id);
+    true
 }
 
 /// Parses each tab's YAML draft the form panes cannot show yet, so a draft typed on the YAML tab
@@ -1016,13 +1168,18 @@ fn lacks_method_to_send(workspace: WorkspaceStore, node_id: &str) -> bool {
     }
 }
 
+/// Everything the tab holds unsaved: the document, then a WebSocket request's messages.
+pub(crate) async fn commit_and_save(session: SessionStore, workspace: WorkspaceStore, node_id: &str) -> bool {
+    commit_document(session, workspace, node_id).await && save_messages(session, workspace, node_id).await
+}
+
 /// The focused editor commits first, so what is written includes the last keystroke. Its commit
 /// reaches the tab from a task, so one turn of the event loop passes before the tab is read.
 ///
 /// The real engine answers with the file as re-read, the new baseline. The stub writes no files
 /// (ADR-030) and answers nothing, so the baseline is then the draft as projected, which is what
 /// the engine's re-read would return. `false` when the engine refused: the draft stays.
-pub(crate) async fn commit_and_save(session: SessionStore, workspace: WorkspaceStore, node_id: &str) -> bool {
+async fn commit_document(session: SessionStore, workspace: WorkspaceStore, node_id: &str) -> bool {
     editor::flush();
     dom::sleep(0).await;
     let Some(tab) = workspace.tabs.peek().get(node_id).cloned() else {
@@ -1035,7 +1192,7 @@ pub(crate) async fn commit_and_save(session: SessionStore, workspace: WorkspaceS
         }
         return crate::connections::save(session, workspace, node_id).await;
     }
-    if !tab.dirty() {
+    if !tab.document_dirty() {
         return true;
     }
     let projected = tab.saved.as_ref().map(|saved| NodeDocument {
@@ -1053,6 +1210,8 @@ pub(crate) async fn commit_and_save(session: SessionStore, workspace: WorkspaceS
     match written {
         Ok(document) => {
             tabs.write().saved(node_id, document.or(projected));
+            // The file may name another folder of messages now.
+            load_messages(workspace, node_id.to_owned());
             true
         }
         Err(error) => {

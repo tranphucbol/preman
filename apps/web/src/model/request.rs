@@ -17,6 +17,7 @@ const GRPC_KIND: &str = "grpc-request";
 const KAFKA_KIND: &str = "kafka-request";
 const SQL_KIND: &str = "sql-request";
 const REDIS_KIND: &str = "redis-request";
+const WEBSOCKET_KIND: &str = "websocket-request";
 const KAFKA_MODE_FIELD: &str = "mode";
 const KAFKA_CONSUMER_MODE: &str = "consumer";
 const DEFAULT_METHOD: &str = "GET";
@@ -84,6 +85,7 @@ const BEFORE_CONSUME_ALIASES: &[&str] = &[
     "prerequest",
     "pre-request",
 ];
+const ON_MESSAGE_ALIASES: &[&str] = &["onmessage"];
 const AFTER_CONSUME_ALIASES: &[&str] = &["afterconsume", "afterresponse", "test", "postresponse", "post-response"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +138,21 @@ pub const KAFKA_CONSUMER_SCRIPT_TYPES: [ScriptTypeDef; 2] = [
     },
 ];
 
+pub const WEBSOCKET_SCRIPT_TYPES: [ScriptTypeDef; 3] = [
+    ScriptTypeDef {
+        canonical: "beforeRequest",
+        aliases: PRE_SCRIPT_ALIASES,
+    },
+    ScriptTypeDef {
+        canonical: "onMessage",
+        aliases: ON_MESSAGE_ALIASES,
+    },
+    ScriptTypeDef {
+        canonical: "afterResponse",
+        aliases: POST_SCRIPT_ALIASES,
+    },
+];
+
 /// The script slots a request kind offers.
 pub fn script_types(data: &Value) -> &'static [ScriptTypeDef] {
     if is_grpc(data) {
@@ -144,6 +161,8 @@ pub fn script_types(data: &Value) -> &'static [ScriptTypeDef] {
         &KAFKA_CONSUMER_SCRIPT_TYPES
     } else if is_kafka(data) {
         &KAFKA_PRODUCER_SCRIPT_TYPES
+    } else if is_websocket(data) {
+        &WEBSOCKET_SCRIPT_TYPES
     } else {
         &HTTP_SCRIPT_TYPES
     }
@@ -284,6 +303,10 @@ pub fn declares(data: &Value, path: &[&str]) -> bool {
 
 pub fn read_kind(data: &Value) -> String {
     read_text(data, &[KIND_FIELD])
+}
+
+pub fn is_websocket(data: &Value) -> bool {
+    read_kind(data) == WEBSOCKET_KIND
 }
 
 pub fn is_http(data: &Value) -> bool {

@@ -49,9 +49,9 @@ use crate::model::reflection::{
 use crate::model::request::{
     BodyType, HTTP_METHODS, Pair, PairList, ScriptSlot, edit, edit_grpc_authority, edit_grpc_tls, edit_pair_added,
     edit_pair_enabled, edit_pair_key, edit_pair_removed, edit_pair_value, edit_script, field, form_field,
-    has_descriptor, is_grpc, is_json_body, is_kafka, is_kafka_consumer, is_redis, is_sql, is_text_form, lacks_method,
-    read_body_type, read_grpc_url, read_method, read_pairs, read_scripts, read_settings, read_text, script_phase,
-    script_types, steps, uses_reflection, value_at,
+    has_descriptor, is_grpc, is_json_body, is_kafka, is_kafka_consumer, is_redis, is_sql, is_text_form, is_websocket,
+    lacks_method, read_body_type, read_grpc_url, read_method, read_pairs, read_scripts, read_settings, read_text,
+    script_phase, script_types, steps, uses_reflection, value_at,
 };
 use crate::model::suggest::ScriptContext;
 use crate::model::tabs::{BodyView, SubTab, SubTabEntry, resolve_sub_tab};
@@ -66,6 +66,7 @@ use crate::shell::AppearanceStore;
 use crate::shortcuts;
 use crate::sql_editor::{SQL_SUB_TABS, SqlQueryPane, SqlRequestBar, SqlSettings};
 use crate::token_box::{Anchor, ClickedToken, TokenBox};
+use crate::websocket_editor::{WEBSOCKET_SUB_TABS, WebSocketMessagePane, WebSocketRequestBar, WebSocketSettings};
 use crate::workspace::WorkspaceStore;
 use crate::{dom, editor};
 
@@ -201,6 +202,9 @@ fn script_label(r#type: &str) -> &str {
         "afterProduce" => "After produce",
         "beforeConsume" => "Before consume",
         "afterConsume" => "After consume",
+        "beforeRequest" => "Before connect",
+        "onMessage" => "On message",
+        "afterResponse" => "After close",
         other => other,
     }
 }
@@ -219,7 +223,7 @@ fn set_text(workspace: WorkspaceStore, node_id: &str, path: &[&str], value: Stri
 }
 
 /// `commit`: a field that did not change is not an edit, and must not dirty the tab.
-fn commit(workspace: WorkspaceStore, node_id: &str, path: &[&str], current: &str, next: String) {
+pub(crate) fn commit(workspace: WorkspaceStore, node_id: &str, path: &[&str], current: &str, next: String) {
     if next != current {
         set_text(workspace, node_id, path, next);
     }
@@ -262,9 +266,11 @@ pub fn RequestEditor(node_id: String) -> Element {
     let sql = is_sql(&data);
     let named_connection = kafka && on_connection(&data);
     let redis = is_redis(&data);
+    let websocket = is_websocket(&data);
     let entries: &[SubTabEntry] = match (grpc, kafka, consumer) {
         _ if sql => &SQL_SUB_TABS,
         _ if redis => &REDIS_SUB_TABS,
+        _ if websocket => &WEBSOCKET_SUB_TABS,
         (true, ..) => &GRPC_SUB_TABS,
         (_, true, true) => &KAFKA_CONSUMER_SUB_TABS,
         (_, true, false) => &KAFKA_PRODUCER_SUB_TABS,
@@ -318,6 +324,9 @@ pub fn RequestEditor(node_id: String) -> Element {
         SubTab::Headers => rsx! { HeadersPane { node_id: node_id.clone(), data: data.clone() } },
         SubTab::Body if sql => rsx! { SqlQueryPane { node_id: node_id.clone(), data: data.clone() } },
         SubTab::Body if redis => rsx! { RedisCommandPane { node_id: node_id.clone(), data: data.clone() } },
+        SubTab::Body if websocket => rsx! {
+            WebSocketMessagePane { node_id: node_id.clone(), messages: tab.messages.clone() }
+        },
         SubTab::Body if consumer => rsx! { KafkaReadPane { node_id: node_id.clone(), data: data.clone() } },
         SubTab::Body if kafka => rsx! { KafkaMessagePane { node_id: node_id.clone(), data: data.clone() } },
         SubTab::Body if grpc => rsx! {
@@ -354,6 +363,8 @@ pub fn RequestEditor(node_id: String) -> Element {
                     SqlRequestBar { node_id: node_id.clone(), data: data.clone(), dirty }
                 } else if redis {
                     RedisRequestBar { node_id: node_id.clone(), data: data.clone(), dirty }
+                } else if websocket {
+                    WebSocketRequestBar { node_id: node_id.clone(), data: data.clone(), dirty }
                 } else {
                     RequestBar { node_id: node_id.clone(), data: data.clone(), dirty }
                 }
@@ -2061,13 +2072,15 @@ fn ScriptsPane(node_id: String, data: Value, phase: Option<String>, unsaved: Vec
     let editing = active.clone();
     let editor_node = node_id.clone();
     let phase = script_phase(&active.r#type);
-    // The island knows the members of an HTTP and a gRPC script; a Kafka, SQL or Redis one is
+    // The island knows the members of an HTTP and a gRPC script; a Kafka, SQL, Redis or WebSocket one is
     // offered them all.
-    let script = Some(if is_kafka(&data) || is_sql(&data) || is_redis(&data) {
-        ScriptContext { protocol: None, phase }
-    } else {
-        ScriptContext::new(is_grpc(&data), phase)
-    });
+    let script = Some(
+        if is_kafka(&data) || is_sql(&data) || is_redis(&data) || is_websocket(&data) {
+            ScriptContext { protocol: None, phase }
+        } else {
+            ScriptContext::new(is_grpc(&data), phase)
+        },
+    );
     rsx! {
         div { class: "flex min-h-0 flex-1",
             div {
@@ -2215,6 +2228,8 @@ fn SettingsPane(node_id: String, data: Value) -> Element {
                 SqlSettings { node_id: node_id.clone(), data: data.clone() }
             } else if redis {
                 RedisSettings { node_id: node_id.clone(), data: data.clone() }
+            } else if is_websocket(&data) {
+                WebSocketSettings { node_id: node_id.clone(), data: data.clone() }
             } else {
             div {
                 p { class: "mb-1 text-2xs font-medium tracking-wide text-ink-faint uppercase", "Settings" }

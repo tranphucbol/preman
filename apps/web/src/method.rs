@@ -18,6 +18,7 @@ pub const SQL_LABEL: &str = "SQL";
 pub const SQL_CLASS: &str = "text-method-sql";
 /// What a WebSocket request shows where a request shows its verb (record 152).
 pub const WEBSOCKET_LABEL: &str = "WS";
+pub const WEBSOCKET_CLASS: &str = "text-method-websocket";
 /// What a Redis request shows where a request shows its verb (record 138).
 pub const REDIS_LABEL: &str = "REDIS";
 pub const REDIS_CLASS: &str = "text-method-redis";
@@ -35,6 +36,7 @@ pub fn method_class(verb: Option<&str>) -> &'static str {
         Some(PRODUCE_LABEL | CONSUME_LABEL) => KAFKA_CLASS,
         Some(SQL_LABEL) => SQL_CLASS,
         Some(REDIS_LABEL) => REDIS_CLASS,
+        Some(WEBSOCKET_LABEL) => WEBSOCKET_CLASS,
         _ => UNKEYED_CLASS,
     }
 }
@@ -48,6 +50,7 @@ pub fn kind_glyph(kind: RequestKind) -> (&'static str, &'static str) {
         RequestKind::KafkaProducer | RequestKind::KafkaConsumer => (icons::KAFKA_REQUEST, KAFKA_CLASS),
         RequestKind::SqlRequest => (icons::SQL_REQUEST, SQL_CLASS),
         RequestKind::RedisRequest => (icons::REDIS_REQUEST, REDIS_CLASS),
+        RequestKind::WebSocketRequest => (icons::PLUG, WEBSOCKET_CLASS),
     }
 }
 
@@ -65,6 +68,7 @@ pub enum Verb<'a> {
     },
     Sql,
     Redis,
+    WebSocket,
 }
 
 /// The verb and colour of a request that runs on a saved connection.
@@ -95,8 +99,8 @@ pub fn verb(node: &CatalogNode) -> Verb<'_> {
         },
         Some(CatalogProtocol::Sql) => Verb::Sql,
         Some(CatalogProtocol::Redis) => Verb::Redis,
-        // preman runs it, but the page has no editor for it yet, so the row stays as it was.
-        Some(CatalogProtocol::WebSocket | CatalogProtocol::Unsupported) | None => Verb::Unsupported,
+        Some(CatalogProtocol::WebSocket) => Verb::WebSocket,
+        Some(CatalogProtocol::Unsupported) | None => Verb::Unsupported,
     }
 }
 
@@ -113,5 +117,6 @@ mod tests {
         assert_eq!(method_class(Some(CONSUME_LABEL)), KAFKA_CLASS);
         assert_eq!(method_class(Some(SQL_LABEL)), SQL_CLASS);
         assert_eq!(method_class(Some(REDIS_LABEL)), REDIS_CLASS);
+        assert_eq!(method_class(Some(WEBSOCKET_LABEL)), WEBSOCKET_CLASS);
     }
 }

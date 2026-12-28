@@ -60,7 +60,7 @@ pub use run::{
     ConsoleLevel, ConsoleLine, ExitCode, FailureLocation, FailureStage, HeaderPairs, KafkaHeaderRow, KafkaMessageRow,
     KafkaPartitionCount, KafkaPreview, KafkaRows, KafkaTopic, ResponseBody, ResponseFailure, ResponseHead,
     RunAcknowledgement, RunArgs, RunEvent, ScriptLevel, ScriptOrigin, SentRequest, SideRequestRecord, SseFrame, Status,
-    TestResult, TestStatus, Timings,
+    StreamClose, TestResult, TestStatus, Timings,
 };
 pub use specs::{
     CommandFormat, CommandPlan, DeclaredSpec, ImportRoot, IncludeDir, LinkAction, LinkOverride, LinkOverrides,
@@ -198,6 +198,8 @@ pub enum RequestKind {
     KafkaConsumer,
     SqlRequest,
     RedisRequest,
+    #[serde(rename = "websocket-request")]
+    WebSocketRequest,
 }
 
 /// What a tab holds: a catalog node or an environment.

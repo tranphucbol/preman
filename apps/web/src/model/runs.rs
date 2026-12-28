@@ -12,7 +12,7 @@ use crate::model::response::{ConsoleRow, DURATION_KEY, NO_TESTS, Stamped, TestTo
 use protocol::run::ExitCode;
 use protocol::{
     ConsoleLine, EngineError, ResponseBody, ResponseFailure, ResponseHead, RunEvent, SentRequest, SideRequestRecord,
-    SseFrame, Status, TestResult,
+    SseFrame, Status, StreamClose, TestResult,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -34,6 +34,17 @@ pub enum RequestStatus {
     Done,
 }
 
+/// A WebSocket request's connection, with the run it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Connection {
+    Idle,
+    Connecting(String),
+    /// Takes messages by hand.
+    Open(String),
+    /// Closing, or a run that sends its own messages: there is nothing to do but stop it.
+    Ending(String),
+}
+
 /// A `text/event-stream` response, as much of it as is worth keeping.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StreamState {
@@ -47,16 +58,22 @@ pub struct StreamState {
     pub open: bool,
     /// Why it stopped early; `None` for a stream the server closed itself.
     pub cut_short: Option<String>,
+    /// When it opened, in epoch ms.
+    pub opened_at: Option<f64>,
+    /// How a WebSocket's connection ended, and when.
+    pub close: Option<(StreamClose, f64)>,
 }
 
 /// What a stream looks like before its first frame: known to exist, known to be empty.
-fn empty_stream() -> StreamState {
+fn empty_stream(now: f64) -> StreamState {
     StreamState {
         frames: Vec::new(),
         total: NO_FRAMES,
         byte_length: NO_FRAMES,
         open: true,
         cut_short: None,
+        opened_at: Some(now),
+        close: None,
     }
 }
 
@@ -295,7 +312,7 @@ impl Runs {
                 // Opened by the head, not the first frame: "connected, nothing yet" is the wait
                 // the pane narrates.
                 if *streaming && item.stream.is_none() {
-                    item.stream = Some(empty_stream());
+                    item.stream = Some(empty_stream(now));
                 }
             }
             RunEvent::ResponseFrames {
@@ -304,7 +321,7 @@ impl Runs {
                 byte_length,
                 ..
             } => {
-                let stream = item.stream.get_or_insert_with(empty_stream);
+                let stream = item.stream.get_or_insert_with(|| empty_stream(now));
                 // Concatenate then trim: the window is over the stream, not the batch, and the
                 // dropped frames existed so they count.
                 stream.frames.extend(frames.iter().cloned());
@@ -316,13 +333,15 @@ impl Runs {
                 total,
                 duration_ms,
                 cut_short,
+                close,
                 ..
             } => {
-                let stream = item.stream.get_or_insert_with(empty_stream);
+                let stream = item.stream.get_or_insert_with(|| empty_stream(now));
                 // Taken rather than accumulated: core counted every frame it dispatched.
                 stream.total = *total;
                 stream.open = false;
                 stream.cut_short = cut_short.clone();
+                stream.close = close.clone().map(|close| (close, now));
                 // The head went out before the exchange had a duration; this is it, late.
                 if let Some(head) = item.head.as_mut() {
                     let timings = &mut head.timings.0;
@@ -452,6 +471,19 @@ impl Runs {
         self.running_for(node_id)
             .filter(|run| self.open_streams.contains(&run.run_id))
             .map(|run| run.run_id.as_str())
+    }
+
+    /// Where the WebSocket of `node_id` stands, which decides what its bar's button does.
+    pub fn connection_for(&self, node_id: &str) -> Connection {
+        let Some(run) = self.running_for(node_id) else {
+            return Connection::Idle;
+        };
+        let run_id = run.run_id.clone();
+        match &run.stream {
+            None => Connection::Connecting(run_id),
+            Some(stream) if stream.open && self.open_streams.contains(&run_id) => Connection::Open(run_id),
+            Some(_) => Connection::Ending(run_id),
+        }
     }
 
     /// End streaming: the run goes on to its end, but takes no more messages.

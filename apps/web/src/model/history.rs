@@ -6,7 +6,7 @@ use protocol::{HeaderPairs, ResponseBody, SentRequest};
 
 use crate::model::body::format_bytes;
 use crate::model::format::stringify_pretty;
-use crate::model::response::Tone;
+use crate::model::response::{Tone, headers_ms_of};
 use crate::model::runs::{RequestRun, RequestStatus, StreamState};
 
 const MONTHS: [&str; 12] = [
@@ -333,12 +333,17 @@ pub fn history_handle(id: i64) -> String {
 /// one. Its body reads from the history store: what was stored is all there is to read.
 pub fn entry_run(entry: &HistoryEntry) -> RequestRun {
     let started_at = entry.row.at as f64;
-    let stream = (!entry.frames.is_empty()).then(|| StreamState {
+    let stream = (!entry.frames.is_empty() || entry.close.is_some()).then(|| StreamState {
         frames: entry.frames.clone(),
         total: entry.frames.len() as u64,
         byte_length: entry.body.as_ref().map_or(0, |body| body.byte_length),
         open: false,
         cut_short: None,
+        opened_at: headers_ms_of(entry.head.as_ref()).map(|ms| started_at + ms),
+        close: entry
+            .close
+            .clone()
+            .map(|close| (close, started_at + entry.row.duration_ms.unwrap_or_default())),
     });
     RequestRun {
         run_id: entry.run_id.clone(),

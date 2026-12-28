@@ -5,13 +5,18 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use protocol::mock::{ExampleSource, SavedExample};
-use protocol::run::{EXIT_BUSINESS, ExitCode};
-use protocol::{ConsoleLine, FailureStage, HeaderPairs, ResponseFailure as Failure, ResponseHead, SentRequest, Status};
+use protocol::run::{EXIT_BUSINESS, EXIT_TEST, ExitCode};
+use protocol::{
+    CatalogProtocol, ConsoleLine, FailureStage, HeaderPairs, ResponseFailure as Failure, ResponseHead, SentRequest,
+    Status,
+};
 use serde_json::{Map, Value};
 
 use crate::body_viewer::BodyViewer;
 use crate::console_drawer::LineRow;
-use crate::controls::{Banner, BannerTone, TabTrigger, Variant, button_class, hint, icon_button_class, status_tag};
+use crate::controls::{
+    Banner, BannerTone, TabTrigger, Variant, button_class, hint, icon_button_class, status_tag, tone_tag,
+};
 use crate::dom;
 use crate::editor::CodeEditor;
 use crate::hooks::use_future;
@@ -33,6 +38,7 @@ use crate::model::response::{
 use crate::model::runs::{RequestRun, RequestStatus};
 use crate::model::sql::{SQL_CONTENT_TYPE, SqlGrid};
 use crate::model::stream::{frame_tally, message_tally, stream_content_type};
+use crate::model::websocket::{REFUSED_TITLE, close_name, close_tone, refused_hint};
 use crate::open_file::OpenFileButton;
 use crate::past_responses::{PastPicker, use_past_responses};
 use crate::redis_view::RedisReplyView;
@@ -40,6 +46,7 @@ use crate::session::SessionStore;
 use crate::shell::AppearanceStore;
 use crate::sql_view::SqlResultView;
 use crate::stream_viewer::StreamViewer;
+use crate::websocket_view::ConversationView;
 use crate::workspace::WorkspaceStore;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +73,10 @@ const RUNNING_HINT: &str = "Running…";
 const NO_HEADERS_HINT: &str = "The response carried no headers.";
 const NO_COOKIES_HINT: &str = "The response set no cookies.";
 const NO_TESTS_HINT: &str = "This request ran no assertions.";
+const WEBSOCKET_BODY_LABEL: &str = "Conversation";
+const WEBSOCKET_IDLE_HINT: &str = "Connect to see the conversation.";
+const CONNECTING_HINT: &str = "Connecting…";
+const SWITCHED: u16 = 101;
 const NO_BODY_HINT: &str = "This request returned no body.";
 const NOTHING_SENT: &str = "Nothing was sent.";
 const SAVE_EXAMPLE: &str = "Save as example";
@@ -110,6 +121,12 @@ pub fn records_compact() -> bool {
 #[component]
 pub fn ResponsePane(node_id: String) -> Element {
     let session = use_context::<SessionStore>();
+    let workspace = use_context::<WorkspaceStore>();
+    let websocket = workspace
+        .tree
+        .read()
+        .get(&node_id)
+        .is_some_and(|node| node.protocol == Some(CatalogProtocol::WebSocket));
     let runs = session.runs.read();
     let run = runs.latest_for(&node_id).cloned();
     // A run's warnings are the run's, not one request's: only a send of this request alone can
@@ -149,15 +166,15 @@ pub fn ResponsePane(node_id: String) -> Element {
                 div { class: "flex h-tab shrink-0 items-center justify-end gap-2 border-b border-line pr-2",
                     PastPicker { node_id, live, past }
                 }
-                {hint(IDLE_HINT)}
+                {hint(if websocket { WEBSOCKET_IDLE_HINT } else { IDLE_HINT })}
             }
         };
     }
     let saving = run
         .clone()
-        .filter(|run| run.status != RequestStatus::Running && run.stream.is_none());
+        .filter(|run| run.status != RequestStatus::Running && run.stream.is_none() && !websocket);
     rsx! {
-        ResponseView { run, warnings, remembered, group: "response-sections",
+        ResponseView { run, websocket, warnings, remembered, group: "response-sections",
             if let Some(run) = saving {
                 SaveExample { node_id: node_id.clone(), run }
             }
@@ -239,7 +256,7 @@ fn SaveExample(node_id: String, run: RequestRun) -> Element {
 ///
 /// `history` names the history entry the run was read from, so its body is read from history;
 /// `console` is the lines a history entry kept, the only place the view shows them; `note` is a
-/// quiet fact for the summary; `children` sit after the summary.
+/// quiet fact for the summary; `websocket` says so before a run has; `children` sit after the summary.
 #[component]
 pub fn ResponseView(
     run: Option<RequestRun>,
@@ -249,6 +266,7 @@ pub fn ResponseView(
     #[props(default)] history: Option<i64>,
     #[props(default)] console: Vec<ConsoleLine>,
     #[props(default)] note: Option<String>,
+    #[props(default)] websocket: bool,
     children: Element,
 ) -> Element {
     let local = use_signal(|| ResponseTab::Body);
@@ -257,10 +275,11 @@ pub fn ResponseView(
     let Some(run) = run else {
         return rsx! {
             div { id: "response-pane", class: "relative flex min-h-0 flex-1 flex-col",
-                {hint(IDLE_HINT)}
+                {hint(if websocket { WEBSOCKET_IDLE_HINT } else { IDLE_HINT })}
             }
         };
     };
+    let websocket = websocket || is_websocket(&run);
     let running = run.status == RequestStatus::Running;
     let redis = is_redis(&run);
     if !running
@@ -305,6 +324,7 @@ pub fn ResponseView(
                             ResponseTab::Body if kafka => KAFKA_BODY_LABEL,
                             ResponseTab::Body if sql => SQL_BODY_LABEL,
                             ResponseTab::Body if redis => REDIS_BODY_LABEL,
+                            ResponseTab::Body if websocket => WEBSOCKET_BODY_LABEL,
                             _ => label,
                         }))
                     {
@@ -334,6 +354,7 @@ pub fn ResponseView(
             }
             div { class: PANE, role: "tabpanel",
                 match current {
+                    ResponseTab::Body if websocket => conversation(&run, running),
                     ResponseTab::Body => body(&run, running, history),
                     ResponseTab::Headers => headers(run.head.as_ref()),
                     ResponseTab::Cookies => cookies(run.head.as_ref()),
@@ -441,6 +462,27 @@ fn body(run: &RequestRun, running: bool, history: Option<i64>) -> Element {
     }
 }
 
+/// A connection that opened shows what was said, however it ended; one that did not, why.
+fn conversation(run: &RequestRun, running: bool) -> Element {
+    if run.stream.is_some() {
+        return rsx! {
+            for key in std::iter::once(run.run_id.clone()) {
+                ConversationView { key: "{key}", run: run.clone() }
+            }
+        };
+    }
+    if let Some(failure) = &run.failure {
+        let status = run.head.as_ref().map(|head| head.status.clone());
+        let answer = run.body.as_ref().map(|body| body.preview.clone());
+        return rsx! { ResponseFailure { status, failure: failure.clone(), handshake: true, answer } };
+    }
+    hint(if running { CONNECTING_HINT } else { WEBSOCKET_IDLE_HINT })
+}
+
+fn is_websocket(run: &RequestRun) -> bool {
+    matches!(run.sent, Some(SentRequest::WebSocket { .. }))
+}
+
 fn refused_sql(run: &RequestRun, code: ExitCode) -> bool {
     code == EXIT_BUSINESS && matches!(run.sent, Some(SentRequest::Sql { .. }))
 }
@@ -460,23 +502,33 @@ fn redis_failure(run: &RequestRun) -> Option<&Failure> {
 fn Summary(run: RequestRun, note: Option<String>) -> Element {
     let running = run.status == RequestStatus::Running;
     let redis_failure = redis_failure(&run);
+    let websocket = is_websocket(&run);
+    let closed = run
+        .stream
+        .as_ref()
+        .and_then(|stream| stream.close.as_ref())
+        .map(|(close, _)| close.code);
     let compact = header_compact();
     // The body's own toolbar says its size too, so a narrow header leaves it to the tooltip.
     let size = run.body.as_ref().map(|body| format_bytes(body.byte_length));
     let events = run
         .stream
         .as_ref()
-        .filter(|_| !is_grpc(&run))
+        .filter(|_| !is_grpc(&run) && !websocket)
         .map(|stream| format!("{}, {}", frame_tally(stream.total), format_bytes(stream.byte_length)));
     // preman stopped the command before a connection opened, so there is no time to tell.
     let never_sent = redis_failure.is_some_and(|failure| redis_refusal(&failure.message));
     rsx! {
         div { id: "response-summary", class: "flex shrink-0 items-center gap-2 text-2xs",
             title: events.or_else(|| size.clone()).filter(|_| compact),
-            if running {
+            if running && !websocket {
                 span { class: "text-ink-faint", "{RUNNING_HINT}" }
             }
-            if let Some(status) = run.settled_status() {
+            if let Some(code) = closed {
+                span { title: close_name(code), {tone_tag(&code.to_string(), close_tone(code))} }
+            } else if websocket && run.stream.is_some() {
+                {tone_tag(&SWITCHED.to_string(), Tone::Ok)}
+            } else if let Some(status) = run.settled_status() {
                 {status_tag(status)}
             } else if redis_failure.is_some() {
                 {status_tag(&Status::Name(SQL_ERROR.to_owned()))}
@@ -494,7 +546,8 @@ fn Summary(run: RequestRun, note: Option<String>) -> Element {
             }
             if let Some(stream) = &run.stream {
                 // A gRPC stream's count heads its viewer; the summary reads as a unary call's.
-                if is_grpc(&run) {
+                if websocket {
+                } else if is_grpc(&run) {
                     span { class: "text-ink-dim tabular-nums", "{format_bytes(stream.byte_length)}" }
                 } else if !compact {
                     span { class: "text-ink-dim", "{frame_tally(stream.total)}" }
@@ -504,7 +557,7 @@ fn Summary(run: RequestRun, note: Option<String>) -> Element {
                 span { id: "response-size", class: "text-ink-dim", "{size}" }
             }
             // A refused SQL statement exits 3 like a gRPC return code; its ERROR tag already says it.
-            if let Some(code) = run.exit_code.filter(|code| !is_clean_exit(*code) && !refused_sql(&run, *code) && redis_failure.is_none()) {
+            if let Some(code) = run.exit_code.filter(|code| !is_clean_exit(*code) && !refused_sql(&run, *code) && redis_failure.is_none() && (!websocket || *code == EXIT_TEST)) {
                 span { class: tone_class(exit_tone(code)), "{exit_label(code)}" }
             }
             if let Some(note) = note {
@@ -678,7 +731,7 @@ fn Timeline(run: RequestRun) -> Element {
                     {entry("waited", format_duration(ms))}
                 }
                 if let Some(stream) = &run.stream {
-                    {entry(if is_grpc(&run) { "messages" } else { "events" }, stream_tally(&run, stream.total))}
+                    {entry(if is_grpc(&run) || is_websocket(&run) { "messages" } else { "events" }, stream_tally(&run, stream.total))}
                     if let Some(cut) = &stream.cut_short {
                         {entry("stream ended", cut.clone())}
                     }
@@ -712,7 +765,7 @@ fn is_grpc(run: &RequestRun) -> bool {
 
 /// A gRPC stream counts messages; an HTTP one, its events.
 fn stream_tally(run: &RequestRun, total: u64) -> String {
-    if is_grpc(run) {
+    if is_grpc(run) || is_websocket(run) {
         message_tally(total)
     } else {
         frame_tally(total)
@@ -765,7 +818,17 @@ const MARK_SIZE: u32 = 24;
 
 /// `ResponseFailure.tsx`: what went wrong and where, centred where the body would be.
 #[component]
-pub fn ResponseFailure(status: Option<Status>, failure: Failure, #[props(default)] redis: bool) -> Element {
+pub fn ResponseFailure(
+    status: Option<Status>,
+    failure: Failure,
+    #[props(default)] redis: bool,
+    /// A WebSocket's handshake, whose refusal has words of its own.
+    #[props(default)]
+    handshake: bool,
+    /// What the server said when it refused one.
+    #[props(default)]
+    answer: Option<String>,
+) -> Element {
     let (copy, status) = if redis {
         // The server's own code says more than the ERROR the summary already has.
         let code = redis_error_code(&failure.message).filter(|_| status.is_some());
@@ -776,7 +839,15 @@ pub fn ResponseFailure(status: Option<Status>, failure: Failure, #[props(default
     } else {
         (failure_copy(&failure, status.as_ref()), status)
     };
-    let message = failure_text(&failure.message);
+    let refused = match &status {
+        Some(Status::Code(code)) if handshake => Some(*code),
+        _ => None,
+    };
+    let title = refused.map_or(copy.title, |_| REFUSED_TITLE);
+    let advice = refused.map_or_else(|| copy.hint.to_owned(), refused_hint);
+    let message = answer
+        .filter(|answer| refused.is_some() && !answer.trim().is_empty())
+        .unwrap_or_else(|| failure_text(&failure.message).into());
     let trailers = failure.trailers.len();
     let plural = if trailers == 1 { "trailer" } else { "trailers" };
     rsx! {
@@ -787,12 +858,12 @@ pub fn ResponseFailure(status: Option<Status>, failure: Failure, #[props(default
             div { class: "m-auto flex min-h-0 w-full max-w-lg flex-col items-center py-6",
                 {glyph(icons::FAIL, MARK_SIZE, "shrink-0 text-danger/70")}
                 div { class: "mt-2 flex max-w-full shrink-0 items-center gap-2",
-                    p { class: "min-w-0 truncate text-sm text-ink", "{copy.title}" }
+                    p { class: "min-w-0 truncate text-sm text-ink", "{title}" }
                     if let Some(status) = &status {
                         {status_tag(status)}
                     }
                 }
-                p { class: "mt-1 shrink-0 text-center text-xs text-ink-dim", "{copy.hint}" }
+                p { class: "mt-1 shrink-0 text-center text-xs text-ink-dim", "{advice}" }
                 div {
                     id: "response-failure-box",
                     class: "mt-3 min-h-7 w-full overflow-y-auto rounded-sm border border-danger/30 bg-danger/10",

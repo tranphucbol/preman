@@ -16,6 +16,13 @@ pub struct SessionDraft {
     pub edits: serde_json::Value,
     #[serde(default)]
     pub text: Option<String>,
+    /// The unsaved messages of a WebSocket request, kept as JSON for the same reason.
+    #[serde(default, skip_serializing_if = "is_empty_list")]
+    pub messages: serde_json::Value,
+}
+
+fn is_empty_list(value: &serde_json::Value) -> bool {
+    value.as_array().is_none_or(Vec::is_empty)
 }
 
 /// What a workspace restores: the environment, the open tabs, what was collapsed, what was not

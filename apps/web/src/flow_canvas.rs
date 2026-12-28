@@ -26,7 +26,8 @@ use crate::hooks::use_effect;
 use crate::icons::{self, ICON_SIZE, MARK_SIZE, glyph};
 use crate::menu::{ContextMenu, Entry};
 use crate::method::{
-    GRPC_CLASS, GRPC_LABEL, KAFKA_CLASS, REDIS_CLASS, REDIS_LABEL, SQL_CLASS, SQL_LABEL, Verb, method_class, verb,
+    GRPC_CLASS, GRPC_LABEL, KAFKA_CLASS, REDIS_CLASS, REDIS_LABEL, SQL_CLASS, SQL_LABEL, Verb, WEBSOCKET_CLASS,
+    WEBSOCKET_LABEL, method_class, verb,
 };
 use crate::model::flow::edit::{Draft, GLOBAL_PREFIX, configurations, named_nodes, node_position};
 use crate::model::flow::geometry::{
@@ -328,6 +329,7 @@ pub fn node_glyph(kind: Option<&KindDescriptor>, config: &Value, tree: &Tree) ->
             Verb::Kafka { .. } => (icons::KAFKA_REQUEST, KAFKA_CLASS),
             Verb::Sql => (icons::SQL_REQUEST, SQL_CLASS),
             Verb::Redis => (icons::REDIS_REQUEST, REDIS_CLASS),
+            Verb::WebSocket => (icons::PLUG, WEBSOCKET_CLASS),
             Verb::Http { class, .. } => (icons::HTTP_REQUEST, class),
             Verb::Unsupported => (icons::HTTP_REQUEST, GLYPH_TINT),
         };
@@ -357,6 +359,7 @@ pub fn request_verb(kind: Option<&KindDescriptor>, config: &Value, tree: &Tree) 
             Verb::Kafka { label } => Some((label.to_owned(), KAFKA_CLASS)),
             Verb::Sql => Some((SQL_LABEL.to_owned(), SQL_CLASS)),
             Verb::Redis => Some((REDIS_LABEL.to_owned(), REDIS_CLASS)),
+            Verb::WebSocket => Some((WEBSOCKET_LABEL.to_owned(), WEBSOCKET_CLASS)),
             Verb::Http { label, class } if !label.is_empty() => Some((label.to_uppercase(), class)),
             Verb::Http { .. } | Verb::Unsupported => None,
         };

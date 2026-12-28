@@ -10,6 +10,8 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use protocol::{DialogAnswer, DialogAsk};
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder};
@@ -29,6 +31,7 @@ const INCLUDE_DIR_DIALOG_TITLE: &str = "Choose a directory imports resolve from"
 const CHECKOUT_DIALOG_TITLE_PREFIX: &str = "Locate the ";
 const CHECKOUT_DIALOG_TITLE_SUFFIX: &str = " checkout";
 const REPORT_DIALOG_TITLE: &str = "Export run report";
+const BYTES_DIALOG_TITLE: &str = "Save this message";
 const WORKSPACE_DIALOG_TITLE: &str = "Open a Postman workspace";
 const SQLITE_DIALOG_TITLE: &str = "Choose the SQLite file";
 const MIGRATE_DIALOG_TITLE: &str = "Choose an empty directory for the migrated workspace";
@@ -150,6 +153,11 @@ fn native<R: Runtime>(app: &AppHandle<R>, ask: &DialogAsk) -> DialogAnswer {
                 .set_file_name(suggested_name)
                 .blocking_save_file(),
         ),
+        DialogAsk::SaveBytes { suggested_name, .. } => paths(
+            picker(app, BYTES_DIALOG_TITLE)
+                .set_file_name(suggested_name)
+                .blocking_save_file(),
+        ),
         DialogAsk::Workspace => paths(picker(app, WORKSPACE_DIALOG_TITLE).blocking_pick_folder()),
         DialogAsk::SqliteFile { start_in } => {
             let builder = picker(app, SQLITE_DIALOG_TITLE);
@@ -165,8 +173,13 @@ fn native<R: Runtime>(app: &AppHandle<R>, ask: &DialogAsk) -> DialogAnswer {
 /// Shows `ask` (or takes the queued answer) and, for a report, writes its text to the path picked.
 pub fn answer<R: Runtime>(app: &AppHandle<R>, queued: &Queued, ask: &DialogAsk) -> Result<DialogAnswer, String> {
     let picked = queued.take().unwrap_or_else(|| native(app, ask));
-    if let (DialogAsk::SaveReport { text, .. }, Some(path)) = (ask, picked.first()) {
-        std::fs::write(PathBuf::from(path), text).map_err(|error| format!("{path}: {error}"))?;
+    let bytes = match ask {
+        DialogAsk::SaveReport { text, .. } => text.clone().into_bytes(),
+        DialogAsk::SaveBytes { base64, .. } => STANDARD.decode(base64).map_err(|error| error.to_string())?,
+        _ => return Ok(picked),
+    };
+    if let Some(path) = picked.first() {
+        std::fs::write(PathBuf::from(path), bytes).map_err(|error| format!("{path}: {error}"))?;
     }
     Ok(picked)
 }

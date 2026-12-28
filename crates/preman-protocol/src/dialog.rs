@@ -21,6 +21,8 @@ pub enum DialogAsk {
     Checkout { name: String, start_in: Option<String> },
     /// Where to write a report the engine already rendered; the shell writes `text` there.
     SaveReport { suggested_name: String, text: String },
+    /// Where to write a binary message; the shell writes the bytes `base64` stands for.
+    SaveBytes { suggested_name: String, base64: String },
     /// A directory to open as a workspace: `main.ts`'s `openWorkspaceDialog`.
     Workspace,
     /// The file a SQLite connection opens (record 134), opening in `start_in`.

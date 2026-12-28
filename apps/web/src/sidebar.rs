@@ -24,7 +24,10 @@ use crate::hooks::{use_effect, use_future};
 use crate::icons::{self, CARET_SIZE, ICON_SIZE, MARK_SIZE, glyph};
 use crate::layout::LayoutStore;
 use crate::menu::{ContextMenu, Entry};
-use crate::method::{GRPC_LABEL, KAFKA_CLASS, REDIS_CLASS, REDIS_LABEL, UNSUPPORTED_LABEL, Verb, kind_glyph, verb};
+use crate::method::{
+    GRPC_LABEL, KAFKA_CLASS, REDIS_CLASS, REDIS_LABEL, UNSUPPORTED_LABEL, Verb, WEBSOCKET_CLASS, WEBSOCKET_LABEL,
+    kind_glyph, verb,
+};
 use crate::model::git::{self, GitDecoration};
 use crate::model::opening::{SKELETON_DELAY_MS, skeleton_row_count, skeleton_widths};
 use crate::model::order::{DropSide, resolve_drop};
@@ -394,9 +397,10 @@ fn draft_of(store: WorkspaceStore, node_id: &str) -> Option<Draft> {
 }
 
 /// The kinds a group's New request submenu makes, in the `+` form's order.
-const NEW_REQUEST_KINDS: [(RequestKind, &str); 6] = [
+const NEW_REQUEST_KINDS: [(RequestKind, &str); 7] = [
     (RequestKind::HttpRequest, "HTTP"),
     (RequestKind::GrpcRequest, "gRPC"),
+    (RequestKind::WebSocketRequest, "WebSocket"),
     (RequestKind::KafkaProducer, "Kafka producer"),
     (RequestKind::KafkaConsumer, "Kafka consumer"),
     (RequestKind::SqlRequest, "SQL"),
@@ -408,6 +412,7 @@ fn new_request_title(kind: RequestKind) -> &'static str {
     match kind {
         RequestKind::HttpRequest => "New HTTP request",
         RequestKind::GrpcRequest => "New gRPC request",
+        RequestKind::WebSocketRequest => "New WebSocket request",
         RequestKind::KafkaProducer => "New Kafka producer",
         RequestKind::KafkaConsumer => "New Kafka consumer",
         RequestKind::SqlRequest => "New SQL request",
@@ -1018,6 +1023,7 @@ fn TreeView() -> Element {
                             Verb::Kafka { label } => rsx! { span { class: "font-mono text-2xs {KAFKA_CLASS}", "{label}" } },
                             Verb::Sql => rsx! { SqlMarkGlyph { node_id: node.id.clone(), class: "" } },
                             Verb::Redis => rsx! { span { class: "font-mono text-2xs {REDIS_CLASS}", "{REDIS_LABEL}" } },
+                            Verb::WebSocket => rsx! { span { class: "font-mono text-2xs {WEBSOCKET_CLASS}", "{WEBSOCKET_LABEL}" } },
                             Verb::Http { label, class } => rsx! { span { class: "font-mono text-2xs uppercase {class}", "{label}" } },
                         }
                     }

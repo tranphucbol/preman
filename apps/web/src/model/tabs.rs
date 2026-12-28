@@ -5,6 +5,7 @@
 use protocol::{CatalogNode, DocumentKind, EngineError, FieldEdit, NodeDocument};
 use serde_json::Value;
 
+use super::messages::Composer;
 use super::request::project;
 
 /// Every editor sub-tab; gRPC and HTTP show different subsets of these.
@@ -101,6 +102,8 @@ pub struct Tab {
     /// `text` as the shell parsed it, so the form panes show the draft and not the file. `None`
     /// until the parse answers, and while the draft is not valid YAML.
     pub text_data: Option<Value>,
+    /// A WebSocket request's saved messages and what was typed into them; empty for every other tab.
+    pub messages: Composer,
     pub loading: bool,
     pub error: Option<EngineError>,
     /// The file changed on disk while this tab had unsaved work: the editor asks which to keep.
@@ -133,8 +136,14 @@ impl AgentMark {
 }
 
 impl Tab {
-    /// `edits` and `text` are the only unsaved state, so this is the whole definition of dirty.
+    /// `edits`, `text` and the messages' drafts are the only unsaved state, so this is the whole
+    /// definition of dirty.
     pub fn dirty(&self) -> bool {
+        self.document_dirty() || self.messages.dirty()
+    }
+
+    /// Whether the document's own file is behind what the tab shows. A saved message is another file.
+    pub fn document_dirty(&self) -> bool {
         !self.edits.is_empty() || self.text.is_some()
     }
 
@@ -248,6 +257,7 @@ impl Tabs {
                 edits: Vec::new(),
                 text: None,
                 text_data: None,
+                messages: Composer::default(),
                 loading: true,
                 error: None,
                 conflicted: false,
@@ -408,6 +418,14 @@ impl Tabs {
     /// The conflict banner's Take theirs: the draft goes, and the caller reads the file again.
     pub fn discard(&mut self, node_id: &str) {
         self.saved(node_id, None);
+        self.update_messages(node_id, Composer::discard);
+    }
+
+    pub fn update_messages<T>(&mut self, node_id: &str, change: impl FnOnce(&mut Composer) -> T) -> Option<T> {
+        self.tabs
+            .iter_mut()
+            .find(|tab| tab.node_id == node_id)
+            .map(|tab| change(&mut tab.messages))
     }
 
     /// `markConflicted`: someone else wrote the file under unsaved work.

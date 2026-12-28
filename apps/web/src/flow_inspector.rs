@@ -18,7 +18,7 @@ use crate::flow_editor::{FlowState, InspectorTab, Selection, shown_run};
 use crate::flow_packet::{PacketValue, packet_shown};
 use crate::hooks::use_effect;
 use crate::icons::{self, CARET_SIZE, ICON_SIZE, MARK_SIZE, glyph};
-use crate::method::{GRPC_LABEL, REDIS_LABEL, SQL_LABEL, UNSUPPORTED_LABEL, Verb, method_class, verb};
+use crate::method::{GRPC_LABEL, REDIS_LABEL, SQL_LABEL, UNSUPPORTED_LABEL, Verb, WEBSOCKET_LABEL, method_class, verb};
 use crate::model::body::CodeLanguage;
 use crate::model::flow::edit::{
     GLOBAL_PREFIX, configuration, configuration_value, configurations, named_nodes, new_id, unfilled,
@@ -407,6 +407,7 @@ fn request_choices(tree: &Tree) -> Vec<Choice> {
                 Verb::Kafka { label } => label.to_owned(),
                 Verb::Sql => SQL_LABEL.to_owned(),
                 Verb::Redis => REDIS_LABEL.to_owned(),
+                Verb::WebSocket => WEBSOCKET_LABEL.to_owned(),
                 Verb::Http { label, .. } => label.to_uppercase(),
                 Verb::Unsupported => UNSUPPORTED_LABEL.to_owned(),
             };

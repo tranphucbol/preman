@@ -41,6 +41,7 @@ impl ImportPlan {
             RequestKind::KafkaConsumer => "CONSUME".to_owned(),
             RequestKind::SqlRequest => "SQL".to_owned(),
             RequestKind::RedisRequest => "REDIS".to_owned(),
+            RequestKind::WebSocketRequest => "WS".to_owned(),
         }
     }
 
@@ -48,7 +49,10 @@ impl ImportPlan {
     pub fn target(&self) -> String {
         let key = match self.kind {
             RequestKind::GrpcRequest => "methodPath",
-            RequestKind::HttpRequest | RequestKind::KafkaProducer | RequestKind::KafkaConsumer => "url",
+            RequestKind::HttpRequest
+            | RequestKind::KafkaProducer
+            | RequestKind::KafkaConsumer
+            | RequestKind::WebSocketRequest => "url",
             RequestKind::SqlRequest | RequestKind::RedisRequest => "connection",
         };
         self.request

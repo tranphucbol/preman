@@ -14,7 +14,9 @@ use crate::brand::SqlMarkGlyph;
 use crate::dom;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::menu::{ContextMenu, Entry};
-use crate::method::{GRPC_LABEL, KAFKA_CLASS, REDIS_CLASS, REDIS_LABEL, UNSUPPORTED_LABEL, Verb, verb};
+use crate::method::{
+    GRPC_LABEL, KAFKA_CLASS, REDIS_CLASS, REDIS_LABEL, UNSUPPORTED_LABEL, Verb, WEBSOCKET_CLASS, WEBSOCKET_LABEL, verb,
+};
 use crate::model::tabs::Tab;
 use crate::popover::{Align, Anchor};
 use crate::session::{Ask, SessionStore};
@@ -474,6 +476,9 @@ fn label(tab: &Tab, node: Option<&protocol::CatalogNode>) -> Element {
             Verb::Kafka { label } => rsx! { span { class: "shrink-0 font-mono text-2xs {KAFKA_CLASS}", "{label}" } },
             Verb::Sql => rsx! { SqlMarkGlyph { node_id: node.id.clone(), class: "shrink-0" } },
             Verb::Redis => rsx! { span { class: "shrink-0 font-mono text-2xs {REDIS_CLASS}", "{REDIS_LABEL}" } },
+            Verb::WebSocket => {
+                rsx! { span { class: "shrink-0 font-mono text-2xs {WEBSOCKET_CLASS}", "{WEBSOCKET_LABEL}" } }
+            }
             Verb::Http { label, class } => {
                 rsx! { span { class: "shrink-0 font-mono text-2xs uppercase {class}", "{label}" } }
             }

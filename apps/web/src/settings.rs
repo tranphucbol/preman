@@ -525,7 +525,7 @@ const CHOICE_ON: &str = "border-accent bg-selected";
 const CHOICE_OFF: &str = "border-line-strong bg-control hover:bg-hover";
 /// The tokens a theme's row previews: the two surfaces, the accent, and every method colour, so
 /// two palettes that share a background still look different in the list.
-const SWATCHES: [&str; 12] = [
+const SWATCHES: [&str; 13] = [
     "canvas",
     "panel",
     "accent",

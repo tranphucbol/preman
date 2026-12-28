@@ -937,7 +937,9 @@ pub struct Segment {
 /// `TabTrigger`). The radios are real and `sr-only`, as in `Choice`, for the arrow keys.
 #[component]
 pub fn Segmented(
-    name: &'static str,
+    /// Its radios' group, so one for each control on the page.
+    #[props(into)]
+    name: String,
     label: &'static str,
     segments: Vec<Segment>,
     selected: String,
@@ -958,7 +960,7 @@ pub fn Segmented(
                     input {
                         r#type: "radio",
                         class: "sr-only",
-                        name,
+                        name: name.clone(),
                         value: segment.value.clone(),
                         checked: segment.value == selected,
                         onchange: {
