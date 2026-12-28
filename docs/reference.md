@@ -312,6 +312,10 @@ the workspace root: a workspace with no collection is refused, and `--into` is r
 there is more than one. `--into` matches an exact path, then an exact name, then a path suffix,
 case-insensitively; more than one match lists the candidates and refuses.
 
+Without `--name`, a curl is named after the last segment of the URL's path, or after its host. A login
+before the host is left out. A segment with an `@` or `%40` gives only what follows the last one, so
+`/users/a@b.test` is named `b.test`.
+
 ### What a curl becomes
 
 | curl                                                             | Request                                                          |

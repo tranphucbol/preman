@@ -91,7 +91,8 @@ A request the user can paste as a command needs no writing by hand:
 preman import --into Orders --dry-run -- curl -X POST http://localhost:8080/v1/orders -d '{"sku":"tea"}'
 ```
 
-`--dry-run` prints the file. Look for a token in the paste before writing it.
+`--dry-run` prints the file. Look for a token or a `user:password@` in the paste before writing it: the
+request's `url` keeps it.
 
 ## Verify
 

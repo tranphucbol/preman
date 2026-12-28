@@ -75,6 +75,10 @@ const REFERER_HEADER: &str = "referer";
 const COOKIE_HEADER: &str = "cookie";
 const DEFAULT_SCHEME: &str = "https://";
 const FALLBACK_NAME: &str = "Imported request";
+const AT: &str = "@";
+const ESCAPED_AT: &str = "%40";
+const TOKEN_CLOSE: &str = "}}";
+const IPV6_CLOSE: char = ']';
 
 fn short_flag_with_value(letter: char) -> Option<&'static str> {
     Some(match letter {
@@ -243,9 +247,43 @@ fn scheme_len(text: &str) -> Option<usize> {
     text[at..].starts_with("://").then_some(at + 3)
 }
 
-/// `nameForUrl`: the request name a URL proposes.
+/// `rest` (a URL without its scheme) from its host on: a login before the host is a secret, and the
+/// name goes into a file name.
+fn without_login(rest: &str) -> &str {
+    let rest = rest.trim_start_matches('/');
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if let Some(at) = authority.rfind('@') {
+        return &rest[at + 1..];
+    }
+    // A password with an unescaped `/`, `?` or `#` ends the authority early. What stands where the
+    // port would is then no port, and the login goes on to the last `@`.
+    let cut_short = authority.rsplit_once(':').is_some_and(|(_, port)| {
+        port.is_empty()
+            || !(port.bytes().all(|byte| byte.is_ascii_digit())
+                || port.ends_with(TOKEN_CLOSE)
+                || port.ends_with(IPV6_CLOSE))
+    });
+    match rest.rfind('@') {
+        Some(at) if cut_short => &rest[at + 1..],
+        _ => rest,
+    }
+}
+
+/// `segment` after its last `@`, written as it is or as `%40`. A password can look like a port and
+/// a path, so a segment that becomes the name is cut there whatever stood before it.
+fn after_at(segment: &str) -> &str {
+    [AT, ESCAPED_AT]
+        .into_iter()
+        .filter_map(|at| segment.rfind(at).map(|found| found + at.len()))
+        .max()
+        .map_or(segment, |from| &segment[from..])
+}
+
+/// `nameForUrl`: the request name a URL proposes. Unlike the original's, it leaves out a login
+/// before the host.
 pub fn name_for_url(url: &str) -> String {
-    let without_scheme = &url[scheme_len(url).unwrap_or(0)..];
+    let url = url.trim();
+    let without_scheme = without_login(&url[scheme_len(url).unwrap_or(0)..]);
     let authority = without_scheme.split(['?', '#']).next().unwrap_or_default();
     let segments: Vec<&str> = authority.split('/').filter(|s| !s.is_empty()).collect();
     let host = segments.first().copied();
@@ -255,7 +293,7 @@ pub fn name_for_url(url: &str) -> String {
         host
     };
     for candidate in [last, host].into_iter().flatten() {
-        if let Ok(name) = sanitise_segment(candidate) {
+        if let Ok(name) = sanitise_segment(after_at(candidate)) {
             return name;
         }
     }
@@ -654,4 +692,60 @@ pub fn parse_curl(words: &[String]) -> Result<ParsedCurl, PremanError> {
         dropped: state.dropped,
         warnings,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_a_url_with_a_login_when_named_then_no_part_of_the_login_is_in_the_name() {
+        for (url, name) in [
+            ("https://user:PW@api.example.com", "api.example.com"),
+            ("https://user@api.example.com/", "api.example.com"),
+            ("https://user:PW@api.example.com?a=b@c", "api.example.com"),
+            ("https://user:P@W@api.example.com", "api.example.com"),
+            ("https://user:PW@api.example.com/v1/orders", "orders"),
+            ("https://user:PW@api.example.com/..", "api.example.com"),
+            ("https://{{user}}:{{password}}@{{host}}", "{{host}}"),
+            ("https://{{login}}@api.example.com", "api.example.com"),
+            ("user:PW@api.example.com", "api.example.com"),
+            ("https://user:PW@", FALLBACK_NAME),
+            ("https://user:P/W@api.example.com", "api.example.com"),
+            ("https://user:P#W@api.example.com", "api.example.com"),
+            ("https://user:P?W@api.example.com/v1/orders", "orders"),
+        ] {
+            assert_eq!(name_for_url(url), name, "{url}");
+        }
+    }
+
+    #[test]
+    fn given_a_login_that_reads_like_a_host_or_a_path_when_named_then_it_is_not_in_the_name() {
+        for url in [
+            "https:/user:PWx@api.test",
+            "https://user:/PWx@api.test",
+            "https://user:12/PWx@api.test",
+            "https://TOK/PWx@api.test",
+            "https://user:{{p}}/PWx@api.test",
+            "https://user:P]/Wx@api.test",
+            " https://user:PWx@api.test",
+            "https://user:PWx%40api.test",
+        ] {
+            assert_eq!(name_for_url(url), "api.test", "{url}");
+        }
+    }
+
+    #[test]
+    fn given_an_at_sign_after_the_host_when_named_then_the_name_starts_after_it() {
+        for (url, name) in [
+            ("https://api.example.com/users/a@b.test", "b.test"),
+            ("https://api.example.com/users/a%40b.test", "b.test"),
+            ("https://{{host}}:{{port}}/a@b.test", "b.test"),
+            ("https://[::1]/a@b.test", "b.test"),
+            ("https://api.example.com/users/a@", "api.example.com"),
+            ("https://api.example.com/find?email=a@b.test", "find"),
+        ] {
+            assert_eq!(name_for_url(url), name, "{url}");
+        }
+    }
 }
