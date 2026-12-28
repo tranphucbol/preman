@@ -59,6 +59,29 @@ fn given_the_skills_head_when_read_then_it_has_what_every_agent_asks_for() {
     assert!(!description.contains([':', '<', '>', '#']));
 }
 
+/// What a link to a heading is called on GitHub: in lower case, a space as `-`, and no other sign but
+/// `-` and `_`.
+fn anchor(heading: &str) -> String {
+    heading
+        .trim_start_matches('#')
+        .trim()
+        .to_lowercase()
+        .replace(' ', "-")
+        .replace(
+            |c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_')),
+            "",
+        )
+}
+
+#[test]
+fn given_a_heading_with_signs_when_linked_then_the_link_is_the_one_github_makes() {
+    assert_eq!(
+        anchor("## Curl, grpcurl and `wscat`"),
+        "curl-grpcurl-and-wscat"
+    );
+    assert_eq!(anchor("# A pm.test, step-by-step"), "a-pmtest-step-by-step");
+}
+
 #[test]
 fn given_a_link_in_the_skill_when_followed_then_the_file_and_the_heading_are_there() {
     let skill = Skill::embedded("1.0.0");
@@ -82,11 +105,7 @@ fn given_a_link_in_the_skill_when_followed_then_the_file_and_the_heading_are_the
             let headings: Vec<String> = linked
                 .lines()
                 .filter(|line| line.starts_with('#'))
-                .map(|line| {
-                    line.trim_start_matches(['#', ' '])
-                        .to_lowercase()
-                        .replace(' ', "-")
-                })
+                .map(anchor)
                 .collect();
             assert!(
                 heading.is_empty() || headings.iter().any(|found| found == heading),
