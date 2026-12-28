@@ -29,6 +29,7 @@ use crate::color::{bold, cyan, dim, green, red, yellow};
 use crate::history::MockRecording;
 use crate::interrupt::Interrupts;
 use crate::render::to_json;
+use crate::terminal::{self, lined, one_line};
 use crate::text::{pad_end, utf16_len};
 
 mod calls;
@@ -185,12 +186,13 @@ pub fn save_response_example(
         ExampleCall::Sent,
         &answer,
     )?;
-    err(&format!(
-        "{} {} {}\n",
+    let told = format!(
+        "{} {} {}",
         green("saved example"),
         bold(&saved.example.name),
         dim(&saved.example.file)
-    ));
+    );
+    err(&format!("{}\n", one_line(&told)));
     Ok(())
 }
 
@@ -283,7 +285,7 @@ fn serve(values: &Parsed, dir: &str, rest: &[String], json: bool) -> Result<Exit
     let config = mock_config(values)?;
     let loaded = selection.load()?;
     for line in table_notes(&loaded) {
-        err(&format!("{line}\n"));
+        err(&format!("{}\n", one_line(&line)));
     }
     let summary = summary(&loaded);
     let routes = Arc::new(RwLock::new(Arc::new(loaded.table)));
@@ -327,7 +329,7 @@ fn reload(selection: &Selection, routes: &RwLock<Arc<RouteTable>>) {
         Ok(loaded) => {
             let summary = summary(&loaded);
             for line in table_notes(&loaded) {
-                err(&format!("{line}\n"));
+                err(&format!("{}\n", one_line(&line)));
             }
             match routes.write() {
                 Ok(mut current) => *current = Arc::new(loaded.table),
@@ -344,7 +346,7 @@ fn reload(selection: &Selection, routes: &RwLock<Arc<RouteTable>>) {
                 red(&format!("routes not reloaded: {}", error.message))
             ));
             for detail in &error.details {
-                err(&format!("  {detail}\n"));
+                err(&format!("  {}\n", terminal::detail(detail)));
             }
         }
     }
@@ -397,14 +399,14 @@ fn call_line(call: &CapturedCall, json: bool) -> String {
         return serde_json::to_string(call).unwrap_or_default();
     }
     let answered = answered(call);
-    let mut line = format!(
+    let mut line = one_line(&format!(
         "{}  {}{}  {}  {}",
         dim(&clock(call.at)),
         cyan(&pad_end(&call.method, METHOD_COLUMN)),
         target(&call.path, &call.query),
         status(call.status),
         answered_by(&answered, call.status)
-    );
+    ));
     if let AnswerKind::Script(told) = &call.answer {
         for note in &told.notes {
             line.push('\n');
@@ -719,7 +721,7 @@ fn render_routes(root: &str, table: &RouteTable, conflicts: &[Conflict], json: b
             ));
         }
     }
-    lines.join("\n")
+    lined(&lines)
 }
 
 fn routes_json(root: &str, table: &RouteTable, conflicts: &[Conflict]) -> Value {

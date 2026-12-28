@@ -8,6 +8,8 @@
 use std::cell::Cell;
 use std::io::IsTerminal;
 
+use crate::terminal::marked;
+
 thread_local! {
     static ENABLED: Cell<bool> = const { Cell::new(false) };
 }
@@ -42,18 +44,20 @@ fn paint(input: &str, open: &str, close: &str, replace: &str) -> String {
     if !enabled() {
         return input.to_string();
     }
-    let mut out = String::with_capacity(input.len() + open.len() + close.len());
-    out.push_str(open);
     let from = utf16_offset(input, open.len());
-    match input[from..].find(close) {
+    // Marked, or the writer would take preman's own colours for a server's.
+    let [open, close, replace] = [open, close, replace].map(marked);
+    let mut out = String::with_capacity(input.len() + open.len() + close.len());
+    out.push_str(&open);
+    match input[from..].find(&close) {
         Some(at) => {
             let at = from + at;
             out.push_str(&input[..at]);
-            out.push_str(&input[at..].replace(close, replace));
+            out.push_str(&input[at..].replace(&close, &replace));
         }
         None => out.push_str(input),
     }
-    out.push_str(close);
+    out.push_str(&close);
     out
 }
 
@@ -104,6 +108,7 @@ pub fn cyan(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::settled;
 
     #[test]
     fn given_colour_off_when_painted_then_text_is_unchanged() {
@@ -114,14 +119,14 @@ mod tests {
     #[test]
     fn given_a_nested_close_when_painted_then_outer_style_is_reopened() {
         set_enabled(true);
-        assert_eq!(red("a"), "\x1b[31ma\x1b[39m");
+        assert_eq!(settled(&red("a")), "\x1b[31ma\x1b[39m");
         let inner = cyan("b");
         assert_eq!(
-            yellow(&format!("a {inner} c")),
+            settled(&yellow(&format!("a {inner} c"))),
             "\x1b[33ma \x1b[36mb\x1b[33m c\x1b[39m"
         );
         assert_eq!(
-            dim(&format!("x{}", bold("y"))),
+            settled(&dim(&format!("x{}", bold("y")))),
             "\x1b[2mx\x1b[1my\x1b[22m\x1b[2m\x1b[22m"
         );
     }

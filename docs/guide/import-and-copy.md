@@ -34,6 +34,18 @@ the name taken from the URL's last path segment. Chrome's macOS copy (`\`-contin
 quoting) and its Windows copy (`^`-continued, with `"…"`) are both accepted and produce the same
 file.
 
+A login in the URL, as in `https://user:password@host`, is left out of the name and the file name. It
+stays in the request's `url`, so take it out before you share the file: use the request's auth with
+variables. preman up to 0.35 put the login into the name when the URL had no path. This finds
+such files, and any other request with an `@` or `%40` in its name:
+
+```sh
+grep -rlE '^name: .*(@|%40)' postman/collections
+```
+
+Rename each one it lists, in the app or by its `name` and file name. When the workspace was committed or
+shared, change the password too, because the git history keeps the old file name.
+
 A `grpcurl` paste is imported the same way. A `-proto` that exists on disk becomes the request's
 `schema.location` and is declared, so the request runs on the first send: relative when the file is
 in the workspace's own checkout, through the [shared link](protos.md#the-shared-link) when it is

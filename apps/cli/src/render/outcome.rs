@@ -25,6 +25,7 @@ use crate::render::redis::{
 use crate::render::sql::{
     sql_header_lines, sql_label, sql_request_lines, sql_response_lines, sql_status_label,
 };
+use crate::terminal::{self, data, one_line, printable_line};
 use crate::text::{js_sorted, pad_end, slice_utf16, utf16_len};
 
 /// Header values worth hiding: a verbose run is the thing people paste into a ticket.
@@ -76,7 +77,10 @@ fn status_style(status: ItemStatus) -> (&'static str, Paint) {
 
 /// Pretty-print with syntax colouring; `None` is JS's `undefined`.
 pub fn colorize_json(value: Option<&Value>) -> String {
-    let text = value.map_or_else(|| "undefined".to_string(), |v| stringify(v, JSON_INDENT));
+    let text = value.map_or_else(
+        || "undefined".to_string(),
+        |v| data(&stringify(v, JSON_INDENT)),
+    );
     if !color::enabled() {
         return text;
     }
@@ -151,7 +155,7 @@ fn grpc_status_label(outcome: &GrpcRunOutcome, exit: Exit, ms: &str) -> String {
     }
     let label = match &outcome.return_code {
         None => format!("OK{count}"),
-        Some(code) => format!("OK / {code}{count}"),
+        Some(code) => format!("OK / {}{count}", printable_line(code)),
     };
     if exit == Exit::Ok {
         format!("{} {}", green(&format!("✓ {label}")), dim(ms))
@@ -162,7 +166,8 @@ fn grpc_status_label(outcome: &GrpcRunOutcome, exit: Exit, ms: &str) -> String {
 
 fn http_label(outcome: &HttpRunOutcome) -> String {
     let invoke = &outcome.invoke;
-    js_trim(&format!("{} {}", invoke.status_code, invoke.status_message)).to_string()
+    let label = format!("{} {}", invoke.status_code, invoke.status_message);
+    printable_line(js_trim(&label))
 }
 
 fn http_status_label(outcome: &HttpRunOutcome, exit: Exit, ms: &str) -> String {
@@ -246,8 +251,8 @@ fn render_tests(tests: &[TestResult], out: &mut Vec<String>) {
         out.push(format!(
             "{} {}{}",
             paint(mark),
-            test.name,
-            dim(&origin_tag(&test.origin))
+            printable_line(&test.name),
+            dim(&printable_line(&origin_tag(&test.origin)))
         ));
         if let Some(error) = &test.error {
             out.push(red(&format!("  {error}")));
@@ -286,7 +291,8 @@ fn render_entries<'a>(
     out.push(dim(&format!("{label}:")));
     for key in js_sorted(entries.keys().copied()) {
         let shown: Vec<String> = entries[key].iter().map(|v| redact_value(key, v)).collect();
-        out.push(dim(&format!("  {key}: {}", shown.join(", "))));
+        let line = format!("{key}: {}", shown.join(", "));
+        out.push(dim(&format!("  {}", printable_line(&line))));
     }
 }
 
@@ -319,7 +325,7 @@ fn http_request_lines(outcome: &HttpRunOutcome, out: &mut Vec<String>) {
         .filter(|b| !b.is_empty())
     {
         out.push(dim("request body:"));
-        out.push(parse_json(body).map_or_else(|| body.to_string(), |v| colorize_json(Some(&v))));
+        out.push(parse_json(body).map_or_else(|| data(body), |v| colorize_json(Some(&v))));
     }
 }
 
@@ -332,7 +338,10 @@ fn kafka_request_lines(outcome: &KafkaRunOutcome, out: &mut Vec<String>) {
             out,
         );
         if let Some(key) = &record.key {
-            out.push(dim(&format!("request key: {}", shown_json(key))));
+            out.push(dim(&format!(
+                "request key: {}",
+                printable_line(&shown_json(key))
+            )));
         }
     }
 }
@@ -371,7 +380,7 @@ fn kafka_response_lines(outcome: &KafkaRunOutcome, out: &mut Vec<String>) {
         )));
         match &record.value {
             None => out.push(dim(KAFKA_TOMBSTONE_LABEL)),
-            Some(Value::String(text)) => out.push(text.clone()),
+            Some(Value::String(text)) => out.push(data(text)),
             Some(value) => out.push(colorize_json(Some(value))),
         }
     }
@@ -398,7 +407,7 @@ fn kafka_message_lines(message: &Value, out: &mut Vec<String>) {
     if let Some(key) = message.get("key").filter(|key| !key.is_null()) {
         place.push_str(&format!(" · key {}", shown_json(key)));
     }
-    out.push(dim(&place));
+    out.push(dim(&printable_line(&place)));
     if let Some(Value::Array(headers)) = message.get("headers")
         && !headers.is_empty()
     {
@@ -415,11 +424,14 @@ fn kafka_message_lines(message: &Value, out: &mut Vec<String>) {
                 )
             })
             .collect();
-        out.push(dim(&format!("headers {}", shown.join(", "))));
+        out.push(dim(&format!(
+            "headers {}",
+            printable_line(&shown.join(", "))
+        )));
     }
     match message.get("value") {
         None | Some(Value::Null) => out.push(dim(KAFKA_TOMBSTONE_LABEL)),
-        Some(Value::String(text)) => out.push(text.clone()),
+        Some(Value::String(text)) => out.push(data(text)),
         Some(value) => out.push(colorize_json(Some(value))),
     }
     if message.get("truncated") == Some(&Value::Bool(true)) {
@@ -462,23 +474,22 @@ fn http_response_lines(outcome: &HttpRunOutcome, verbose: bool, out: &mut Vec<St
     if !invoke.body.is_empty() {
         out.push(
             parse_json(&invoke.body)
-                .map_or_else(|| invoke.body.clone(), |v| colorize_json(Some(&v))),
+                .map_or_else(|| data(&invoke.body), |v| colorize_json(Some(&v))),
         );
     }
     if !verbose {
         return;
     }
     for hop in &invoke.redirects {
-        out.push(dim(&format!(
-            "redirect {}: {} → {}",
-            hop.status, hop.from, hop.to
-        )));
+        let line = format!("redirect {}: {} → {}", hop.status, hop.from, hop.to);
+        out.push(dim(&printable_line(&line)));
     }
     render_entries("response headers", header_entries(&invoke.headers), out);
     if !invoke.set_cookies.is_empty() {
         out.push(dim("set-cookie:"));
         for cookie in &invoke.set_cookies {
-            out.push(dim(&format!("  {}", redact_value("set-cookie", cookie))));
+            let shown = printable_line(&redact_value("set-cookie", cookie));
+            out.push(dim(&format!("  {shown}")));
         }
     }
 }
@@ -503,9 +514,9 @@ pub fn grpc_header_lines(call: &GrpcCallHeading) -> Vec<String> {
     vec![
         format!(
             "{}  {}  {}",
-            bold(&call.path),
+            bold(&printable_line(&call.path)),
             dim("→"),
-            cyan(&call.method_path)
+            cyan(&printable_line(&call.method_path))
         ),
         dim(&format!(
             "target {} [{tls}] ({}) · schema {}",
@@ -517,10 +528,10 @@ pub fn grpc_header_lines(call: &GrpcCallHeading) -> Vec<String> {
 }
 
 fn header_lines(outcome: &RunOutcome) -> Vec<String> {
-    let path = &outcome.report().entry.path;
+    let path = &printable_line(&outcome.report().entry.path);
     match outcome {
         RunOutcome::Grpc(grpc) => grpc_header_lines(&GrpcCallHeading {
-            path: path.clone(),
+            path: outcome.report().entry.path.clone(),
             method_path: grpc.method_path.clone(),
             target: grpc.target.clone(),
             schema_source: grpc.schema_source,
@@ -541,8 +552,13 @@ fn header_lines(outcome: &RunOutcome) -> Vec<String> {
                 target.push_str(&format!(" · from {}", read.start));
             }
             vec![
-                format!("{}  {}  {}", bold(path), dim("→"), cyan(js_trim(&call))),
-                dim(&target),
+                format!(
+                    "{}  {}  {}",
+                    bold(path),
+                    dim("→"),
+                    cyan(&printable_line(js_trim(&call)))
+                ),
+                dim(&printable_line(&target)),
             ]
         }
         RunOutcome::Sql(sql) => sql_header_lines(path, sql),
@@ -571,7 +587,8 @@ fn saved_line(saved: &IndexMap<String, String>, saved_to: Option<&str>) -> Optio
         return None;
     }
     let pairs: Vec<String> = saved.iter().map(|(k, v)| format!("{k}={v}")).collect();
-    Some(dim(&format!("saved {} → {to}", pairs.join(" "))))
+    let pairs = printable_line(&pairs.join(" "));
+    Some(dim(&format!("saved {pairs} → {to}")))
 }
 
 /// The human-facing report for a completed run.
@@ -597,18 +614,18 @@ fn render_outcome_lines(outcome: &RunOutcome, verbose: bool, header: Vec<String>
     let mut lines = header;
     if verbose {
         for (field, source) in &report.tls_sources {
-            lines.push(dim(&format!("cert {field} ← {source}")));
+            lines.push(dim(&one_line(&format!("cert {field} ← {source}"))));
         }
     }
     for warning in &report.warnings {
-        lines.push(yellow(&format!("warn: {warning}")));
+        lines.push(yellow(&format!("warn: {}", one_line(warning))));
     }
     if verbose {
         for line in &report.console_lines {
             lines.push(dim(&format!(
                 "script {}{}: {}",
                 line.level,
-                origin_tag(&line.origin),
+                printable_line(&origin_tag(&line.origin)),
                 line.text
             )));
         }
@@ -618,10 +635,11 @@ fn render_outcome_lines(outcome: &RunOutcome, verbose: bool, header: Vec<String>
             } else {
                 format!("{} {}", side.status_code, side.status_message)
             };
-            lines.push(dim(&format!(
+            let line = format!(
                 "script request {} {} → {status} {}ms",
                 side.method, side.url, side.duration_ms
-            )));
+            );
+            lines.push(dim(&printable_line(&line)));
         }
         match outcome {
             RunOutcome::Grpc(grpc) => grpc_request_lines(grpc, &mut lines),
@@ -663,7 +681,7 @@ fn item_status_text(outcome: &RunOutcome, status: ItemStatus) -> String {
             }
             match &grpc.return_code {
                 None => paint("OK"),
-                Some(code) => paint(&format!("OK / {code}")),
+                Some(code) => paint(&format!("OK / {}", printable_line(code))),
             }
         }
         RunOutcome::Http(http) => {
@@ -730,7 +748,7 @@ fn failed_test_lines(item: &GroupRunItem, out: &mut Vec<String>) {
         .iter()
         .filter(|t| t.status == TestStatus::Failed)
     {
-        out.push(red(&format!("  ✗ {}", test.name)));
+        out.push(red(&format!("  ✗ {}", printable_line(&test.name))));
         if let Some(error) = &test.error {
             out.push(dim(&format!("    {error}")));
         }
@@ -807,14 +825,14 @@ pub fn render_group_outcome(outcome: &GroupRunOutcome, verbose: bool) -> String 
     let mut lines = vec![
         format!(
             "{}  {}",
-            bold(&outcome.group_path),
+            bold(&printable_line(&outcome.group_path)),
             dim(&format!("{total} {noun}"))
         ),
         String::new(),
     ];
     let details = |item: &GroupRunItem, lines: &mut Vec<String>| {
         for detail in item.error.iter().flat_map(|e| e.details.iter()) {
-            lines.push(dim(&format!("  {detail}")));
+            lines.push(dim(&format!("  {}", terminal::detail(detail))));
         }
     };
 
@@ -829,7 +847,7 @@ pub fn render_group_outcome(outcome: &GroupRunOutcome, verbose: bool) -> String 
             lines.push(format!(
                 "{} {}  {}",
                 paint(mark),
-                bold(&item.entry.path),
+                bold(&printable_line(&item.entry.path)),
                 item_label(item)
             ));
             details(item, &mut lines);
@@ -839,7 +857,7 @@ pub fn render_group_outcome(outcome: &GroupRunOutcome, verbose: bool) -> String 
         let width = outcome
             .items
             .iter()
-            .map(|i| utf16_len(&i.entry.path))
+            .map(|i| utf16_len(&printable_line(&i.entry.path)))
             .max()
             .unwrap_or(0);
         for item in &outcome.items {
@@ -852,7 +870,7 @@ pub fn render_group_outcome(outcome: &GroupRunOutcome, verbose: bool) -> String 
             lines.push(format!(
                 "{iteration}{} {}  {}",
                 paint(mark),
-                pad_end(&item.entry.path, width),
+                pad_end(&printable_line(&item.entry.path), width),
                 item_label(item)
             ));
             details(item, &mut lines);
@@ -870,12 +888,13 @@ pub fn render_group_outcome(outcome: &GroupRunOutcome, verbose: bool) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::settled;
 
     #[test]
     fn given_colour_when_json_is_colorized_then_each_token_is_painted() {
         color::set_enabled(true);
         let value = serde_json::json!({ "a": 1, "b": [true, null, "x"] });
-        let painted = colorize_json(Some(&value));
+        let painted = settled(&colorize_json(Some(&value)));
         assert!(painted.contains("\x1b[36m\"a\"\x1b[39m: \x1b[33m1\x1b[39m"));
         assert!(painted.contains("\x1b[35mtrue\x1b[39m"));
         assert!(painted.contains("\x1b[32m\"x\"\x1b[39m"));

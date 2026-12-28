@@ -108,7 +108,7 @@ impl Ports for CliPorts {
 
     fn note(&self, line: &str) {
         if self.verbose {
-            eprintln!("{line}");
+            crate::cli::err(&format!("{line}\n"));
         }
     }
 }

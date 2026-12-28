@@ -3,12 +3,14 @@
 //! On a TTY one line is redrawn in place; anywhere else each phase is logged once, so a CI log
 //! reads as a list of phases rather than a smear of carriage returns.
 
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use preman_postman::progress::{MigrationPhase, MigrationProgress, MigrationReporter};
 
+use crate::cli::err;
 use crate::render::migrate::render_progress;
+use crate::terminal::marked;
 
 const ERASE_LINE: &str = "\x1b[2K\r";
 const ASSUMED_COLUMNS: usize = 80;
@@ -25,12 +27,6 @@ struct State {
 pub struct ProgressWriter {
     tty: bool,
     state: Arc<Mutex<State>>,
-}
-
-fn write(chunk: &str) {
-    let mut stderr = std::io::stderr().lock();
-    let _ = stderr.write_all(chunk.as_bytes());
-    let _ = stderr.flush();
 }
 
 fn columns() -> usize {
@@ -51,8 +47,9 @@ impl ProgressWriter {
     fn report_one(&self, progress: &MigrationProgress) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if self.tty {
-            write(&format!(
-                "{ERASE_LINE}{}",
+            err(&format!(
+                "{}{}",
+                marked(ERASE_LINE),
                 render_progress(progress, columns())
             ));
             state.drawn = true;
@@ -64,7 +61,7 @@ impl ProgressWriter {
             state.limited = limited;
             if state.announced != Some(progress.phase) || starts_limit {
                 state.announced = Some(progress.phase);
-                write(&format!("{}\n", render_progress(progress, NO_COLUMNS)));
+                err(&format!("{}\n", render_progress(progress, NO_COLUMNS)));
             }
         }
     }
@@ -80,7 +77,7 @@ impl ProgressWriter {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.drawn {
             state.drawn = false;
-            write(ERASE_LINE);
+            err(&marked(ERASE_LINE));
         }
     }
 }

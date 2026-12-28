@@ -23,6 +23,7 @@ preman run "Orders/Get Order" -e LOCAL --no-save
 - `-e` may be left out when there is one environment. `--var key=value` wins over it.
 - `--url` replaces the target of an HTTP or gRPC request. **SQL, Kafka and Redis ignore it** and go to their connection.
 - `-v` adds headers, bodies and script logs, `--json` prints the run as one object. Both show tokens.
+- Control characters from a server or a script print as `\u001b`. In a pipe, a body keeps its own bytes.
 - `--no-save` keeps what scripts set out of the environment file.
 - `--timeout-request 5000` limits one call, ten minutes by default.
 

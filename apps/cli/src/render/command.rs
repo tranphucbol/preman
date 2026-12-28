@@ -4,6 +4,7 @@ use preman_api::command::plan::{AUTH_SCOPE, CommandPlan, Revealed};
 
 use super::to_json;
 use crate::color::{cyan, dim, yellow};
+use crate::terminal::{data, one_line};
 use crate::text::{pad_end, utf16_len};
 
 /// Two spaces past the widest field, so the reasons line up without a table.
@@ -64,10 +65,10 @@ pub fn render_command(plan: &CommandPlan, json: bool) -> String {
         aligned_lines(&yellow("In cleartext"), &revealed),
         warning_lines(&plan.warnings),
     ];
-    let mut lines = vec![plan.command.clone()];
+    let mut lines = vec![data(&plan.command)];
     for section in sections.into_iter().filter(|s| !s.is_empty()) {
         lines.push(String::new());
-        lines.extend(section);
+        lines.extend(section.iter().map(|line| one_line(line)));
     }
     lines.join("\n")
 }

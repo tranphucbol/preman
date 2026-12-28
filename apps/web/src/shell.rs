@@ -9,6 +9,7 @@ use appearance::islands::WindowStyle;
 use appearance::preferences::Preferences;
 use appearance::system_mode::SystemMode;
 use appearance::theme::Variant as ThemeVariant;
+use dioxus::core::Task;
 use dioxus::prelude::*;
 use futures_util::StreamExt;
 use std::rc::Rc;
@@ -281,6 +282,7 @@ pub fn App() -> Element {
         }
         drop(sender);
         let mut held = None;
+        let mut marks: Option<Task> = None;
         while let Some(arrived) = match held.take() {
             Some(held) => Some(held),
             None => shown.next().await,
@@ -289,11 +291,15 @@ pub fn App() -> Element {
             held = after;
             match next {
                 Shown::Workspace { root, launch } => {
+                    if let Some(marks) = marks.take() {
+                        marks.cancel();
+                    }
                     host_failure.set(None);
                     if !launch {
                         search.clear();
                     }
                     open_session(workspace, session, root, launch).await;
+                    marks = Some(spawn(show_git_status(workspace)));
                 }
                 Shown::Catalog(text) => {
                     let started = dom::now();
@@ -875,10 +881,14 @@ async fn open_session(workspace: WorkspaceStore, session: SessionStore, root: Op
         None
     });
     show_catalog(workspace, session, catalog, started, launch, resume.as_ref()).await;
-    // Electron does not wait for git either: the session is kept from the moment it is restored.
     if let Some(root) = root {
         persist::start(root, resume, workspace, session);
     }
+}
+
+/// Git's marks for the workspace just opened. On its own, because git can take seconds and the
+/// next catalog or workspace must not wait for it.
+async fn show_git_status(workspace: WorkspaceStore) {
     match bridge::git_status().await {
         Ok(status) => workspace.apply_git(status),
         Err(error) => web_sys::console::info_1(&format!("no git status: {error}").into()),

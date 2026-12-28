@@ -10,6 +10,7 @@ use serde_json::json;
 
 use super::to_json;
 use crate::color::{bold, cyan, dim, green, red, yellow};
+use crate::terminal::{lined, one_line, printable_line};
 use crate::text::{pad_end, plural, utf16_len};
 
 /// A request's sentence is padded to this, so outcomes line up the way the plan's log does.
@@ -33,26 +34,27 @@ fn paint(outcome: &str, tone: Tone) -> String {
 
 /// `+0.018  Create order  POST /v2/orders  200 · 182 ms        3 tests passed`.
 pub fn render_row(row: &Row, title: &str, width: usize) -> String {
-    let head = format!("{}  {}", dim(&offset(row.t_ms)), pad_end(title, width));
+    let [title, told, outcome] = [title, &row.detail, &row.outcome].map(printable_line);
+    let head = format!("{}  {}", dim(&offset(row.t_ms)), pad_end(&title, width));
     // A firing inside a loop ends with its pass: `[3/10]`.
     let pass = row.pass.as_ref().map_or_else(String::new, |pass| {
         format!("  {}", dim(&format!("[{pass}]")))
     });
     if row.outcome.is_empty() {
-        return format!("{head}  {}{pass}", paint(&row.detail, row.tone));
+        return format!("{head}  {}{pass}", paint(&told, row.tone));
     }
     let detail = if row.tone == Tone::Dim {
-        dim(&pad_end(&row.detail, DETAIL_COLUMN))
+        dim(&pad_end(&told, DETAIL_COLUMN))
     } else {
-        pad_end(&row.detail, DETAIL_COLUMN)
+        pad_end(&told, DETAIL_COLUMN)
     };
-    format!("{head}  {detail}  {}{pass}", paint(&row.outcome, row.tone))
+    format!("{head}  {detail}  {}{pass}", paint(&outcome, row.tone))
 }
 
 /// A request's environment write under its row: `saved token=jwt → postman/environments/QC…`,
 /// dim, or `not saved token=jwt: why` in the warn colour.
 pub fn render_write(write: &EnvWrite) -> String {
-    let line = format!("{WRITE_INDENT}{}", write.sentence());
+    let line = format!("{WRITE_INDENT}{}", printable_line(&write.sentence()));
     if write.refused.is_some() {
         yellow(&line)
     } else {
@@ -68,7 +70,10 @@ pub fn render_heartbeat(
     seen: Option<(u64, u64, &str)>,
     pass: Option<&str>,
 ) -> String {
-    let mut text = format!("{HEARTBEAT_MARK} {title} waiting {seconds} s");
+    let mut text = format!(
+        "{HEARTBEAT_MARK} {} waiting {seconds} s",
+        printable_line(title)
+    );
     if let Some(pass) = pass {
         text.push_str(&format!(", pass {pass}"));
     }
@@ -90,7 +95,7 @@ pub fn render_heartbeat(
 
 /// The run's last line: why it stopped.
 pub fn render_stop(stop: &StopReason, ok: bool) -> String {
-    let sentence = stop.sentence();
+    let sentence = printable_line(&stop.sentence());
     if ok { green(&sentence) } else { red(&sentence) }
 }
 
@@ -130,7 +135,7 @@ pub fn render_flow_list(root: &str, flows: &[Listed<'_>], json: bool) -> String 
     let mut lines = vec![dim(&format!("workspace {root}")), String::new()];
     if flows.is_empty() {
         lines.push(yellow("no flows found under postman/flows"));
-        return lines.join("\n");
+        return lined(&lines);
     }
     lines.push(bold("flows"));
     let width = flows
@@ -178,7 +183,7 @@ pub fn render_flow_list(root: &str, flows: &[Listed<'_>], json: bool) -> String 
             )),
         }
     }
-    lines.join("\n")
+    lined(&lines)
 }
 
 pub fn render_flow_lint(root: &str, flows: &[Listed<'_>], json: bool) -> String {
@@ -235,7 +240,7 @@ pub fn render_flow_lint(root: &str, flows: &[Listed<'_>], json: bool) -> String 
             plural(flows.len(), "flow")
         ));
     }
-    lines.join("\n")
+    lined(&lines)
 }
 
 pub fn render_kinds(kinds: &[&KindDescriptor], json: bool) -> String {
@@ -260,7 +265,7 @@ pub fn render_kinds(kinds: &[&KindDescriptor], json: bool) -> String {
             dim(&group)
         ));
     }
-    lines.join("\n")
+    lined(&lines)
 }
 
 /// `2026-12-06 10:22:03`, UTC, from the ISO text.
@@ -287,7 +292,7 @@ pub fn render_runs(root: &str, runs: &[FlowRunRow], json: bool) -> String {
     let mut lines = vec![dim(&format!("workspace {root}")), String::new()];
     if runs.is_empty() {
         lines.push(yellow("no flow runs in history"));
-        return lines.join("\n");
+        return lined(&lines);
     }
     let width = runs
         .iter()
@@ -313,7 +318,7 @@ pub fn render_runs(root: &str, runs: &[FlowRunRow], json: bool) -> String {
             dim(&format!("{by} · {}", run.run_id)),
         ));
     }
-    lines.join("\n")
+    lined(&lines)
 }
 
 fn via_name(run: &FlowRunRow) -> String {
@@ -337,7 +342,7 @@ pub fn render_log_header(run: &FlowRunRow) -> String {
     if let Some(environment) = &run.environment {
         parts.push(format!("environment {environment}"));
     }
-    parts.join(&dim(" · "))
+    one_line(&parts.join(&dim(" · ")))
 }
 
 #[cfg(test)]

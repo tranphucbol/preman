@@ -566,6 +566,9 @@ fn given_external_and_own_writes_when_watching_then_only_the_external_one_is_rep
     host.dispose();
 }
 
+/// Longer than a test runs.
+const NEVER: Duration = Duration::from_secs(3600);
+
 /// A git that answers only when the test lets it, counting the reads it was asked for.
 struct GatedGit {
     open: Mutex<bool>,
@@ -605,12 +608,14 @@ impl GatedGit {
     }
 }
 
+/// Its watcher never comes to a batch of its own: the system may report the copy of the workspace late,
+/// and a test here counts the batches it makes with `reconcile`.
 fn gated_host(root: &str, git: &Arc<GatedGit>) -> (EngineHost, Pushes) {
     let pushes: Pushes = Arc::default();
     let sink = pushes.clone();
     let options = HostOptions {
         git: git.reader(),
-        ..HostOptions::default()
+        debounce: NEVER,
     };
     let host = EngineHost::with_options(root, options, move |push| sink.lock().unwrap().push(push));
     (host, pushes)
@@ -669,9 +674,12 @@ fn given_a_watcher_batch_when_git_is_read_then_its_push_follows_the_catalog_and_
     }
     // The first read is stuck in git; a second batch schedules a second read.
     host.reconcile(std::slice::from_ref(&ping)).unwrap();
-    std::thread::sleep(GIT_STATUS_DEBOUNCE);
+    std::thread::sleep(GIT_STATUS_DEBOUNCE + Duration::from_millis(200));
+    let reads = || git.reads.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(reads(), 1, "the second read did not wait for the first");
     git.release();
     std::thread::sleep(GIT_STATUS_DEBOUNCE + Duration::from_millis(200));
+    assert_eq!(reads(), 2);
 
     let pushes = pushes.lock().unwrap().clone();
     let kinds: Vec<&str> = pushes

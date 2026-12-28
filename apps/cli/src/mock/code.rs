@@ -22,6 +22,7 @@ use crate::color::{bold, cyan, dim, red, yellow};
 use crate::history::{MockRecording, reader_for};
 use crate::interrupt::Interrupts;
 use crate::render::to_json;
+use crate::terminal::{lined, one_line, one_line_details, printable_line};
 use crate::text::{pad_end, utf16_len};
 
 pub const LIST_COMMAND: &str = "list";
@@ -54,7 +55,7 @@ pub fn endpoints(dir: &str, rest: &[String], json: bool) -> Result<Exit, PremanE
         );
     };
     let report = list_code_mocks(dir)?;
-    let summary = find_code_mock(&report, name)?;
+    let summary = find_code_mock(&report, name).map_err(one_line_details)?;
     let text = if json {
         to_json(&summary.mock.endpoints)
     } else {
@@ -109,7 +110,7 @@ fn render_list(report: &MockReport) -> String {
             ));
         }
     }
-    lines.join("\n")
+    lined(&lines)
 }
 
 fn widest(report: &MockReport, width: impl Fn(&MockSummary) -> usize) -> usize {
@@ -143,7 +144,7 @@ fn render_endpoints(root: &str, summary: &MockSummary) -> String {
             dim(&format!("line {}", endpoint.line))
         ));
     }
-    lines.join("\n")
+    lined(&lines)
 }
 
 /// The options only a code mock reads.
@@ -158,7 +159,7 @@ pub fn named(dir: &str, name: &str) -> Result<Option<MockSummary>, PremanError> 
     let Ok(report) = list_code_mocks(dir) else {
         return Ok(None);
     };
-    match_code_mock(&report, name)
+    match_code_mock(&report, name).map_err(one_line_details)
 }
 
 /// `preman mock <mock>`: the code mock on its port until Ctrl-C, one line per call and the lines
@@ -224,7 +225,8 @@ pub fn serve(
             json,
             recording: recording.clone(),
         }),
-    )?;
+    )
+    .map_err(one_line_details)?;
     let handle = Arc::new(handle);
     let watch = {
         let handle = Arc::clone(&handle);
@@ -252,8 +254,8 @@ pub fn serve(
     err(&format!(
         "listening on http://{} (code mock {}, scenario {}, {}){reachable}\n",
         handle.address(),
-        mock.name,
-        handle.default_scenario(),
+        printable_line(&mock.name),
+        printable_line(handle.default_scenario()),
         counted(mock.endpoints.len(), "endpoint")
     ));
     let exit = until_interrupted(interrupts, move |drain| {
@@ -283,7 +285,7 @@ fn reload(dir: &str, key: &str, handle: &CodeMockHandle) {
             "{}\n",
             red(&format!(
                 "mock \"{}\" not reloaded: its manifest is gone",
-                handle.name()
+                printable_line(handle.name())
             ))
         ));
         return;
@@ -291,7 +293,10 @@ fn reload(dir: &str, key: &str, handle: &CodeMockHandle) {
     match handle.reload(&summary.mock) {
         Ok(()) => err(&format!(
             "{}\n",
-            dim(&format!("mock \"{}\" reloaded", handle.name()))
+            dim(&format!(
+                "mock \"{}\" reloaded",
+                printable_line(handle.name())
+            ))
         )),
         Err(error) => err(&format!("{}\n", red(&error.message))),
     }
@@ -332,7 +337,7 @@ pub fn state(values: &Parsed, dir: &str, rest: &[String], json: bool) -> Result<
         return Err(usage());
     };
     let report = list_code_mocks(dir)?;
-    let summary = find_code_mock(&report, name)?;
+    let summary = find_code_mock(&report, name).map_err(one_line_details)?;
     let mock = &summary.mock;
     let session = values.string("session");
     let history = reader_for(values.flag("verbose"), STATE_KEPT)?;
@@ -369,10 +374,8 @@ pub fn state(values: &Parsed, dir: &str, rest: &[String], json: bool) -> Result<
                     mock.name
                 )]));
             }
-            err(&format!(
-                "deleted \"{key}\" from {} ({session})\n",
-                mock.name
-            ));
+            let told = format!("deleted \"{key}\" from {} ({session})", mock.name);
+            err(&format!("{}\n", one_line(&told)));
             Exit::Ok
         }
         [verb] if verb == CLEAR_STATE => {
@@ -381,12 +384,12 @@ pub fn state(values: &Parsed, dir: &str, rest: &[String], json: bool) -> Result<
                 .map_err(failed)?;
             let whose =
                 session.map_or_else(|| "every session".to_string(), |s| format!("session {s}"));
-            err(&format!(
-                "cleared {} of {}: {}\n",
-                whose,
+            let told = format!(
+                "cleared {whose} of {}: {}",
                 mock.name,
                 counted(gone, "value")
-            ));
+            );
+            err(&format!("{}\n", one_line(&told)));
             Exit::Ok
         }
         _ => {
@@ -406,7 +409,7 @@ fn render_state(root: &str, name: &str, rows: &[preman_history::MockStateRow]) -
     ];
     if rows.is_empty() {
         lines.push(yellow("  nothing kept"));
-        return lines.join("\n");
+        return lined(&lines);
     }
     let key_width = rows
         .iter()
@@ -444,5 +447,5 @@ fn render_state(root: &str, name: &str, rows: &[preman_history::MockStateRow]) -
             dim(&told)
         ));
     }
-    lines.join("\n")
+    lined(&lines)
 }
