@@ -152,6 +152,9 @@ pub struct Failure {
     pub request: Option<String>,
 }
 
+const DRAFT_BEFORE_MESSAGES: &str = "This request shows an agent's draft, so its messages were left as they are.";
+const DRAFT_BEFORE_MESSAGES_HINT: &str = "Save or discard the draft first.";
+
 /// A banner a later success of the same kind takes down: a proto that failed to load and was
 /// then fixed should not go on saying it failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -639,9 +642,30 @@ impl SessionStore {
         }
     }
 
+    /// An agent's draft reaches the collection only when the reader saves it (record 100), and a
+    /// change to the messages would write it along. True when `node_id` shows one, which it says.
+    pub fn refuses_message_edit(self, workspace: WorkspaceStore, node_id: &str) -> bool {
+        let drafted = workspace.draft(node_id).is_some();
+        if drafted {
+            self.fail_on(
+                node_id,
+                Failure {
+                    message: DRAFT_BEFORE_MESSAGES.to_owned(),
+                    details: vec![DRAFT_BEFORE_MESSAGES_HINT.to_owned()],
+                    source: None,
+                    request: None,
+                },
+            );
+        }
+        drafted
+    }
+
     /// One change to a WebSocket request's saved messages. The engine writes the request too, so
     /// what is unsaved in it goes first, as before a Send.
     pub fn edit_message(self, workspace: WorkspaceStore, node_id: &str, edit: MessageEdit) {
+        if self.refuses_message_edit(workspace, node_id) {
+            return;
+        }
         let node_id = node_id.to_owned();
         spawn_forever(async move {
             if commit_document(self, workspace, &node_id).await {
@@ -904,7 +928,11 @@ impl SessionStore {
     pub fn save_draft(self, workspace: WorkspaceStore, node_id: &str) {
         let node_id = node_id.to_owned();
         spawn_forever(async move {
-            let open = workspace.tabs.peek().get(&node_id).is_some_and(|tab| tab.dirty());
+            let open = workspace
+                .tabs
+                .peek()
+                .get(&node_id)
+                .is_some_and(|tab| tab.document_dirty());
             if open {
                 commit_and_save(self, workspace, &node_id).await;
                 return;
@@ -942,7 +970,8 @@ impl SessionStore {
             if item.is_new() {
                 workspace.close(&node_id);
             } else if tabs.peek().get(&node_id).is_some() {
-                tabs.write().discard(&node_id);
+                // The document alone: a message typed here is the reader's, not the draft's.
+                tabs.write().saved(&node_id, None);
                 load(workspace, node_id);
             }
         });
@@ -977,11 +1006,13 @@ fn external_change(workspace: WorkspaceStore, node_ids: &[String]) {
     }
 }
 
-/// The conflict banner's Take theirs: drop the draft and read what is on disk.
+/// The conflict banner's Take theirs: drop what changed on disk and read it there.
 pub fn take_theirs(workspace: WorkspaceStore, node_id: &str) {
     let mut tabs = workspace.tabs;
-    tabs.write().discard(node_id);
-    load(workspace, node_id.to_owned());
+    let document = tabs.write().take_theirs(node_id);
+    if document {
+        load(workspace, node_id.to_owned());
+    }
 }
 
 /// `openNode`: select it, open its tab, and read it when the tab is new.
@@ -1041,10 +1072,7 @@ fn load_messages(workspace: WorkspaceStore, node_id: String) {
             problems: vec![error.message],
         });
         let mut tabs = workspace.tabs;
-        let mut tabs = tabs.write();
-        if tabs.update_messages(&node_id, |composer| composer.loaded(list)) == Some(true) {
-            tabs.conflict(&node_id);
-        }
+        tabs.write().update_messages(&node_id, |composer| composer.loaded(list));
     });
 }
 
@@ -1115,8 +1143,6 @@ async fn save_messages(session: SessionStore, workspace: WorkspaceStore, node_id
             return false;
         }
     }
-    let mut tabs = workspace.tabs;
-    tabs.write().keep_mine(node_id);
     true
 }
 

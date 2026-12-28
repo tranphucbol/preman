@@ -622,11 +622,8 @@ fn perform(store: WorkspaceStore, session: SessionStore, action: Action, node: &
         Action::SaveDraft => session.save_draft(store, &node_id),
         // Asked first: the draft is the agent's work, and nothing else holds a copy of it.
         Action::DiscardDraft => {
-            let body = if draft_of(store, &node_id) == Some(Draft::New) {
-                DISCARD_NEW_WARNING
-            } else {
-                DISCARD_EDITED_WARNING
-            };
+            let messages = store.tabs.peek().get(&node_id).is_some_and(|tab| tab.messages.dirty());
+            let body = discard_warning(draft_of(store, &node_id) == Some(Draft::New), messages);
             session.ask(Ask::Confirm {
                 title: format!("Discard the draft of {}?", node.name),
                 body: body.to_owned(),
@@ -638,7 +635,18 @@ fn perform(store: WorkspaceStore, session: SessionStore, action: Action, node: &
 }
 
 const DISCARD_NEW_WARNING: &str = "The request was never saved to the collection, so it goes with the draft.";
+const DISCARD_NEW_WITH_MESSAGES: &str =
+    "The request was never saved to the collection, so it goes with the draft, and its unsaved messages with it.";
 const DISCARD_EDITED_WARNING: &str = "The collection's file stays as it was before the agent edited it.";
+
+/// Discarding a new request closes its tab, and what was typed into its messages is nowhere else.
+fn discard_warning(new: bool, unsaved_messages: bool) -> &'static str {
+    match (new, unsaved_messages) {
+        (true, true) => DISCARD_NEW_WITH_MESSAGES,
+        (true, false) => DISCARD_NEW_WARNING,
+        (false, _) => DISCARD_EDITED_WARNING,
+    }
+}
 
 const CREATE_SUBMIT: &str = "Create";
 
@@ -1273,6 +1281,13 @@ fn mark(decoration: GitDecoration) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_unsaved_messages_when_a_draft_is_discarded_then_only_a_new_request_takes_them_along() {
+        assert!(discard_warning(true, true).ends_with("and its unsaved messages with it."));
+        assert_eq!(discard_warning(true, false), DISCARD_NEW_WARNING);
+        assert_eq!(discard_warning(false, true), DISCARD_EDITED_WARNING);
+    }
 
     #[test]
     fn given_a_request_row_when_pointing_then_it_splits_at_the_middle() {

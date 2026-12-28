@@ -356,7 +356,7 @@ pub fn RequestEditor(node_id: String) -> Element {
             // The two cells of the beside view (record 142): whatever is added goes in one of them.
             div { id: "request-head", class: "col-span-full row-start-1 flex shrink-0 flex-col",
                 DocumentChrome { node_id: node_id.clone() }
-                DocumentBanners { node_id: node_id.clone(), conflicted: tab.conflicted, orphaned: tab.orphaned.then(|| tab.saved.as_ref().map(|saved| saved.file.clone()).unwrap_or_default()) }
+                DocumentBanners { node_id: node_id.clone(), conflicted: tab.in_conflict(), orphaned: tab.orphaned.then(|| tab.saved.as_ref().map(|saved| saved.file.clone()).unwrap_or_default()) }
                 if kafka {
                     KafkaRequestBar { node_id: node_id.clone(), data: data.clone(), dirty }
                 } else if sql {
@@ -487,7 +487,7 @@ pub fn GroupEditor(node_id: String, collection: bool) -> Element {
             "data-node": "{node_id}",
             "data-dirty": "{dirty}",
             DocumentChrome { node_id: node_id.clone() }
-            DocumentBanners { node_id: node_id.clone(), conflicted: tab.conflicted, orphaned: tab.orphaned.then(|| tab.saved.as_ref().map(|saved| saved.file.clone()).unwrap_or_default()) }
+            DocumentBanners { node_id: node_id.clone(), conflicted: tab.in_conflict(), orphaned: tab.orphaned.then(|| tab.saved.as_ref().map(|saved| saved.file.clone()).unwrap_or_default()) }
             // Save hangs on the sub-tab row: a group has no target to address, so there is no bar.
             div {
                 role: "tablist",

@@ -68,6 +68,9 @@ pub struct MessageDraft {
     pub content_type: String,
     #[serde(default)]
     pub content: String,
+    /// Its file changed on disk since: the editor asks which to keep.
+    #[serde(skip)]
+    pub conflicted: bool,
 }
 
 impl MessageDraft {
@@ -77,6 +80,7 @@ impl MessageDraft {
             name: String::new(),
             content_type: JSON.to_owned(),
             content: String::new(),
+            conflicted: false,
         }
     }
 
@@ -93,6 +97,7 @@ impl From<&SavedMessage> for MessageDraft {
             name: saved.name.clone(),
             content_type: saved.content_type.clone(),
             content: saved.content.clone(),
+            conflicted: false,
         }
     }
 }
@@ -217,14 +222,19 @@ impl Composer {
         });
     }
 
-    /// The folder as the engine read it. True when a message with unsaved text changed on disk.
-    pub fn loaded(&mut self, list: SavedMessageList) -> bool {
-        let conflict = self.drafts.iter().any(|draft| {
-            let of = |list: &[SavedMessage]| list.iter().find(|m| Some(&m.file) == draft.file.as_ref()).cloned();
-            matches!((of(&self.saved), of(&list.messages)), (Some(was), Some(is))
-                if (&was.content, &was.content_type) != (&is.content, &is.content_type)
-                    && (&draft.content, &draft.content_type) != (&is.content, &is.content_type))
-        });
+    /// The folder as the engine read it. A message with unsaved text that changed on disk is in
+    /// conflict.
+    pub fn loaded(&mut self, list: SavedMessageList) {
+        for draft in &mut self.drafts {
+            let file = draft.file.as_deref();
+            let was = self.saved.iter().find(|m| Some(m.file.as_str()) == file);
+            let is = list.messages.iter().find(|m| Some(m.file.as_str()) == file);
+            if let (Some(was), Some(is)) = (was, is)
+                && (&was.content, &was.content_type) != (&is.content, &is.content_type)
+            {
+                draft.conflicted = true;
+            }
+        }
         self.saved = list.messages;
         self.problems = list.problems;
         for draft in &mut self.drafts {
@@ -233,7 +243,6 @@ impl Composer {
             }
         }
         self.drop_unchanged();
-        conflict
     }
 
     /// `file`'s message was written as `message`: its draft is done, and it stays the one shown.
@@ -266,6 +275,7 @@ impl Composer {
             self.write(Some(&message.file), |now| {
                 now.content = draft.content;
                 now.content_type = draft.content_type;
+                now.conflicted = draft.conflicted;
             });
         }
     }
@@ -276,9 +286,20 @@ impl Composer {
         self.picked = Picked::First;
     }
 
-    /// The drafts go and the files show again.
-    pub fn discard(&mut self) {
-        self.drafts.clear();
+    /// Kept here and not with the document's: saving the request answers nothing about a message.
+    pub fn conflicted(&self) -> bool {
+        self.drafts.iter().any(|draft| draft.conflicted)
+    }
+
+    pub fn keep_mine(&mut self) {
+        for draft in &mut self.drafts {
+            draft.conflicted = false;
+        }
+    }
+
+    /// What changed on disk shows as it is there; every other unsaved message stays.
+    pub fn take_theirs(&mut self) {
+        self.drafts.retain(|draft| !draft.conflicted);
     }
 
     /// Unsaved messages of an earlier session, before the folder is read.
@@ -390,12 +411,28 @@ mod tests {
     fn given_unsaved_text_when_the_file_changes_on_disk_then_it_is_a_conflict_and_the_text_stays() {
         let mut composer = composer();
         composer.write(Some(&file("Cancel")), |draft| draft.content = "[1]".to_owned());
-        assert!(!composer.loaded(list(vec![message("Subscribe", "9"), message("Cancel", "[]")])));
-        assert!(composer.loaded(list(vec![message("Cancel", "[2]")])));
+        composer.loaded(list(vec![message("Subscribe", "9"), message("Cancel", "[]")]));
+        assert!(!composer.conflicted());
+        composer.loaded(list(vec![message("Cancel", "[2]")]));
+        assert!(composer.conflicted());
         assert_eq!(composer.drafts()[0].content, "[1]");
-        composer.discard();
+        composer.take_theirs();
+        assert!(!composer.dirty());
         composer.pick(&file("Cancel"));
         assert_eq!(composer.shown().content, "[2]");
+    }
+
+    #[test]
+    fn given_two_unsaved_messages_when_one_changes_on_disk_then_theirs_takes_that_one_alone() {
+        let mut composer = composer();
+        composer.write(Some(&file("Subscribe")), |draft| draft.content = "mine".to_owned());
+        composer.write(Some(&file("Cancel")), |draft| draft.content = "[1]".to_owned());
+        composer.loaded(list(vec![message("Subscribe", "{}"), message("Cancel", "[2]")]));
+        composer.take_theirs();
+        composer.pick(&file("Cancel"));
+        assert_eq!(composer.shown().content, "[2]");
+        composer.pick(&file("Subscribe"));
+        assert_eq!(composer.shown().content, "mine");
     }
 
     #[test]
@@ -437,7 +474,8 @@ mod tests {
             ..MessageDraft::from(&message("Cancel", ""))
         };
         composer.restore(vec![draft, MessageDraft::from(&message("Subscribe", "{}"))]);
-        assert!(!composer.loaded(list(vec![message("Subscribe", "{}"), message("Cancel", "[]")])));
+        composer.loaded(list(vec![message("Subscribe", "{}"), message("Cancel", "[]")]));
+        assert!(!composer.conflicted());
         assert_eq!(composer.drafts().len(), 1);
     }
 

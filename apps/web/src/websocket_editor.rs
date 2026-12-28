@@ -185,6 +185,10 @@ enum MessageAction {
 }
 
 fn act(session: SessionStore, workspace: WorkspaceStore, node_id: String, shown: MessageDraft, action: MessageAction) {
+    // Refused before the dialog asks for a name; the edit checks again, as a draft may come meanwhile.
+    if shown.file.is_some() && session.refuses_message_edit(workspace, &node_id) {
+        return;
+    }
     match action {
         MessageAction::Rename => {
             let initial = match &shown.file {
