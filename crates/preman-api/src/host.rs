@@ -264,6 +264,8 @@ struct Inner {
     git: GitReader,
     state: Mutex<State>,
     git_generation: AtomicU64,
+    /// Held while git is read: a slow read is never joined by a second one.
+    git_turn: Mutex<()>,
 }
 
 /// One workspace's engine. Cheap to clone; every clone is the same engine.
@@ -394,6 +396,7 @@ impl EngineHost {
                 git: options.git,
                 state: Mutex::new(State::default()),
                 git_generation: AtomicU64::new(0),
+                git_turn: Mutex::new(()),
             }),
         }
     }
@@ -500,11 +503,13 @@ impl EngineHost {
             std::thread::sleep(GIT_STATUS_DEBOUNCE);
             let Some(inner) = weak.upgrade() else { return };
             let current = || inner.git_generation.load(Ordering::SeqCst) == generation;
+            let turn = inner.git_turn.lock().unwrap_or_else(|p| p.into_inner());
             if !current() {
                 return;
             }
-            // Read without the lock: git can take seconds, and a save must not wait on it.
+            // Read without the state's lock: git can take seconds, and a save must not wait on it.
             let status = (inner.git)(&inner.root);
+            drop(turn);
             let state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
             // A later batch scheduled a later read, whose answer is the one to show: this one
             // could land after it and paint an older tree.
@@ -947,6 +952,11 @@ impl EngineHost {
     /// `git-status`, read outside the lock.
     pub fn git_status(&self) -> Result<GitStatus, PremanError> {
         drop(self.lock()?);
+        let _turn = self
+            .inner
+            .git_turn
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         Ok((self.inner.git)(&self.inner.root))
     }
 

@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { expect } from "@wdio/globals";
@@ -45,6 +45,10 @@ const MENU_RETRY_MS = 500;
 // HOST_RESPAWN_LIMIT in hosts.ts and hosts.rs.
 const ENGINE_RESPAWN_LIMIT = 3;
 const NOT_A_WORKSPACE = "That directory is not a Postman workspace";
+/** How long git takes in the slow workspace: longer than a test waits for anything on the page. */
+const SLOW_GIT_SECONDS = 12;
+const ANSWER_SLACK_MS = 2_000;
+const MODIFIED_MARK = 'span[title="Modified in git"]';
 
 type Browser = WebdriverIO.Browser;
 
@@ -151,6 +155,31 @@ function enginePids(root: string): number[] {
   } catch {
     return [];
   }
+}
+
+/** A workspace in a git repository of its own, with `changed` modified since the commit. */
+function repositoryCopy(changed: string): string {
+  const root = workspaceCopy();
+  const own = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+  const git = (...args: string[]): void => {
+    execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
+      env: { ...own, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    });
+  };
+  git("init", "-q");
+  git("add", "-A");
+  git("commit", "-q", "-m", "fixture");
+  appendFileSync(join(root, changed), "# changed\n");
+  return root;
+}
+
+/** A `PATH` whose git waits before it reads the status of `root`. */
+function pathWithSlowGit(root: string): string {
+  const folder = mkdtempSync(join(tmpdir(), "preman-slow-git-"));
+  const git = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const script = `case "$*" in *${basename(root)}*" status "*) sleep ${SLOW_GIT_SECONDS};; esac`;
+  writeFileSync(join(folder, "git"), `#!/bin/sh\n${script}\nexec '${git}' "$@"\n`, { mode: 0o755 });
+  return [folder, process.env.PATH].join(delimiter);
 }
 
 const SIDEBAR_HANDLE = "[role=separator][aria-label='Resize the sidebar']";
@@ -399,6 +428,32 @@ describe("the app's lifecycle and the data it keeps", () => {
     await expect(first.browser.$("#workspace-picker")).toHaveText(expect.stringContaining(basename(other)));
     await waitForTree(first.browser);
     expect(readState(profile).activeRoot).toBe(other);
+  });
+
+  it("givenAWorkspaceWhoseGitIsSlow_whenAnotherIsOpened_thenItDoesNotWaitAndKeepsItsOwnMarks", async function () {
+    // The slow git is a shell script.
+    if (process.platform === "win32") this.skip();
+    const profile = throwawayProfile();
+    const slow = repositoryCopy(ECHO_ID);
+    const other = repositoryCopy(PING_ID);
+    const { browser } = await start({ [PROFILE_ENV]: profile, [WORKSPACE_ENV]: slow, PATH: pathWithSlowGit(slow) });
+    const slowUntil = Date.now() + SLOW_GIT_SECONDS * 1_000;
+    await waitForTree(browser);
+    const mark = (id: string) => browser.$(`${ROW_SELECTOR}[data-node-id="${id}"]`).$(MODIFIED_MARK);
+
+    const second = spawn(BINARY, [other], {
+      env: { ...process.env, [PROFILE_ENV]: profile, [WORKSPACE_ENV]: "" },
+      stdio: "ignore",
+    });
+    await new Promise((done) => second.once("exit", done));
+    await expect(browser.$("#workspace-picker")).toHaveText(expect.stringContaining(basename(other)));
+    await expect(mark(PING_ID)).toBeDisplayed();
+    expect(Date.now()).toBeLessThan(slowUntil);
+
+    // The first workspace's answer comes now, and belongs to no row on screen.
+    await browser.pause(slowUntil - Date.now() + ANSWER_SLACK_MS);
+    await expect(mark(PING_ID)).toBeDisplayed();
+    await expect(mark(ECHO_ID)).not.toBeExisting();
   });
 
   it("givenADirectoryThatIsNotAWorkspace_whenLaunchedWithIt_thenTheAppSaysSoAndOpensNothing", async () => {
