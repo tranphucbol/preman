@@ -153,7 +153,8 @@ pub struct Failure {
 }
 
 const DRAFT_BEFORE_MESSAGES: &str = "This request shows an agent's draft, so its messages were left as they are.";
-const DRAFT_BEFORE_MESSAGES_HINT: &str = "Save or discard the draft first.";
+const DRAFT_FIRST_HINT: &str = "Save or discard the draft first.";
+const DRAFT_BEFORE_MOVE: &str = "shows an agent's draft and has an unsaved message, so nothing was renamed or moved.";
 
 /// A banner a later success of the same kind takes down: a proto that failed to load and was
 /// then fixed should not go on saying it failed.
@@ -651,7 +652,7 @@ impl SessionStore {
                 node_id,
                 Failure {
                     message: DRAFT_BEFORE_MESSAGES.to_owned(),
-                    details: vec![DRAFT_BEFORE_MESSAGES_HINT.to_owned()],
+                    details: vec![DRAFT_FIRST_HINT.to_owned()],
                     source: None,
                     request: None,
                 },
@@ -703,8 +704,27 @@ impl SessionStore {
         spawn_forever(async move {
             editor::flush();
             dom::sleep(0).await;
+            let held = from.as_deref().and_then(|from| {
+                let tabs = workspace.tabs.peek();
+                let tab = tabs.held_by_draft(from, |id| workspace.draft(id).is_some())?;
+                Some(tab.title.clone())
+            });
+            if let Some(title) = held {
+                self.fail(Failure {
+                    message: format!("{title} {DRAFT_BEFORE_MOVE}"),
+                    details: vec![DRAFT_FIRST_HINT.to_owned()],
+                    source: None,
+                    request: None,
+                });
+                return;
+            }
             match (from, apply(ops).await) {
-                (Some(from), Ok(Some(to))) => self.follow_messages(workspace, &from, &to),
+                (Some(from), Ok(Some(to))) => {
+                    // What was typed meanwhile is still under the old id.
+                    editor::flush();
+                    dom::sleep(0).await;
+                    self.follow_messages(workspace, &from, &to);
+                }
                 (_, Ok(_)) => {}
                 (_, Err(error)) => self.fail(error),
             }
@@ -713,7 +733,7 @@ impl SessionStore {
 
     fn follow_messages(mut self, workspace: WorkspaceStore, from: &str, to: &str) {
         let mut moved = workspace.tabs.peek().moved_with_messages(from, to);
-        // An agent's draft is kept under the old id, and its tab with it.
+        // An agent's draft that came meanwhile is kept under the old id, and its tab with it.
         moved.retain(|pair| workspace.draft(&pair.from).is_none());
         for pair in &moved {
             self.runs.write().rekey(&pair.from, &pair.to);
@@ -1014,7 +1034,7 @@ fn external_change(workspace: WorkspaceStore, node_ids: &[String]) {
     // A message file is no node. Which request it belongs to is the engine's to say, so each open
     // one reads its folder again.
     if node_ids.iter().any(|id| is_message_file(id)) {
-        let open: Vec<String> = tabs.peek().tabs.iter().map(|tab| tab.node_id.clone()).collect();
+        let open = tabs.peek().message_readers(None);
         for node_id in open {
             load_messages(workspace, node_id);
         }
@@ -1112,6 +1132,9 @@ fn load_messages(workspace: WorkspaceStore, node_id: String) {
                 messages: Vec::new(),
                 problems: vec![error.message],
             });
+            // What was typed a moment ago is unsaved text too, or the answer would take its place.
+            editor::flush();
+            dom::sleep(0).await;
             let again = tabs
                 .write()
                 .update_messages(&node_id, |composer| composer.answered(reading, list));
@@ -1166,6 +1189,11 @@ async fn write_message(
         },
         (_, None) => {}
     });
+    let others = tabs.message_readers(Some(node_id));
+    drop(tabs);
+    for other in others {
+        load_messages(workspace, other);
+    }
     true
 }
 

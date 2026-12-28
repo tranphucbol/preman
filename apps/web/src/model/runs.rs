@@ -589,7 +589,6 @@ impl Runs {
         self.active_run_id.as_deref().and_then(|id| self.run(id))
     }
 
-    /// `useLatestRunFor`: the most recent run of a node, which a request tab's own pane shows.
     /// The request has another id now. What it ran, an open connection included, shows under it.
     pub fn rekey(&mut self, from: &str, to: &str) {
         for (_, item) in &mut self.requests {
@@ -599,6 +598,7 @@ impl Runs {
         }
     }
 
+    /// `useLatestRunFor`: the most recent run of a node, which a request tab's own pane shows.
     pub fn latest_for(&self, node_id: &str) -> Option<&RequestRun> {
         self.requests
             .iter()

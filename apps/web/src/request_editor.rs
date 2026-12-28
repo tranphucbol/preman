@@ -54,7 +54,7 @@ use crate::model::request::{
     script_phase, script_types, steps, uses_reflection, value_at,
 };
 use crate::model::suggest::ScriptContext;
-use crate::model::tabs::{BodyView, SubTab, SubTabEntry, resolve_sub_tab};
+use crate::model::tabs::{BodyView, SubTab, SubTabEntry, Tab, resolve_sub_tab};
 use crate::open_file::open_file;
 use crate::pair_preview::ParamsPreview;
 use crate::palette::{PaletteDialog, PaletteIds};
@@ -74,6 +74,8 @@ const LOADING: &str = "Loading.";
 const CHANGED_ON_DISK: &str = "This file changed on disk while you were editing it.";
 const DELETED_ON_DISK: &str = "This file was deleted while you were editing it.";
 const ORPHANED_MESSAGE: &str = "This file is gone from disk. Saving will write it back.";
+const ORPHANED_WITH_A_MESSAGE: &str =
+    "This request is gone from disk, so its unsaved message cannot be saved. Copy the text to keep it.";
 const NOTHING_LOADED: &str = "Nothing loaded.";
 const URL_PLACEHOLDER: &str = "{{base_url}}/path";
 /// The names the fixtures and the docs use, so the empty field shows the form the parser reads.
@@ -356,7 +358,7 @@ pub fn RequestEditor(node_id: String) -> Element {
             // The two cells of the beside view (record 142): whatever is added goes in one of them.
             div { id: "request-head", class: "col-span-full row-start-1 flex shrink-0 flex-col",
                 DocumentChrome { node_id: node_id.clone() }
-                DocumentBanners { node_id: node_id.clone(), conflicted: tab.in_conflict(), orphaned: tab.orphaned.then(|| tab.saved.as_ref().map(|saved| saved.file.clone()).unwrap_or_default()) }
+                DocumentBanners { node_id: node_id.clone(), conflicted: tab.in_conflict(), orphaned: orphaned(&tab) }
                 if kafka {
                     KafkaRequestBar { node_id: node_id.clone(), data: data.clone(), dirty }
                 } else if sql {
@@ -487,7 +489,7 @@ pub fn GroupEditor(node_id: String, collection: bool) -> Element {
             "data-node": "{node_id}",
             "data-dirty": "{dirty}",
             DocumentChrome { node_id: node_id.clone() }
-            DocumentBanners { node_id: node_id.clone(), conflicted: tab.in_conflict(), orphaned: tab.orphaned.then(|| tab.saved.as_ref().map(|saved| saved.file.clone()).unwrap_or_default()) }
+            DocumentBanners { node_id: node_id.clone(), conflicted: tab.in_conflict(), orphaned: orphaned(&tab) }
             // Save hangs on the sub-tab row: a group has no target to address, so there is no bar.
             div {
                 role: "tablist",
@@ -540,12 +542,24 @@ pub(crate) fn load_failure(message: &str, details: &[String]) -> Element {
     }
 }
 
+/// What to say over a tab whose file is gone, and that file. Saving writes the request back only when
+/// something in the request itself is unsaved.
+fn orphaned(tab: &Tab) -> Option<(&'static str, String)> {
+    let message = if tab.messages.dirty() && !tab.document_dirty() {
+        ORPHANED_WITH_A_MESSAGE
+    } else {
+        ORPHANED_MESSAGE
+    };
+    let file = || tab.saved.as_ref().map(|saved| saved.file.clone()).unwrap_or_default();
+    tab.orphaned.then(|| (message, file()))
+}
+
 /// `DocumentChrome`'s two banners, each in its own presence as there: the file changed under
-/// unsaved work, and the file gone. `orphaned` carries the file the banner names. A third says
+/// unsaved work, and the file gone. `orphaned` is that banner's words and the file it names. A third says
 /// what failed on this request (a save, a send, its protos), here rather than in the corner
 /// (record 097).
 #[component]
-pub(crate) fn DocumentBanners(node_id: String, conflicted: bool, orphaned: Option<String>) -> Element {
+pub(crate) fn DocumentBanners(node_id: String, conflicted: bool, orphaned: Option<(&'static str, String)>) -> Element {
     let session = use_context::<SessionStore>();
     let mut failure = session.failure;
     let still_there = orphaned.is_some();
@@ -567,9 +581,9 @@ pub(crate) fn DocumentBanners(node_id: String, conflicted: bool, orphaned: Optio
         }
         BannerPresence {
             shown: orphaned,
-            render: move |file: String| rsx! {
+            render: move |(message, file): (&'static str, String)| rsx! {
                 div { id: "orphan-banner", class: "contents",
-                    Banner { tone: BannerTone::Danger, message: ORPHANED_MESSAGE.to_owned(), detail: file }
+                    Banner { tone: BannerTone::Danger, message: message.to_owned(), detail: file }
                 }
             },
         }
@@ -2296,6 +2310,7 @@ fn YamlPane(node_id: String, text: String) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::tabs::Tabs;
 
     #[test]
     fn sub_tabs_are_the_ones_electron_lists() {
@@ -2306,6 +2321,22 @@ mod tests {
         );
         let grpc: Vec<&str> = GRPC_SUB_TABS.iter().map(|entry| entry.label).collect();
         assert_eq!(grpc, ["Metadata", "Message", "Scripts", "Settings", "YAML"]);
+    }
+
+    #[test]
+    fn given_a_request_gone_from_disk_when_only_its_message_is_unsaved_then_the_banner_promises_no_save() {
+        let mut tabs = Tabs::default();
+        tabs.open(&crate::model::tests::request("a", "p", 1.0, 1));
+        let said = |tabs: &Tabs| tabs.get("a").and_then(orphaned).map(|(message, _)| message);
+        assert_eq!(said(&tabs), None);
+        tabs.orphan("a");
+        assert_eq!(said(&tabs), Some(ORPHANED_MESSAGE));
+        tabs.update_messages("a", |composer| {
+            composer.write(None, |draft| draft.content = "hi".to_owned());
+        });
+        assert_eq!(said(&tabs), Some(ORPHANED_WITH_A_MESSAGE));
+        tabs.set_text("a", "url: mine".to_owned());
+        assert_eq!(said(&tabs), Some(ORPHANED_MESSAGE));
     }
 
     #[test]

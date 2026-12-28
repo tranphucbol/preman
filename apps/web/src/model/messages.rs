@@ -155,12 +155,39 @@ impl Composer {
         self.drafts.iter().find(|draft| draft.file.as_deref() == file)
     }
 
+    /// The unsaved messages whose file is gone. Nothing but this tab has their text.
+    fn gone(&self) -> impl Iterator<Item = &MessageDraft> {
+        self.drafts
+            .iter()
+            .filter(|draft| draft.file.as_ref().is_some_and(|file| !self.has(file)))
+    }
+
+    /// The file, name and format of each message the list shows: every saved one with its format as
+    /// the editor has it, then each whose file is gone.
+    pub fn listed(&self) -> Vec<(&str, &str, &str)> {
+        let saved = self.saved.iter().map(|message| {
+            let format = self
+                .draft(Some(&message.file))
+                .map_or(&message.content_type, |draft| &draft.content_type);
+            (message.file.as_str(), message.name.as_str(), format.as_str())
+        });
+        let gone = self
+            .gone()
+            .filter_map(|draft| Some((draft.file.as_deref()?, draft.name.as_str(), draft.content_type.as_str())));
+        saved.chain(gone).collect()
+    }
+
     /// The file of the message the editor shows; `None` for the new one.
     fn shown_file(&self) -> Option<&str> {
         match &self.picked {
             Picked::File(file) if self.has(file) || self.draft(Some(file)).is_some() => Some(file),
             Picked::New => None,
-            _ => self.saved.first().map(|message| message.file.as_str()),
+            // One whose file went while nobody had picked it stays in sight.
+            _ => self
+                .gone()
+                .next()
+                .and_then(|draft| draft.file.as_deref())
+                .or_else(|| self.saved.first().map(|message| message.file.as_str())),
         }
     }
 
@@ -316,6 +343,8 @@ impl Composer {
     /// `file`'s message was written with this format and text, and is `message` now. Its draft is done
     /// unless more was typed meanwhile, which stays unsaved.
     pub fn written(&mut self, file: Option<&str>, content_type: &str, content: &str, message: SavedMessage) {
+        let shown = self.shown_file() == file;
+        let now = message.file.clone();
         self.drafts.retain(|draft| {
             draft.file.as_deref() != file || draft.content_type != content_type || draft.content != content
         });
@@ -325,6 +354,9 @@ impl Composer {
             }
         }
         self.became(file, message);
+        if shown {
+            self.pick(&now);
+        }
     }
 
     /// `file`'s message is `message` now. It stays the one shown, and its unsaved text goes along.
@@ -616,6 +648,34 @@ mod tests {
         let unsaved = composer.unsaved();
         assert_eq!((unsaved.len(), unsaved[0].name.as_str()), (1, "Cancel"));
         assert!(!composer.is_saved(&unsaved[0]));
+    }
+
+    #[test]
+    fn given_unsaved_text_nobody_picked_when_every_file_goes_then_it_is_shown_and_stays_in_the_list() {
+        let mut composer = composer();
+        composer.write(Some(&file("Subscribe")), |draft| draft.content = "[1]".to_owned());
+        composer.loaded(list(vec![message("Cancel", "[]")]));
+        assert_eq!(composer.shown().content, "[1]");
+        composer.loaded(list(Vec::new()));
+        assert_eq!(composer.shown().content, "[1]");
+        composer.pick_new();
+        assert_eq!(composer.shown().content, "");
+        let subscribe = file("Subscribe");
+        assert_eq!(composer.listed(), [(subscribe.as_str(), "Subscribe", JSON)]);
+        composer.pick(&subscribe);
+        assert_eq!(composer.shown().content, "[1]");
+    }
+
+    #[test]
+    fn given_a_shown_message_whose_file_is_gone_when_saved_again_then_it_is_still_the_one_shown() {
+        let mut composer = composer();
+        composer.write(Some(&file("Cancel")), |draft| draft.content = "[1]".to_owned());
+        composer.loaded(list(vec![message("Subscribe", "{}")]));
+        composer.written(Some(&file("Cancel")), JSON, "[1]", message("Cancel", "[1]"));
+        assert_eq!(composer.shown().name, "Cancel");
+        assert!(!composer.dirty());
+        let names: Vec<&str> = composer.listed().iter().map(|(_, name, _)| *name).collect();
+        assert_eq!(names, ["Subscribe", "Cancel"]);
     }
 
     #[test]

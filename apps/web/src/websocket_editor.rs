@@ -260,19 +260,11 @@ pub fn WebSocketMessagePane(node_id: String, messages: Composer) -> Element {
     let is_new = shown.file.is_none();
     let new_is_work = messages.unsaved().iter().any(|draft| draft.file.is_none());
     let mut choices: Vec<Choice> = messages
-        .saved()
-        .iter()
-        .map(|message| {
-            // The format as the editor has it, which may not be saved yet.
-            let format = messages
-                .drafts()
-                .iter()
-                .find(|draft| draft.file.as_ref() == Some(&message.file))
-                .map_or(&message.content_type, |draft| &draft.content_type);
-            Choice {
-                end: Some(format_label(format).to_owned()),
-                ..Choice::new(&message.file, &message.name)
-            }
+        .listed()
+        .into_iter()
+        .map(|(file, name, format)| Choice {
+            end: Some(format_label(format).to_owned()),
+            ..Choice::new(file, name)
         })
         .collect();
     let separator_before = (!choices.is_empty()).then_some(choices.len());

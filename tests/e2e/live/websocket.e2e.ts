@@ -416,8 +416,11 @@ describe("a WebSocket request in the window", () => {
       await disconnect();
       writeFileSync(file, before);
     } finally {
-      await rename("trades", "orders");
-      await browser.waitUntil(() => existsSync(MESSAGES));
+      // A rename that never happened has nothing to undo, and undoing it would hide why.
+      if (existsSync(moved)) {
+        await rename("trades", "orders");
+        await browser.waitUntil(() => existsSync(MESSAGES));
+      }
     }
   });
 
