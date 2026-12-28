@@ -538,6 +538,7 @@ const SWATCHES: [&str; 12] = [
     "method-kafka",
     "method-sql",
     "method-redis",
+    "method-websocket",
 ];
 const FONT_FIELD: &str =
     "h-control-lg w-full min-w-0 rounded-sm border bg-control px-2 text-xs text-ink placeholder:text-ink-faint";

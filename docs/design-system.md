@@ -381,8 +381,9 @@ and three copies of the map is how one of them ends up a shade off.
 `--color-method-kafka` is the seventh verb, Kafka's `PRODUCE` and `CONSUME`. It lives in
 `VERB_TOKENS`, not `COLOR_TOKENS`, because the six there are frozen against the TypeScript
 generator; `generate.rs` picks it after the six without moving them — the palette's orange when it
-stands apart, else the nearest colour that does. `--color-method-sql` and `--color-method-redis`, a
-rose, are picked after it in the same way, and the audit holds all nine pairwise distinct.
+stands apart, else the nearest colour that does. `--color-method-sql`,
+`--color-method-redis`, a rose, and `--color-method-websocket`, a teal, are picked after it in the same
+way, and the audit holds all ten pairwise distinct.
 
 The five `--color-brand-*` tokens are the databases a SQL request reaches: MySQL, MariaDB, TiDB,
 Postgres and SQLite, in `BRAND_TOKENS` (record 133). A logo is drawn in its product's colour, so
