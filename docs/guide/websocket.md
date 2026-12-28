@@ -127,8 +127,9 @@ ended by messages
 ```
 
 Messages print as they arrive: a JSON object or array laid out, other text as it is, bytes as base64. `--verbose`
-adds the messages sent, with `↑ sent` and `↓ received` above each, and the headers. Control characters in the messages
-preman prints are shown as `\u001b` and the like.
+adds the messages sent, with `↑ sent` and `↓ received` above each, and the headers. Control characters from
+the server or a script are printed as text, such as `\u001b`, also when the output goes to a pipe or a file;
+`--json` holds each message exactly as it came. [Control characters](cli.md#control-characters) has the rest.
 
 `--json` holds `messages`, `sent`, `received`, `leftOut`, `close` and any `warnings`. The newest 10,000 messages that
 fit in 10 MiB are kept, as for a [gRPC stream](../reference.md#streaming-methods).

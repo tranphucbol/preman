@@ -38,7 +38,7 @@ const REDACT_KEEP: usize = 8;
 pub(super) const NO_RESPONSE_LABEL: &str = "no response";
 const MESSAGE_NOUN: &str = "message";
 const MESSAGES_NOUN: &str = "messages";
-const JSON_INDENT: usize = 2;
+pub(super) const JSON_INDENT: usize = 2;
 const BAIL_FLAG_LINE: &str = "stopped early: --bail";
 const ABORT_FALLBACK: &str = "an inherited script failed";
 const TIMEOUT_BAIL_LINE: &str = "stopped early: run budget exhausted";
@@ -81,10 +81,14 @@ fn status_style(status: ItemStatus) -> (&'static str, Paint) {
 
 /// Pretty-print with syntax colouring; `None` is JS's `undefined`.
 pub fn colorize_json(value: Option<&Value>) -> String {
-    let text = value.map_or_else(
+    paint_json(value.map_or_else(
         || "undefined".to_string(),
         |v| data(&stringify(v, JSON_INDENT)),
-    );
+    ))
+}
+
+/// Laid-out JSON with each of its tokens painted.
+pub(super) fn paint_json(text: String) -> String {
     if !color::enabled() {
         return text;
     }

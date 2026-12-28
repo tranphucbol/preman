@@ -98,7 +98,8 @@ line break in a name or another value with one line to itself is printed as `\n`
 Characters that only change how text reads, such as the right-to-left override U+202E or a zero-width
 space, are printed as they are. A name or a body that holds one can look different from what it is.
 
-A body, a copied command and a JUnit report are written exactly as they came when standard output is a
+The messages of a WebSocket are printed that way everywhere. Any other body, a copied command and a JUnit
+report are written exactly as they came when standard output is a
 pipe or a file. Showing such a file with `cat` can still move the terminal.
 
 ## In CI

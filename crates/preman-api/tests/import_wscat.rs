@@ -132,3 +132,26 @@ fn given_a_message_that_cannot_be_written_when_applied_then_nothing_of_the_impor
         assert!(!std::path::Path::new(&left).exists(), "{left}");
     }
 }
+
+#[test]
+fn given_an_address_with_a_login_when_imported_then_no_part_of_it_is_in_the_name_or_the_file_name()
+{
+    for (address, name) in [
+        ("ws://reader:secret@orders.test", "orders.test"),
+        ("wss://reader:sec/ret@orders.test", "orders.test"),
+        ("reader:secret@orders.test", "orders.test"),
+        ("wss://reader:secret@orders.test/updates?x=a@b", "updates"),
+    ] {
+        let clone = clone_of(FIXTURE);
+        let plan = plan(&clone, &format!("wscat -c '{address}'"));
+
+        let file = apply_import_plan(&clone.root, &orders(&clone), &plan, None).unwrap();
+
+        assert_eq!(plan.name, name, "{address}");
+        assert!(
+            file.ends_with(&format!("/{name}.request.yaml")),
+            "{address}: {file}"
+        );
+        assert!(plan.contents.contains(address), "{}", plan.contents);
+    }
+}

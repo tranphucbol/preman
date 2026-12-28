@@ -1,61 +1,26 @@
 //! How a `websocket-request` run reads in a terminal (record 152): the messages were printed as they
 //! came, so the report says how the connection ended and how many went each way.
 //!
-//! What the server wrote is printed with its control characters escaped: a message or a close
-//! reason must not move the cursor or clear the screen. `--json` keeps the text as it came.
+//! What the server wrote is never marked for [`crate::terminal`], so its control characters are escaped
+//! in a pipe too: messages are printed between preman's own lines, and `--json` has them as they came.
 
-use indexmap::IndexMap;
 use preman_errors::Exit;
 use preman_http::invoke::NO_RESPONSE_STATUS;
+use preman_protobuf::json::stringify;
 use preman_runner::wire::SseFrame;
 use preman_runner::{WebSocketHeading, WebSocketRunOutcome};
-use preman_scripts::send::HeaderValue;
 use serde_json::Value;
 
 use crate::color::{bold, cyan, dim, green, red, yellow};
 use crate::render::outcome::{
-    NO_RESPONSE_LABEL, colorize_json, header_entries, parse_json, path_and_search, render_entries,
+    JSON_INDENT, NO_RESPONSE_LABEL, header_entries, paint_json, parse_json, path_and_search,
+    render_entries,
 };
+use crate::terminal::printable_line;
 
 const WEBSOCKET_METHOD_LABEL: &str = "WS";
 const BINARY_LABEL: &str = "binary, shown as base64:";
 const CANCELLED: &str = "cancelled";
-
-const ESCAPE: char = '\u{1b}';
-
-/// `text` with every control character but a tab and a line break written as `\u001b`.
-fn printable(text: &str) -> String {
-    let mut shown = String::with_capacity(text.len());
-    let mut rest = text.chars().peekable();
-    while let Some(next) = rest.next() {
-        let breaks = matches!(next, '\n' | '\t') || (next == '\r' && rest.peek() == Some(&'\n'));
-        if next.is_control() && !breaks {
-            shown.push_str(&format!("\\u{:04x}", u32::from(next)));
-        } else {
-            shown.push(next);
-        }
-    }
-    shown
-}
-
-/// [`printable`] for text that is already coloured and holds no ESC of the server's: laid-out JSON
-/// escapes it, and an HTTP header cannot carry one.
-fn printable_coloured(text: &str) -> String {
-    text.split(ESCAPE)
-        .map(printable)
-        .collect::<Vec<_>>()
-        .join(&ESCAPE.to_string())
-}
-
-fn shown_json(value: &Value) -> String {
-    printable_coloured(&colorize_json(Some(value)))
-}
-
-fn render_headers(label: &str, headers: &IndexMap<String, HeaderValue>, out: &mut Vec<String>) {
-    let mut lines = Vec::new();
-    render_entries(label, header_entries(headers), &mut lines);
-    out.extend(lines.iter().map(|line| printable_coloured(line)));
-}
 
 pub fn websocket_heading(path: &str, outcome: &WebSocketRunOutcome) -> WebSocketHeading {
     WebSocketHeading {
@@ -79,12 +44,21 @@ pub fn websocket_header_lines(heading: &WebSocketHeading) -> Vec<String> {
         heading.target.origin, heading.target.source
     );
     if let Some(protocol) = &heading.protocol {
-        target.push_str(&format!(" · protocol {}", printable(protocol)));
+        target.push_str(&format!(" · protocol {protocol}"));
     }
     vec![
-        format!("{}  {}  {}", bold(&heading.path), dim("→"), cyan(&call)),
-        dim(&target),
+        format!(
+            "{}  {}  {}",
+            bold(&printable_line(&heading.path)),
+            dim("→"),
+            cyan(&printable_line(&call))
+        ),
+        dim(&printable_line(&target)),
     ]
+}
+
+fn laid_out(value: &Value) -> String {
+    paint_json(stringify(value, JSON_INDENT))
 }
 
 /// One message: a JSON object or array laid out, other text as it came, bytes as base64.
@@ -93,8 +67,8 @@ pub fn websocket_message(frame: &SseFrame) -> String {
         return format!("{}\n{}", dim(BINARY_LABEL), frame.data);
     }
     match parse_json(&frame.data) {
-        Some(value @ (Value::Object(_) | Value::Array(_))) => shown_json(&value),
-        _ => printable(&frame.data),
+        Some(value @ (Value::Object(_) | Value::Array(_))) => laid_out(&value),
+        _ => frame.data.clone(),
     }
 }
 
@@ -109,7 +83,7 @@ pub fn websocket_label(outcome: &WebSocketRunOutcome) -> String {
         None if handshake.status_code == NO_RESPONSE_STATUS => NO_RESPONSE_LABEL.to_owned(),
         None => {
             let label = format!("{} {}", handshake.status_code, handshake.status_message);
-            printable(label.trim())
+            printable_line(label.trim())
         }
     }
 }
@@ -131,7 +105,8 @@ pub fn websocket_status_label(outcome: &WebSocketRunOutcome, exit: Exit, ms: &st
 
 /// Under `--verbose`: the handshake's headers. The messages were printed as they were sent.
 pub fn websocket_request_lines(outcome: &WebSocketRunOutcome, out: &mut Vec<String>) {
-    render_headers("request headers", &outcome.handshake.request_headers, out);
+    let headers = header_entries(&outcome.handshake.request_headers);
+    render_entries("request headers", headers, out);
 }
 
 pub fn websocket_response_lines(
@@ -140,41 +115,46 @@ pub fn websocket_response_lines(
     out: &mut Vec<String>,
 ) {
     if let Some(failure) = &outcome.failure {
-        out.push(red(&printable(&failure.message)));
+        out.push(red(&failure.message));
         for detail in &failure.details {
-            out.push(dim(&format!("  {}", printable(detail))));
+            out.push(dim(&format!("  {detail}")));
         }
     } else if let Some(close) = &outcome.close {
         let mut ended = format!("ended by {}", close.ended_by);
         if !close.reason.is_empty() {
-            ended.push_str(&format!(" · {}", printable(&close.reason)));
+            ended.push_str(&format!(" · {}", printable_line(&close.reason)));
         }
         out.push(dim(&ended));
     }
     let body = &outcome.handshake.body;
     if outcome.close.is_none() && !body.is_empty() {
-        out.push(parse_json(body).map_or_else(|| printable(body), |value| shown_json(&value)));
+        out.push(parse_json(body).map_or_else(|| body.clone(), |value| laid_out(&value)));
     }
     if verbose {
-        render_headers("response headers", &outcome.handshake.headers, out);
+        let headers = header_entries(&outcome.handshake.headers);
+        render_entries("response headers", headers, out);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::settled;
 
     #[test]
-    fn given_control_characters_when_printed_then_all_but_tabs_and_line_breaks_are_escaped() {
-        assert_eq!(
-            printable("a\tb\r\nc\nd\re\u{1b}[2J\u{7f}\u{9b}é"),
-            "a\tb\r\nc\nd\\u000de\\u001b[2J\\u007f\\u009bé"
-        );
-    }
-
-    #[test]
-    fn given_json_with_control_characters_when_printed_then_none_is_left() {
-        let value = serde_json::json!({ "a": "\u{1b}[2J\u{9b}" });
-        assert!(!shown_json(&value).contains(['\u{1b}', '\u{9b}']));
+    fn given_messages_with_control_characters_when_written_then_none_is_left_in_a_pipe_either() {
+        for data in ["{\"a\":\"\\u001b[2J\u{9b}\"}", "\u{1b}[2J\u{9b}"] {
+            let frame = SseFrame {
+                seq: 1,
+                at: 0.0,
+                event: "received".to_owned(),
+                data: data.to_owned(),
+                id: String::new(),
+                base64: false,
+            };
+            let written = settled(&websocket_message(&frame));
+            assert!(written.contains("\\u001b[2J\\u009b"), "{written:?}");
+            assert!(!written.contains(['\u{1b}', '\u{9b}']), "{written:?}");
+        }
     }
 }

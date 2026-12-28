@@ -180,6 +180,7 @@ rejected unless its reporter is enabled.
 Control characters from a server, a script or a file are printed as `\u001b`, tabs and line breaks
 excepted ([record 155](decisions/155-text-from-elsewhere-cannot-move-the-terminal.md)). A body in the
 `cli` report and a `junit` report keep them when stdout is not a terminal; an exported file always does.
+The messages of a WebSocket are escaped in a pipe too.
 In `json` they are escaped, which does not change the value.
 
 JUnit emits one `<testsuite>` per request and one `<testcase>` per `pm.test`:
@@ -320,7 +321,7 @@ the workspace root: a workspace with no collection is refused, and `--into` is r
 there is more than one. `--into` matches an exact path, then an exact name, then a path suffix,
 case-insensitively; more than one match lists the candidates and refuses.
 
-Without `--name`, a curl is named after the last segment of the URL's path, or after its host. A login
+Without `--name`, a curl or a wscat is named after the last segment of the URL's path, or after its host. A login
 before the host is left out. A segment with an `@` or `%40` gives only what follows the last one, so
 `/users/a@b.test` is named `b.test`.
 

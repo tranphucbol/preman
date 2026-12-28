@@ -5,7 +5,7 @@ use indexmap::IndexMap;
 use preman_errors::PremanError;
 use serde::{Deserialize, Serialize};
 
-use super::curl::{ParsedAuth, name_for_url};
+use super::curl::ParsedAuth;
 use super::plan::{
     DroppedFlag, Flag, KeyValueEntry, drop_flag, require_value, strip_command, usage,
 };
@@ -28,7 +28,6 @@ pub struct ParsedWscat {
 }
 
 const WSCAT_COMMANDS: [&str; 3] = ["wscat", "wscat.exe", "wscat.cmd"];
-const SCHEME_END: &str = "://";
 const DASH: &str = "-";
 const END_OF_FLAGS: &str = "--";
 
@@ -240,15 +239,6 @@ fn apply_flag(state: &mut WscatState, flag: &Flag) -> Result<(), PremanError> {
     Ok(())
 }
 
-/// The request name an address proposes, never from the login in it.
-pub fn name_for_address(url: &str) -> String {
-    let host_at = url.find(SCHEME_END).map_or(0, |at| at + SCHEME_END.len());
-    let (scheme, rest) = url.split_at(host_at);
-    let authority = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let login = rest[..authority].rfind('@').map_or(0, |at| at + 1);
-    name_for_url(&format!("{scheme}{}", &rest[login..]))
-}
-
 pub fn parse_wscat(words: &[String]) -> Result<ParsedWscat, PremanError> {
     let (flags, positionals) = tokenise(strip_command(words, &WSCAT_COMMANDS));
     let mut state = WscatState::default();
@@ -437,17 +427,6 @@ mod tests {
             let error = parse(words).unwrap_err();
             assert_eq!(error.message, message);
             assert!(!error.details.is_empty());
-        }
-    }
-
-    #[test]
-    fn given_an_address_with_a_login_when_named_then_the_login_is_not_in_the_name() {
-        for (url, name) in [
-            ("ws://reader:secret@orders.test", "orders.test"),
-            ("wss://reader:secret@orders.test/updates?x=a@b", "updates"),
-            ("orders.test/live", "live"),
-        ] {
-            assert_eq!(name_for_address(url), name, "{url}");
         }
     }
 }

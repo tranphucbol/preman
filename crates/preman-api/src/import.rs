@@ -10,7 +10,7 @@ use preman_import::curl::{ParsedBody, ParsedCurl, name_for_url, parse_curl};
 use preman_import::grpcurl::{IMPORT_PATH_FLAG, ParsedGrpcurl, name_for_method, parse_grpcurl};
 use preman_import::plan::DroppedFlag;
 use preman_import::shell::split_words;
-use preman_import::wscat::{ParsedWscat, name_for_address, parse_wscat};
+use preman_import::wscat::{ParsedWscat, parse_wscat};
 use preman_postman::convert::{GRPC_KEY_ORDER, HTTP_KEY_ORDER, WEBSOCKET_KEY_ORDER, shape};
 use preman_workspace::links::shared_proto_root;
 use preman_workspace::path;
@@ -627,7 +627,7 @@ fn plan_wscat(
     mut warnings: Vec<String>,
 ) -> Result<ImportPlan, PremanError> {
     let parsed = parse_wscat(words)?;
-    let name = free_name(args.parent_dir.as_deref(), &name_for_address(&parsed.url))?;
+    let name = free_name(args.parent_dir.as_deref(), &name_for_url(&parsed.url))?;
     let messages = imported_messages(&parsed);
     let document = websocket_document(&parsed, &name, &messages);
     warnings.extend(parsed.warnings);

@@ -38,6 +38,8 @@ A server's answer could clear the screen, set the window's title, or paint a gre
 
 - A body saved from a pipe and shown with `cat` or `less -R` can still move the terminal, as with curl.
   A CI log that is a pipe gets the body as it came.
+- The messages of a WebSocket are the exception among bodies: they are escaped in a pipe too (record 152).
+  They are printed between preman's own lines, and `--json` has each of them as it came.
 - A command that `preman copy` prints on a terminal is not the exact command when it holds a control
   character. `preman copy … | pbcopy` is.
 - Colours that a script puts into `console.log` are shown as text.

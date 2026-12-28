@@ -54,16 +54,22 @@ impl Orders {
     }
 
     fn preman(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_preman"))
+        self.command(args)
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("run preman")
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_preman"));
+        command
             .args(args)
             .args(["-e", "local", "--var"])
             .arg(format!("wsUrl={}", self.server.url("")))
             .current_dir(self.dir.path().join("ws"))
             .env("PREMAN_PROFILE_DIR", self.dir.path().join("profile"))
-            .env("NO_COLOR", "1")
-            .env_remove("FORCE_COLOR")
-            .output()
-            .expect("run preman")
+            .env_remove("FORCE_COLOR");
+        command
     }
 }
 
@@ -180,6 +186,54 @@ fn given_control_characters_from_the_server_when_run_then_the_terminal_gets_none
     assert!(!stdout(&output).contains(ESC));
     let report: Value = serde_json::from_slice(&report.stdout).expect("a JSON report");
     assert_eq!(report["close"]["reason"], "before\u{1b}[2Jafter");
+}
+
+/// A script's log and a test's name hold what the server sent, and JSON leaves U+009B as it is.
+#[test]
+fn given_control_characters_in_json_logs_and_test_names_when_run_then_only_preman_s_colours_are_left()
+ {
+    let orders = Orders::start();
+    let hostile = orders.add(
+        "Hostile",
+        "/echo",
+        r#"messages: ./.resources/Order Updates.resources/messages
+preman: {send: [Subscribe], stopAfter: {maxMessages: 1}}
+scripts:
+  - type: onMessage
+    language: text/javascript
+    code: |-
+      console.log("log \u001b[2J\u009b2J");
+      pm.test("name \u001b[2J\u009b2J\n✓ fake", () => { throw new Error("why \u001b[2J\u009b2J"); });
+"#,
+    );
+    let folder = "ws/postman/collections/orders/.resources/Order Updates.resources/messages";
+    std::fs::write(
+        orders.dir.path().join(folder).join("Subscribe.message.yaml"),
+        "$kind: websocket-message\nname: Subscribe\ncontentType: json\ncontent: \"{\\\"note\\\": \\\"\\x9b2J\\\"}\"\n",
+    )
+    .expect("the message");
+
+    let output = orders
+        .command(&["run", &hostile, "--verbose"])
+        .env_remove("NO_COLOR")
+        .env("FORCE_COLOR", "1")
+        .output()
+        .expect("run preman");
+
+    let text = stdout(&output);
+    for shown in [
+        "\\u009b2J\"",
+        "log \\u001b[2J\\u009b2J",
+        "name \\u001b[2J\\u009b2J\\n✓ fake",
+        "why \\u001b[2J\\u009b2J",
+        "\u{1b}[31m✗",
+    ] {
+        assert!(text.contains(shown), "no {shown:?} in\n{text:?}");
+    }
+    assert!(
+        !text.contains("\u{1b}[2J") && !text.contains('\u{9b}'),
+        "{text:?}"
+    );
 }
 
 #[test]
