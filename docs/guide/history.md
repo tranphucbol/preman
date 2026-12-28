@@ -73,7 +73,7 @@ Everything is in one SQLite file in the app's profile:
 
 Requests are kept exactly as they were sent, so a token in a header or a password in a body is in
 the file. Only your user can read it, it never leaves the machine, and the app's log still holds no
-traffic. The MCP `read_history` tool hides the values of headers that look like credentials, as
+traffic. The MCP `read_history` tool hides the credentials in headers and urls, as
 `get_variables` does.
 
 By default the app keeps, for each workspace:

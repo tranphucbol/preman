@@ -48,7 +48,7 @@ A tool that is missing is switched off in Settings → MCP: tell the user which 
   messages in the request's `preman.send`. A connection the user opened is out of reach, and `cancel_run` stops only
   runs an agent started.
 - `workspace` can be left out when the window shows the right one. `list_workspaces` shows which ones there are.
-- Values that look secret by their name are masked in some answers, and in a url's query in every answer, as `••••••`.
-  That is a guess, so treat every answer as private. Leave a line with `••••••` as it is when you write a request back:
+- Headers, metadata and url parameters that look secret by their name, and a url's password, are `••••••` in every
+  answer; the name stays, so you can see that one was sent. That is a guess, so treat every answer as private. Leave a line with `••••••` as it is when you write a request back:
   the value is kept. Anywhere else the mask is refused. Do not ask the user for the value; a `{{variable}}` is better.
 - The app's mock and one started with `preman mock` are separate servers with their own ports.

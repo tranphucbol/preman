@@ -10,15 +10,15 @@ use serde_json::{Value, json};
 use super::end_to_end::{Serving, http_fixture, send, serving_in};
 use super::runs::BODY_TEXT_BYTES;
 
-const SECRET: &str = "s3cr3t-value";
-const TOKEN_FILE: &str = "postman/collections/admin/Token.request.yaml";
-const FLOW: &str = "postman/flows/login-profile.flow";
+pub(super) const SECRET: &str = "s3cr3t-value";
+pub(super) const TOKEN_FILE: &str = "postman/collections/admin/Token.request.yaml";
+pub(super) const FLOW: &str = "postman/flows/login-profile.flow";
 /// Where the credential of `/big` starts, a little before the first window ends.
 const CUT_VALUE: usize = BODY_TEXT_BYTES - 4;
 
 /// An HTTP server: `/hop` redirects, `/big` answers more than one window, the rest a short body. The
 /// `Location`, the `Link` and the bodies hold a url with the credential.
-fn server() -> String {
+pub(super) fn server() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let url = format!("{base}/end?access_token={SECRET}&page=2");
@@ -51,7 +51,7 @@ fn server() -> String {
 }
 
 /// A request that has the credential in its url, by a variable, in its params and in its scripts.
-fn request(base: &str) -> String {
+pub(super) fn request(base: &str) -> String {
     format!(
         "$kind: http-request
 name: Token
@@ -78,7 +78,7 @@ scripts:
     )
 }
 
-fn serving_with(text: &str) -> Serving {
+pub(super) fn serving_with(text: &str) -> Serving {
     let (dir, root) = http_fixture();
     std::fs::write(format!("{root}/{TOKEN_FILE}"), text).unwrap();
     let environment = format!("{root}/postman/environments/QC.environment.yaml");
@@ -87,31 +87,32 @@ fn serving_with(text: &str) -> Serving {
     serving_in(true, (dir, root))
 }
 
-fn serving() -> Serving {
+pub(super) fn serving() -> Serving {
     serving_with(&request(&server()))
 }
 
 /// `answer` names a credential and does not show it.
-fn hides(what: &str, answer: &Value) {
+pub(super) fn hides(what: &str, answer: &Value) {
     let text = answer.to_string();
     assert!(!text.contains(SECRET), "{what} shows it: {text}");
     assert!(!text.contains("s3cr3t"), "{what} shows a part: {text}");
-    assert!(text.contains(MASK), "{what} has no url: {text}");
+    // A connection's own mask is a dot shorter.
+    assert!(text.contains("•••••"), "{what} has no credential: {text}");
 }
 
-fn asked(serving: &Serving, tool: &str, args: Value) -> Value {
+pub(super) fn asked(serving: &Serving, tool: &str, args: Value) -> Value {
     let (answer, error) = serving.tool(tool, args);
     assert!(!error, "{tool}: {answer}");
     answer
 }
 
-fn refused(serving: &Serving, tool: &str, args: Value) -> String {
+pub(super) fn refused(serving: &Serving, tool: &str, args: Value) -> String {
     let (answer, error) = serving.tool(tool, args);
     assert!(error, "{tool}: {answer}");
     answer.as_str().unwrap_or_default().to_owned()
 }
 
-fn run() -> Value {
+pub(super) fn run() -> Value {
     json!({ "request": "admin/Token", "environment": "QC", "wait_seconds": 30 })
 }
 

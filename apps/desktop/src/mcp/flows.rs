@@ -8,9 +8,11 @@
 use std::collections::HashMap;
 
 use protocol::flow::{FlowEnvelope, FlowEvent, MissReason, PacketId, Verdict};
-use protocol::history::{FlowPacket, MASK, is_secret};
+use protocol::history::{FlowPacket, MASK};
 use protocol::{RunEvent, TestStatus};
 use serde_json::{Map, Value, json};
+
+use super::headers::is_hidden;
 
 /// How much of a packet an answer carries.
 const PACKET_PREVIEW_BYTES: usize = 1024;
@@ -75,6 +77,29 @@ fn skip_space(text: &[u8], mut at: usize) -> usize {
     at
 }
 
+/// The end of the string at `at`, or of the list of strings: a repeated header, such as `set-cookie`,
+/// is a list. The end of the text when it is cut short.
+fn texts_end(text: &[u8], at: usize) -> Option<usize> {
+    match text.get(at)? {
+        b'"' => Some(string_end(text, at).unwrap_or(text.len())),
+        b'[' => {
+            let mut at = skip_space(text, at + 1);
+            while text.get(at) == Some(&b'"') {
+                at = skip_space(text, string_end(text, at).unwrap_or(text.len()));
+                if text.get(at) == Some(&b',') {
+                    at = skip_space(text, at + 1);
+                }
+            }
+            match text.get(at) {
+                None => Some(text.len()),
+                Some(b']') => Some(at + 1),
+                Some(_) => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// JSON text, whole or cut short, with every string value under a key that looks like a
 /// credential replaced by the mask, at any depth. A scan, not a parse, because a packet's preview
 /// is the start of its JSON and seldom parses.
@@ -98,8 +123,7 @@ pub fn mask_json_text(text: &str) -> String {
         }
         let value = skip_space(bytes, colon + 1);
         let key = serde_json::from_str::<String>(&text[at..key_end]).unwrap_or_default();
-        if value < bytes.len() && bytes[value] == b'"' && is_secret(&key) {
-            let value_end = string_end(bytes, value).unwrap_or(bytes.len());
+        if let Some(value_end) = is_hidden(&key).then(|| texts_end(bytes, value)).flatten() {
             masked.push_str(&text[copied..value]);
             masked.push_str(&json!(MASK).to_string());
             copied = value_end;
@@ -117,7 +141,11 @@ fn mask_value(value: &mut Value) {
     match value {
         Value::Object(map) => {
             for (key, inner) in map.iter_mut() {
-                if is_secret(key) && !inner.is_object() && !inner.is_array() {
+                let of_values = |inner: &Value| match inner {
+                    Value::Array(items) => !items.iter().any(|item| item.is_object() || item.is_array()),
+                    inner => !inner.is_object(),
+                };
+                if is_hidden(key) && of_values(inner) {
                     *inner = json!(MASK);
                 } else {
                     mask_value(inner);
@@ -131,7 +159,7 @@ fn mask_value(value: &mut Value) {
 
 /// Whether a miss example's path ends in a credential-looking key.
 fn secret_path(path: &str) -> bool {
-    path.rsplit('.').next().is_some_and(is_secret)
+    path.rsplit('.').next().is_some_and(is_hidden)
 }
 
 /// The first and last `each` of `items`, and how many there were, when there were more.
@@ -278,7 +306,7 @@ pub fn summary(events: &[FlowEnvelope], packets: &[FlowPacket], titles: &Titles)
                         .iter()
                         .map(|value| {
                             let shown = value.value.as_ref().map(|packet| {
-                                if is_secret(&value.name) {
+                                if is_hidden(&value.name) {
                                     json!(MASK)
                                 } else {
                                     json!(mask_json_text(&clip(&packet.preview).0))

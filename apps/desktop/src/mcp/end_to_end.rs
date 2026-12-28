@@ -24,7 +24,7 @@ pub(super) struct Fixture {
     changed: Mutex<Vec<String>>,
     activity: Mutex<Vec<McpActivity>>,
     attributed: Mutex<Vec<(String, HistoryAgent)>>,
-    flow_run_rows: Mutex<Vec<FlowRunRow>>,
+    pub(super) flow_run_rows: Mutex<Vec<FlowRunRow>>,
     /// What the history holds, each entry with its body.
     pub(super) history: Mutex<Vec<(HistoryEntry, String)>>,
     /// The unsaved text the window's tabs hold; without one there is no window.
@@ -99,7 +99,7 @@ impl Backend for Arc<Fixture> {
         let mut held = self.tab_text.lock().unwrap_or_else(PoisonError::into_inner);
         let mut text = held.clone()?;
         match request {
-            McpUiRequest::Read { .. } => {}
+            McpUiRequest::Read { .. } | McpUiRequest::Open { .. } => {}
             McpUiRequest::Edit { edits, .. } => {
                 for edit in edits {
                     text = text.replacen(&edit.old_text, &edit.new_text, 1);

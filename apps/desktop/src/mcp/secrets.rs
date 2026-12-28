@@ -1,7 +1,6 @@
-//! What an agent reads of a url that carries a credential in its query (record 153): the name, and
-//! the mask in place of the value. Every answer and every refusal goes through here, in
-//! `Server::serve`, so a tool cannot forget it. What the window, the CLI and the history hold does
-//! not change.
+//! What an agent reads of a credential in a url or a header (record 153): the name, and the mask in
+//! place of the value. Every answer and every refusal goes through here, in `Server::serve`, so a
+//! tool cannot forget it. What the window, the CLI and the history hold does not change.
 //!
 //! An agent that sends a masked text back must not write the mask over the credential: `restored`
 //! puts the value back where the line is unchanged, and `refuse_mask` refuses the rest.
@@ -9,10 +8,13 @@
 use std::collections::HashMap;
 
 use preman_yaml::parse::{Kind, Mode, Node, parse_document};
-use protocol::history::{HistoryRow, MASK, is_secret};
+use protocol::history::{HistoryRow, MASK};
 use protocol::mcp::McpTextEdit;
 use serde_json::{Map, Value, json};
 
+use super::headers::{
+    in_json, in_json_headers, is_hidden, is_hidden_param, is_open, is_open_header, mask_command, mask_headers, template,
+};
 use super::tools::Refusal;
 
 /// Fields that hold one url, so a value in it ends at `&` or `#` and nowhere else.
@@ -35,6 +37,19 @@ const PREVIEW_LIMIT: usize = 160;
 const PREVIEW_LEAD: usize = 24;
 
 const QUERY_PARAMS: &str = "queryParams";
+/// Parts of a request file that name a header.
+const HEADER_PARTS: [&str; 2] = ["headers", "metadata"];
+const AUTH: &str = "auth";
+/// Before a url an error repeats, which may lack its scheme.
+const NAMED_URL: &str = "url \"";
+/// How far around a url its quotes are looked for, and how long a login may be. An answer can be one
+/// line of megabytes with thousands of urls.
+const NEAR_BYTES: usize = 8 * 1024;
+/// How often the bytes of a text may be read for logins. Only a text made to be slow needs more, and
+/// what is left of it is masked.
+const WORK_PER_BYTE: usize = 4;
+/// The mask of a connection's password, which is the shorter one: a text that holds [`MASK`] holds it.
+const SHORT_MASK: &str = "•••••";
 const MASK_BACK: &str = "the text holds ••••••, which stands for a value preman keeps from agents";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -143,24 +158,27 @@ fn name(rest: &str) -> Option<(&str, usize, usize)> {
     None
 }
 
-/// The quote that opens right before the url `before` ends in, when it is still open.
+/// The quote that opens right before the url `before` ends in, when it is still open. Only the last of
+/// each kind can be: one that does not open a url closed what came before.
 fn quote_before(before: &str) -> Option<char> {
-    let whole = before.rsplit('\n').next().unwrap_or_default();
-    let mut line = whole;
-    let mut closed = Vec::new();
-    while let Some(at) = line.rfind(QUOTES) {
-        if line[..=at].ends_with(SHELL_QUOTE) {
+    let near = before.floor_char_boundary(before.len().saturating_sub(NEAR_BYTES));
+    let line = before[near..].rsplit('\n').next().unwrap_or_default();
+    let last = |quote: char| {
+        let mut line = line;
+        loop {
+            let at = line.rfind(quote)?;
+            if !line[..=at].ends_with(SHELL_QUOTE) {
+                return Some((at, quote));
+            }
             line = &line[..at + 1 - SHELL_QUOTE.len()];
-            continue;
         }
-        let quote = line[at..].chars().next()?;
-        if !closed.contains(&quote) && opens_a_url(&whole[at + 1..]) {
-            return Some(quote);
-        }
-        closed.push(quote);
-        line = &line[..at];
-    }
-    None
+    };
+    QUOTES
+        .into_iter()
+        .filter_map(last)
+        .filter(|(at, _)| opens_a_url(&line[at + 1..]))
+        .max()
+        .map(|(_, quote)| quote)
 }
 
 fn opens_a_url(text: &str) -> bool {
@@ -174,7 +192,8 @@ fn starts_a_url(text: &str) -> bool {
 
 /// Whether `quote` closes on this line.
 fn closes(rest: &str, quote: char) -> bool {
-    let line = rest.split('\n').next().unwrap_or_default();
+    let near = &rest[..rest.floor_char_boundary(NEAR_BYTES)];
+    let line = near.split('\n').next().unwrap_or_default();
     line.replace(SHELL_QUOTE, "").contains(quote)
 }
 
@@ -188,10 +207,8 @@ fn value_end(before: &str, rest: &str, shape: Shape, depth: usize) -> usize {
     let mut at = 0;
     while at < rest.len() {
         let here = &rest[at..];
-        if here.starts_with(TEMPLATE_OPEN)
-            && let Some(close) = here.find(TEMPLATE_CLOSE)
-        {
-            at += close + TEMPLATE_CLOSE.len();
+        if let Some(length) = template(here) {
+            at += length;
             continue;
         }
         // A `?` may stand in a value; a separator encoded more often than the `=` is the value's.
@@ -242,20 +259,132 @@ fn trailing(value: &str) -> usize {
     value.len() - kept.len()
 }
 
-/// Nothing to hide: empty, only `{{variables}}`, or the mask already.
-fn is_open(value: &str) -> bool {
-    let mut rest = value;
-    while let Some(after) = rest.strip_prefix(TEMPLATE_OPEN) {
-        let Some(close) = after.find(TEMPLATE_CLOSE) else {
-            return false;
-        };
-        rest = &after[close + TEMPLATE_CLOSE.len()..];
+/// `plain` here, in any of its spellings: its length, and how often it was encoded.
+fn mark(rest: &str, plain: char, code: &str) -> Option<(usize, usize)> {
+    if rest.starts_with(plain) {
+        return Some((plain.len_utf8(), 0));
     }
-    rest.is_empty() || value == MASK
+    escaped(rest, &[code])
+        .map(|length| (length, 0))
+        .or_else(|| encoded(rest, &[code]))
 }
 
-/// Where the values to hide are in `text`.
+/// The `//` of `://` here, a `/` perhaps written `\/` as some JSON has it.
+fn slashes(rest: &str, depth: usize) -> Option<usize> {
+    let mut at = 0;
+    for _ in 0..2 {
+        at += usize::from(rest[at..].starts_with("\\/"));
+        let (length, _) = mark(&rest[at..], '/', "2f").filter(|(_, of)| *of == depth)?;
+        at += length;
+    }
+    Some(at)
+}
+
+/// Where the password is in the login of the url whose server starts at `start`. `work` grows by the
+/// bytes it read.
+fn password(text: &str, start: usize, shape: Shape, depth: usize, work: &mut usize) -> Option<(usize, usize)> {
+    let quote = (shape == Shape::Text)
+        .then(|| quote_before(&text[..start]))
+        .flatten()
+        .filter(|quote| closes(&text[start..], *quote));
+    let is = |here: &str, plain, code| mark(here, plain, code).is_some_and(|(_, of)| of <= depth);
+    let (mut colon, mut login_end, mut server_end) = (None, None, None);
+    let mut at = start;
+    let near = text.len().min(start + NEAR_BYTES);
+    while at < near {
+        let here = &text[at..];
+        if let Some(length) = template(here) {
+            at += length;
+            continue;
+        }
+        let word_ends = shape == Shape::Text
+            && match quote {
+                Some(quote) => here.trim_start_matches('\\').starts_with(quote) || here.starts_with("\\n"),
+                None => ends_a_word(here),
+            };
+        if word_ends || (depth > 0 && here.starts_with('&')) {
+            break;
+        }
+        if server_end.is_none() && (is(here, '/', "2f") || is(here, '?', "3f") || is(here, '#', "23")) {
+            // `user:pa/ss@host`: a port that is no port is the start of a password with a `/` in it.
+            let port = colon.map_or("", |from: usize| &text[from..at]);
+            let is_port = port.chars().all(|c| c.is_ascii_digit()) || port.contains(TEMPLATE_OPEN);
+            if login_end.is_some() || is_port || text[start..].starts_with('[') {
+                break;
+            }
+            server_end = Some(at);
+        }
+        if colon.is_none()
+            && let Some((length, _)) = mark(here, ':', "3a").filter(|(_, of)| *of == depth)
+        {
+            colon = Some(at + length);
+        }
+        if mark(here, '@', "40").is_some_and(|(_, of)| of == depth) {
+            login_end = Some(at);
+        }
+        at += next_char(here);
+    }
+    *work += at - start;
+    let range = (colon?, login_end?);
+    (range.0 < range.1 && !is_open(&text[range.0..range.1])).then_some(range)
+}
+
+/// Where the passwords of `user:password@` are.
+fn passwords(text: &str, shape: Shape) -> Vec<(usize, usize)> {
+    let mut starts = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        let here = &text[at..];
+        let scheme = mark(here, ':', "3a")
+            .and_then(|(length, depth)| Some((at + length + slashes(&here[length..], depth)?, depth)));
+        starts.extend(scheme);
+        at += next_char(here);
+    }
+    if shape == Shape::Url && starts.is_empty() {
+        starts.push((0, 0));
+    }
+    let named = text.match_indices(NAMED_URL).map(|(at, _)| at + NAMED_URL.len());
+    starts.extend(named.filter(|at| !starts_a_url(&text[*at..])).map(|at| (at, 0)));
+    starts.sort_unstable();
+    let mut out = Vec::new();
+    let mut work = 0;
+    for (start, depth) in starts {
+        out.extend(password(text, start, shape, depth, &mut work));
+        if work > NEAR_BYTES * 128 + text.len() * WORK_PER_BYTE {
+            out.push((start, text.len()));
+            break;
+        }
+    }
+    out
+}
+
+/// Where the values to hide are in `text`, in order and apart.
 fn hidden(text: &str, shape: Shape) -> Vec<(usize, usize)> {
+    let mut all = in_query(text, shape);
+    if shape != Shape::Query {
+        all.extend(passwords(text, shape));
+    }
+    if shape == Shape::Text {
+        all.extend(in_json_headers(text));
+    }
+    apart(all)
+}
+
+/// The ranges in order, those that touch as one.
+fn apart(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    ranges.sort_unstable();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (from, to) in ranges {
+        match out.last_mut() {
+            Some(last) if from < last.1 => last.1 = last.1.max(to),
+            _ => out.push((from, to)),
+        }
+    }
+    out
+}
+
+/// Where the credentials of a url's query are.
+fn in_query(text: &str, shape: Shape) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut at = 0;
     let mut start = shape == Shape::Query;
@@ -271,7 +400,7 @@ fn hidden(text: &str, shape: Shape) -> Vec<(usize, usize)> {
         let Some((name, value, depth)) = name(&text[at..]) else {
             continue;
         };
-        if !is_secret(&decoded(name)) {
+        if !is_hidden_param(&decoded(name)) {
             continue;
         }
         let from = at + value;
@@ -302,7 +431,7 @@ fn scan(text: &str, shape: Shape) -> String {
     covered(text, 0, &hidden(text, shape))
 }
 
-/// `text` with the credentials in the urls it holds masked.
+/// `text` with the credentials in the urls and the headers it holds masked.
 pub(super) fn masked_text(text: &str) -> String {
     scan(text, Shape::Text)
 }
@@ -311,37 +440,6 @@ pub(super) fn masked_text(text: &str) -> String {
 pub(super) fn masked_after(before: &str, text: &str) -> String {
     let whole = format!("{before}{text}");
     covered(&whole, before.len(), &hidden(&whole, Shape::Text))
-}
-
-/// A url's parameters as a script prints them: `{"key":"access_token","value":"…"}`.
-fn masked_rows(text: &str) -> String {
-    const KEY: &str = "\"key\":\"";
-    const VALUE: &str = "\",\"value\":\"";
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(found) = rest.find(KEY) {
-        let (before, row) = rest.split_at(found + KEY.len());
-        out.push_str(before);
-        rest = row;
-        let Some(key) = row.find('"') else { break };
-        let Some(value) = row[key..].strip_prefix(VALUE) else {
-            continue;
-        };
-        if !is_secret(&row[..key]) {
-            continue;
-        }
-        let mut end = 0;
-        while end < value.len() && !value[end..].starts_with('"') {
-            end += if value[end..].starts_with('\\') { 1 } else { 0 };
-            end += value.get(end..).map_or(0, next_char);
-        }
-        let end = end.min(value.len());
-        out.push_str(&row[..key + VALUE.len()]);
-        out.push_str(if is_open(&value[..end]) { &value[..end] } else { MASK });
-        rest = &value[end..];
-    }
-    out.push_str(rest);
-    out
 }
 
 /// Masks every string of an answer, whatever tool made it.
@@ -362,16 +460,18 @@ fn mask_under(value: &mut Value, field: &str, console: bool) {
             };
             let mut masked = scan(text, shape);
             if console {
-                masked = masked_rows(&masked);
+                masked = covered(&masked, 0, &apart(in_json(&masked)));
             }
             *text = masked;
         }
         Value::Array(items) => items.iter_mut().for_each(|item| mask_under(item, field, console)),
         Value::Object(fields) => {
+            mask_command(fields);
             let named = std::mem::take(fields);
             *fields = named
                 .into_iter()
                 .map(|(key, mut inner)| {
+                    mask_headers(&key, &mut inner);
                     mask_under(&mut inner, &key, console || key == CONSOLE_FIELD);
                     (masked_text(&key), inner)
                 })
@@ -391,21 +491,19 @@ fn at<'a>(node: &'a Node, key: &str) -> Option<&'a Node> {
     node.pair(key).map(|(_, value)| value)
 }
 
-/// The value nodes of a map or of `{key, value}` rows whose name is a credential's.
-fn secret_values<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
+/// The value nodes of a map or of `{key, value}` rows whose name `hides` picks.
+fn secret_values<'a>(node: &'a Node, hides: fn(&str) -> bool, out: &mut Vec<&'a Node>) {
     match &node.kind {
         Kind::Map { pairs, .. } => {
             for (key, value) in pairs {
-                if scalar(key).is_some_and(|key| is_secret(&decoded(&key))) {
+                if scalar(key).is_some_and(|key| hides(&decoded(&key))) {
                     out.push(value);
                 }
             }
         }
         Kind::Seq { items, .. } => {
             for row in items {
-                let secret = at(row, "key")
-                    .and_then(scalar)
-                    .is_some_and(|key| is_secret(&decoded(&key)));
+                let secret = at(row, "key").and_then(scalar).is_some_and(|key| hides(&decoded(&key)));
                 if let Some(value) = at(row, "value").filter(|_| secret) {
                     out.push(value);
                 }
@@ -427,17 +525,42 @@ fn credential<'a>(credentials: &'a Node, name: &str) -> Option<&'a Node> {
     }
 }
 
-/// The value an API key adds to the url's query.
-fn key_in_query(root: &Node) -> Option<&Node> {
-    let auth = at(root, "auth")?;
+/// The value of an API key, which goes out as a header or in the url's query under its name.
+fn api_key(auth: &Node) -> Option<&Node> {
     if at(auth, "type").and_then(scalar).as_deref() != Some("apikey") {
         return None;
     }
     let credentials = at(auth, "credentials")?;
     let of = |name| credential(credentials, name);
-    let in_query = of("in").and_then(scalar).as_deref() == Some("query");
-    let secret = of("key").and_then(scalar).is_some_and(|key| is_secret(&key));
-    of("value").filter(|_| in_query && secret)
+    let secret = of("key").and_then(scalar).is_some_and(|key| is_hidden_param(&key));
+    of("value").filter(|_| secret)
+}
+
+/// The credentials of a file's headers, parameters and auth, wherever in it they are: a Kafka
+/// request has headers per message.
+fn credentials<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
+    match &node.kind {
+        Kind::Map { pairs, .. } => {
+            for (key, value) in pairs {
+                let key = scalar(key).unwrap_or_default();
+                if key == QUERY_PARAMS {
+                    secret_values(value, is_hidden_param, out);
+                } else if HEADER_PARTS.contains(&key.as_str()) {
+                    secret_values(value, is_hidden, out);
+                } else if key == AUTH {
+                    // What the auth makes a header of: a token, or a login's password.
+                    secret_values(value, is_hidden, out);
+                    if let Some(credentials) = at(value, "credentials") {
+                        secret_values(credentials, is_hidden, out);
+                    }
+                    out.extend(api_key(value));
+                }
+                credentials(value, out);
+            }
+        }
+        Kind::Seq { items, .. } => items.iter().for_each(|item| credentials(item, out)),
+        Kind::Scalar { .. } | Kind::Alias => {}
+    }
 }
 
 /// A request's or a group's YAML as an agent reads it. It has as many lines as the file.
@@ -446,7 +569,7 @@ pub(super) fn masked_file(text: &str) -> String {
         .ok()
         .and_then(|document| document.root)
     else {
-        return masked_text(&without_params(text));
+        return masked_text(&without_values(text));
     };
     let mut splices: Vec<(usize, usize, String)> = Vec::new();
     if let Some(url) = at(&root, "url")
@@ -458,12 +581,9 @@ pub(super) fn masked_file(text: &str) -> String {
         }
     }
     let mut values = Vec::new();
-    if let Some(params) = at(&root, QUERY_PARAMS) {
-        secret_values(params, &mut values);
-    }
-    values.extend(key_in_query(&root));
+    credentials(&root, &mut values);
     for value in values {
-        if value.end > value.start && !scalar(value).is_some_and(|value| is_open(&value)) {
+        if value.end > value.start && scalar(value).is_some_and(|value| !is_open_header(&value)) {
             splices.push((value.start, value.end, json!(MASK).to_string()));
         }
     }
@@ -483,13 +603,17 @@ pub(super) fn masked_file(text: &str) -> String {
     masked_text(&out)
 }
 
-/// A text that does not parse says nothing about its `queryParams`, so none of their values show.
-fn without_params(text: &str) -> String {
+/// A text that does not parse says nothing about its parameters, headers and auth, so none of their
+/// values show.
+fn without_values(text: &str) -> String {
     let indent = |line: &str| line.len() - line.trim_start_matches([' ', '-']).len();
     let mut inside = None;
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
-        let field = line.trim_start().strip_prefix(QUERY_PARAMS).is_some();
+        let field = line
+            .trim_start_matches([' ', '-'])
+            .split_once(':')
+            .is_some_and(|(key, _)| [QUERY_PARAMS, AUTH].contains(&key) || HEADER_PARTS.contains(&key));
         if inside.is_some_and(|depth| indent(line) <= depth && !line.trim().is_empty()) {
             inside = None;
         }
@@ -502,7 +626,7 @@ fn without_params(text: &str) -> String {
         }
         let kept = line.trim_start_matches([' ', '-']).starts_with("key:");
         let value = line.find(':').map(|colon| colon + 1).filter(|_| !kept);
-        match value.filter(|from| !is_open(line[*from..].trim().trim_matches(['"', '\'']))) {
+        match value.filter(|from| !is_open_header(line[*from..].trim().trim_matches(['"', '\'']))) {
             Some(from) => {
                 out.push_str(&line[..from]);
                 out.push(' ');
@@ -515,9 +639,14 @@ fn without_params(text: &str) -> String {
     out
 }
 
+/// Whether a text an agent sends holds a mask.
+pub(super) fn has_mask(text: &str) -> bool {
+    text.contains(SHORT_MASK)
+}
+
 /// Refuses a text an agent sends that holds the mask: it would replace the credential.
 pub(super) fn refuse_mask(text: &str) -> Result<(), Refusal> {
-    if text.contains(MASK) {
+    if has_mask(text) {
         return Err(Refusal::new(MASK_BACK).with_details(vec![
             "write a {{variable}} for it, or leave that line out of the edit".to_owned(),
         ]));
@@ -525,10 +654,21 @@ pub(super) fn refuse_mask(text: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// Refuses an import without a name when its url has a login.
+pub(super) fn refuse_unnamed_login(plan: &Value) -> Result<(), Refusal> {
+    let url = plan["request"]["url"].as_str().unwrap_or_default();
+    let named_after_it = plan["name"].as_str().is_some_and(|name| name.contains('@'));
+    if named_after_it && !passwords(url, Shape::Url).is_empty() {
+        return Err(Refusal::new("a url with a login needs a `name`")
+            .with_details(vec!["give it a `name`".to_owned()]));
+    }
+    Ok(())
+}
+
 /// `sent` with each masked line of `original` as the file has it. A masked line that is not one of
 /// them is refused: which value it stands for would be a guess.
 pub(super) fn restored(sent: &str, original: &str) -> Result<String, Refusal> {
-    if !sent.contains(MASK) {
+    if !has_mask(sent) {
         return Ok(sent.to_owned());
     }
     let shown = masked_file(original);
@@ -541,7 +681,7 @@ pub(super) fn restored(sent: &str, original: &str) -> Result<String, Refusal> {
         // A value over several lines is masked in its first; that line alone cannot be put back.
         let cut = shown.get(index + 1).is_some_and(|next| next.trim().is_empty())
             && kept.get(index + 1).is_some_and(|next| !next.trim().is_empty());
-        if line.contains(MASK) && !cut {
+        if has_mask(line) && !cut {
             by_place.entry((before, line)).or_default().push(value.trim());
             by_line.entry(line).or_default().push(value.trim());
         }
@@ -555,7 +695,7 @@ pub(super) fn restored(sent: &str, original: &str) -> Result<String, Refusal> {
     let mut before = "";
     for (index, line) in sent.split_inclusive('\n').enumerate() {
         let bare = line.trim();
-        if bare.contains(MASK) {
+        if has_mask(bare) {
             let value = only(by_place.get(&(before, bare)))
                 .or_else(|| only(by_line.get(bare)))
                 .ok_or_else(|| {
@@ -877,8 +1017,8 @@ scripts:
         }
         assert_eq!(shown.lines().count(), FILE.lines().count());
         assert!(parse_document(&shown, Mode::Strict).is_ok());
-        // A key in a header is not in a url.
-        assert!(masked_file(&FILE.replace("value: query", "value: header")).contains("ghi"));
+        // The same key in a header is one too.
+        assert!(!masked_file(&FILE.replace("value: query", "value: header")).contains("ghi"));
     }
 
     #[test]

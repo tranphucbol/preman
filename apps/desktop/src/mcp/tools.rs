@@ -13,9 +13,7 @@ use std::time::{Duration, Instant};
 use axum::http::request::Parts;
 use preman_api::flow_file::{FlowMatch, match_flow};
 use protocol::flow::{FlowEditOp, FlowRunRequest, Position};
-use protocol::history::{
-    FlowRunQuery, HistoryAgent, HistoryOutcome, HistoryQuery, HistorySource, LAST_RUN, MASK, is_secret,
-};
+use protocol::history::{FlowRunQuery, HistoryAgent, HistoryOutcome, HistoryQuery, HistorySource, LAST_RUN, MASK};
 use protocol::mcp::McpSettings;
 use protocol::mcp::{McpActivity, McpOutcome};
 use protocol::scratch::ScratchItem;
@@ -32,6 +30,7 @@ use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::headers::is_hidden;
 use super::runs::BODY_TEXT_BYTES;
 use super::secrets;
 use super::{Known, Shared};
@@ -708,7 +707,7 @@ impl Server {
 
     #[tool(
         name = "read_request",
-        description = "A request's file: its path and its whole YAML text, as `write_request` takes it back. A url's credential shows as ••••••: leave such a line as it is and `write_request` keeps the value.",
+        description = "A request's file: its path and its whole YAML text, as `write_request` takes it back. A credential in a url, a header or `auth` shows as ••••••: leave such a line as it is and `write_request` keeps the value.",
         annotations(read_only_hint = true)
     )]
     async fn read_request(
@@ -869,7 +868,7 @@ impl Server {
 
     #[tool(
         name = "as_command",
-        description = "The request as a curl or grpcurl command line, with variables resolved. A credential in the url's query shows as ••••••, so such a command does not run as it is; `run` sends the request.",
+        description = "The request as a curl or grpcurl command line, with variables resolved. A credential in the url or a header shows as ••••••, so such a command does not run as it is; `run` sends the request.",
         annotations(read_only_hint = true)
     )]
     async fn as_command(
@@ -1005,7 +1004,6 @@ impl Server {
                 .as_ref()
                 .and_then(|_| shared.backend.history_body(args.id, BODY_TEXT_BYTES as u64));
             let mut answer = serde_json::to_value(&entry).unwrap_or_default();
-            mask_sent(&mut answer);
             if let Some(text) = body {
                 answer["body"]["text"] = json!(text);
             }
@@ -1529,7 +1527,7 @@ impl Server {
             if node.kind.is_group() || node.kind == protocol::CatalogNodeKind::FlowFolder {
                 return Err(Refusal::new(format!("\"{}\" is not a request", node.id)));
             }
-            let text = if args.text.contains(MASK) {
+            let text = if secrets::has_mask(&args.text) {
                 let node_id = node.id.clone();
                 let document = engine(shared, &root, EngineCall::ReadNode { node_id })?;
                 secrets::restored(&args.text, document["text"].as_str().unwrap_or_default())?
@@ -1573,6 +1571,9 @@ impl Server {
                     parent_id: Some(into.id.clone()),
                 },
             )?;
+            if args.name.is_none() {
+                secrets::refuse_unnamed_login(&plan)?;
+            }
             let warnings = json!({ "dropped": plan["dropped"], "warnings": plan["warnings"] });
             let plan = serde_json::from_value(plan).map_err(|error| Refusal::new(error.to_string()))?;
             let created = engine(
@@ -1636,7 +1637,7 @@ impl Server {
 #[tool_handler(
     router = self.tool_router,
     name = "preman",
-    instructions = "preman runs the HTTP, gRPC, WebSocket, Kafka, SQL and Redis requests of Postman workspaces saved as files. Start with list_workspaces and list_requests; name a request by the id list_requests gives. For flows, start with list_flows, list_flow_kinds, read_flow and lint_flow; create_flow and edit_flow write workspace files and are offered only when editing is allowed. SQL, Kafka and Redis requests run on the saved connections list_connections gives. run sends a request as the window would and shows it there. A WebSocket request sends the messages its preman.send names and ends by its stopAfter; no tool reaches a connection the user opened. A SQL or Redis request runs read-only here: a statement or command that changes data is refused. •••••• in an answer stands for a credential in a url; a text that sends it back is refused."
+    instructions = "preman runs the HTTP, gRPC, WebSocket, Kafka, SQL and Redis requests of Postman workspaces saved as files. Start with list_workspaces and list_requests; name a request by the id list_requests gives. For flows, start with list_flows, list_flow_kinds, read_flow and lint_flow; create_flow and edit_flow write workspace files and are offered only when editing is allowed. SQL, Kafka and Redis requests run on the saved connections list_connections gives. run sends a request as the window would and shows it there. A WebSocket request sends the messages its preman.send names and ends by its stopAfter; no tool reaches a connection the user opened. A SQL or Redis request runs read-only here: a statement or command that changes data is refused. •••••• in an answer stands for a credential in a url or a header; a text that sends it back is refused."
 )]
 impl ServerHandler for Server {}
 
@@ -2008,23 +2009,6 @@ pub(super) fn within(catalog: &Catalog, node: &CatalogNode, ancestor: &str) -> b
     false
 }
 
-/// Masks secret-looking headers and metadata in a history entry's request as sent.
-fn mask_sent(entry: &mut Value) {
-    let Some(sent) = entry.get_mut("sent") else {
-        return;
-    };
-    for field in ["headers", "metadata"] {
-        let Some(pairs) = sent.get_mut(field).and_then(Value::as_array_mut) else {
-            continue;
-        };
-        for pair in pairs {
-            if pair.get(0).and_then(Value::as_str).is_some_and(is_secret) {
-                pair[1] = json!(MASK);
-            }
-        }
-    }
-}
-
 /// Masks secret-looking values in a variable view, in each layer and in the bindings.
 fn mask(view: &mut Value) {
     if let Some(layers) = view.get_mut("layers").and_then(Value::as_array_mut) {
@@ -2034,7 +2018,7 @@ fn mask(view: &mut Value) {
             .filter_map(Value::as_object_mut)
         {
             for (key, value) in values.iter_mut() {
-                if is_secret(key) {
+                if is_hidden(key) {
                     *value = json!(MASK);
                 }
             }
@@ -2042,7 +2026,7 @@ fn mask(view: &mut Value) {
     }
     if let Some(bindings) = view.get_mut("bindings").and_then(Value::as_array_mut) {
         for binding in bindings {
-            if binding["key"].as_str().is_some_and(is_secret) {
+            if binding["key"].as_str().is_some_and(is_hidden) {
                 binding["value"] = json!(MASK);
             }
         }

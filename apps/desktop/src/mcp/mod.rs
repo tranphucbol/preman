@@ -13,6 +13,9 @@ mod connections;
 #[cfg(test)]
 mod end_to_end;
 mod flows;
+mod headers;
+#[cfg(test)]
+mod headers_tests;
 pub mod live;
 mod mock;
 pub mod runs;

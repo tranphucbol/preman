@@ -13,10 +13,9 @@ use axum::http::request::Parts;
 use preman_mock_js::SHARED_SESSION;
 use preman_mock_js::scenario::SCENARIO_HEADER;
 use protocol::EngineCall;
-use protocol::history::{MASK, is_secret};
 use protocol::mock::{
-    BodyEncoding, CapturedCall, CapturedHeader, CodeMock, CodeMockList, CodeMockState, CodeMockStatus,
-    MOCK_JOURNAL_PATH, MockStateValue, MockStatus,
+    BodyEncoding, CapturedCall, CodeMock, CodeMockList, CodeMockState, CodeMockStatus, MOCK_JOURNAL_PATH,
+    MockStateValue, MockStatus,
 };
 use rmcp::handler::server::common::Extension;
 use rmcp::handler::server::wrapper::Parameters;
@@ -541,21 +540,13 @@ fn listed(calls: &[CapturedCall], since: Option<u64>, limit: usize) -> Vec<Value
         .collect()
 }
 
-/// The call with its secrets masked and its bodies cut to what an answer carries.
+/// The call with its bodies cut to what an answer carries.
 fn shown(mut call: CapturedCall) -> CapturedCall {
-    mask(&mut call.headers);
     cut(&mut call.body, call.body_encoding, &mut call.clipped);
     if let Some(response) = call.response.as_mut() {
-        mask(&mut response.headers);
         cut(&mut response.body, response.body_encoding, &mut response.clipped);
     }
     call
-}
-
-fn mask(headers: &mut [CapturedHeader]) {
-    for header in headers.iter_mut().filter(|header| is_secret(&header.key)) {
-        header.value = MASK.to_owned();
-    }
 }
 
 fn cut(body: &mut String, encoding: BodyEncoding, clipped: &mut bool) {
@@ -573,6 +564,8 @@ fn cut(body: &mut String, encoding: BodyEncoding, clipped: &mut bool) {
 
 #[cfg(test)]
 mod tests {
+    use protocol::mock::CapturedHeader;
+
     use super::*;
     use protocol::mock::AnswerKind;
 
@@ -625,9 +618,11 @@ mod tests {
     #[test]
     fn given_a_call_with_a_secret_and_a_long_body_when_shown_then_masked_and_cut() {
         let shown = shown(call(1));
+        let mut answer = json!(shown);
+        super::super::secrets::mask_answer(&mut answer);
 
-        assert_eq!(shown.headers[0].value, MASK);
-        assert_eq!(shown.headers[1].value, "application/json");
+        assert_eq!(answer["headers"][0]["value"], protocol::history::MASK);
+        assert_eq!(answer["headers"][1]["value"], "application/json");
         assert_eq!(shown.body.len(), BODY_TEXT_BYTES);
         assert!(shown.clipped);
     }

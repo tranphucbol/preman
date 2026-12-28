@@ -126,7 +126,7 @@ its next call.
   `mock_status` answer the state, the listener's URL, its journal's URL and how many calls it kept.
   `list_mock_calls` lists the calls the mock received since it last started, the newest 50 unless `limit` (at most 1000)
   says otherwise, or the first after `since`, an id; `read_mock_call` reads one by `id` with its
-  answer, credential-looking headers masked and each body cut at 32 KiB like `read_body`.
+  answer, each body cut at 32 KiB like `read_body`.
 - The same tools reach a [code mock](mock.md#code-mocks) under `postman/mocks` when `mock` names
   one, by the name `list_mocks` gives, its folder's name or its title. `list_mocks` lists the
   example mock and each code mock with its scenarios, its `// @endpoint` lines, its state and
@@ -157,14 +157,18 @@ its next call.
 - `get_variables`, `read_history`, `run_flow`, `wait_run` and `read_flow_run` hide the values of
   keys that look like credentials (`token`, `secret`, `password`, …), in a flow's inputs and in
   its packets' previews. That is a guess from the name; a run still sends the real values.
-- **A credential in a url's query is hidden in every answer**, by the same names: `?access_token=••••••&page=2`. That
-  covers urls in request files, runs, history, mock calls, response bodies, console lines and errors. A value that is
-  only a `{{variable}}` stays readable. The window, `preman run` and the stored history show the url as it was sent.
+- **A credential in a header or a url is hidden in every answer**, by the same names: `Authorization: ••••••`,
+  `?access_token=••••••&page=2`, and the password in `https://user:••••••@host`. That covers what was sent and what came
+  back, gRPC metadata and `Set-Cookie` among it, in request files, runs, flows, history, mock calls, commands, response
+  bodies, console lines and errors. In a url, `sig` and `signature` count too. The name stays, so an agent sees that one
+  was sent. A value that is only a `{{variable}}` stays readable. The window, `preman run` and the stored history show
+  what was sent.
 - An agent that edits a request leaves such a line as it is and the value is kept. A text that puts `••••••` anywhere
   else, or that would make the value readable, is refused. A command from `as_command` with `••••••` in it does not run
   as it is.
-- Not hidden: a password before the `@` of a url, a secret in a url's path, and names the guess does not know, such as
-  `sig` or `code`.
+- Not hidden: a secret in a url's path, one that a body holds outside its urls and headers, and names the guess does not
+  know, such as `code`.
+- `import_request` needs a `name` when the url has a login and no path, because the name would hold the login.
 
 ## What is protected, and what is not
 

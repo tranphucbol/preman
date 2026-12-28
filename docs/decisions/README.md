@@ -886,7 +886,7 @@ trees. A debug build stops when code reads a key its tree does not declare. Unkn
 a limit, silence or the server ends it, and closes. The frames are tungstenite's; the handshake is
 preman-http's.
 
-153 hides a credential in a url's query from agents, in every answer and refusal, at the one place they leave
-through. The window, the command line and the stored history keep the url as it was sent.
+153 hides a credential in a url or a header from agents, in every answer and refusal, at the one place they leave
+through. The window, the command line and the stored history keep what was sent.
 
 `TEMPLATE.md` is the shape of a new one.
