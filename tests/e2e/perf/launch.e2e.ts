@@ -57,12 +57,12 @@ const MEASURES_MEMORY = process.platform !== "win32";
 /**
  * The page the app embeds, wasm first: it is what the webview compiles before anything shows.
  * 5.5 MiB sits 4.8% over the wasm with Kafka connections, 5,502,656 B through `wasm-opt`: the
- * first quarter MiB at least 4% over it. 6.25 MiB was drawn the same way for the whole page with
- * gRPC streams, 6,060,490 B, and holds with that page at 6,473,989 B, 1.2% under the line
- * (decisions 106, 111, 121, 125, 127, 130 and 139).
+ * first quarter MiB at least 4% over it, and holds with WebSocket requests at 5,662,708 B. 6.75 MiB
+ * was drawn the same way for the whole page with those, 6,640,806 B
+ * (decisions 106, 111, 121, 125, 127, 130, 139 and 154).
  */
 const WASM_BUDGET_BYTES = 5_767_168;
-const PAGE_BUDGET_BYTES = 6_553_600;
+const PAGE_BUDGET_BYTES = 7_077_888;
 
 interface Started {
   launched: Launched;

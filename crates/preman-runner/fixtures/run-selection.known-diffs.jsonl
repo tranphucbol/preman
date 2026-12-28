@@ -1,0 +1,1 @@
+{"name":"grpc-payment","reason":"plan 047: the fixture's request of a kind preman cannot run is a socket.io-request","replaced":{"/result/group/items/2/error/message":"socket.io-request is not supported yet"}}

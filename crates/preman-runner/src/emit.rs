@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::wire::{
     FailureLocation, FailureStage, HeaderPairs, KafkaMessageRow, KafkaPartitionCount,
-    ResponseFailure, ResponseHead, RunEvent, SentRequest, SseFrame, Status, Timings,
+    ResponseFailure, ResponseHead, RunEvent, SentRequest, SseFrame, Status, StreamClose, Timings,
 };
 use preman_errors::{Exit, PremanError};
 use preman_kafka::consume::KeptRead;
@@ -18,7 +18,7 @@ use preman_workspace::paths::node_id_for;
 
 use crate::bodies::BodyStore;
 use crate::events::{self, RunEventSink};
-use crate::outcome::GrpcCallHeading;
+use crate::outcome::{GrpcCallHeading, WebSocketHeading};
 
 /// The parser hands over every frame it dispatches; only a coalescer downstream ever drops one.
 const NOTHING_DROPPED: u64 = 0;
@@ -94,6 +94,10 @@ impl Emitter {
 
     pub(crate) fn grpc_stream_opening(&self, call: &GrpcCallHeading) {
         self.sink.grpc_stream_opening(&self.node_id, call);
+    }
+
+    pub(crate) fn websocket_opened(&self, heading: &WebSocketHeading) {
+        self.sink.websocket_opened(&self.node_id, heading);
     }
 
     pub(crate) fn head(
@@ -179,7 +183,13 @@ impl Emitter {
     }
 
     /// The stream closed. Carries the duration the early `head` could not.
-    pub(crate) fn stream_end(&self, total: u64, duration_ms: f64, cut_short: Option<String>) {
+    pub(crate) fn stream_end(
+        &self,
+        total: u64,
+        duration_ms: f64,
+        cut_short: Option<String>,
+        close: Option<StreamClose>,
+    ) {
         let (run_id, node_id) = self.ids();
         self.emit(RunEvent::StreamEnd {
             run_id,
@@ -187,6 +197,7 @@ impl Emitter {
             total,
             duration_ms,
             cut_short,
+            close,
         });
     }
 

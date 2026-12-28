@@ -1,0 +1,5 @@
+{"line":94,"reason":"record 152: websocket-request is a kind preman runs, so it is read","error":null}
+{"line":95,"reason":"record 152: websocket-request is a kind preman runs, so its fields are checked","error":{"message":"unexpected shape in <crate>/fixtures/ws-rich/postman/collections/Zeta/nested/Plain.request.yaml","details":["name: Expected string, received number"]}}
+{"line":101,"reason":"plan 047: the fixture's request of a kind preman cannot run is a socket.io-request","error":{"message":"\"Sock\" is a socket.io-request, which preman does not support yet"}}
+{"line":108,"reason":"plan 047: the fixture's request of a kind preman cannot run is a socket.io-request","error":{"message":"\"Legacy Http\" is a socket.io-request, which preman does not support yet"}}
+{"line":113,"reason":"plan 047: the fixture's request of a kind preman cannot run is a socket.io-request","error":{"message":"\"other\" is a socket.io-request, which preman does not support yet"}}

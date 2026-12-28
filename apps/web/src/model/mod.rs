@@ -23,6 +23,7 @@ pub mod import;
 pub mod kafka;
 pub mod log;
 pub mod mcp;
+pub mod messages;
 pub mod method_field;
 pub mod migration;
 pub mod mock;
@@ -50,6 +51,7 @@ pub mod tabs;
 pub mod tokens;
 pub mod tree;
 pub mod update;
+pub mod websocket;
 
 #[cfg(test)]
 pub mod tests {

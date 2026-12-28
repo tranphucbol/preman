@@ -972,7 +972,7 @@ pub(crate) fn send_active(workspace: WorkspaceStore, session: SessionStore) {
             .is_some_and(|tab| tab.kind == DocumentKind::Request)
     });
     if let Some(node_id) = request {
-        session.send_from_editor(workspace, &node_id);
+        session.send_shown(workspace, &node_id);
     }
 }
 

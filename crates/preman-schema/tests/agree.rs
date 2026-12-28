@@ -14,6 +14,7 @@ use preman_workspace::definitions::{GroupKind, read_group_definition};
 use preman_workspace::discover::{load_preman_config, or_empty, require_workspace};
 use preman_workspace::environments::load_environment;
 use preman_workspace::examples::examples_of;
+use preman_workspace::messages::read_messages;
 use preman_workspace::mocks::read_mock;
 use preman_workspace::request_file::{RUNNABLE_KINDS, parse_request_document};
 use preman_workspace::resources::load_resources_file;
@@ -68,6 +69,8 @@ fn type_of(path: &str) -> Option<&'static FileType> {
         Some(&REQUEST)
     } else if base.ends_with(".example.yaml") {
         Some(by_name("example"))
+    } else if base.ends_with(".message.yaml") {
+        Some(by_name("websocket-message"))
     } else if base.ends_with(".environment.yaml") || base.ends_with(".globals.yaml") {
         Some(by_name("environment"))
     } else if path.contains("mocks/") && base == "config.yaml" {
@@ -175,6 +178,7 @@ impl Reader {
         for folder in [
             ".postman",
             "postman/collections/c/.resources/r.resources/examples",
+            "postman/collections/c/.resources/r.resources/messages",
             "postman/environments",
             "postman/mocks/m",
         ] {
@@ -235,6 +239,12 @@ impl Reader {
             "example" => {
                 put("postman/collections/c/.resources/r.resources/examples/e.example.yaml");
                 examples_of(self.dir.path(), &self.request()).is_ok()
+            }
+            "websocket-message" => {
+                put("postman/collections/c/.resources/r.resources/messages/m.message.yaml");
+                let named = Some("./.resources/r.resources/messages");
+                read_messages(self.dir.path(), &self.request(), named)
+                    .is_ok_and(|read| read.unreadable.is_empty())
             }
             "environment" => {
                 load_environment(&put("postman/environments/e.environment.yaml")).is_ok()

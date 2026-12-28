@@ -209,9 +209,10 @@ pub struct Revealed {
 pub enum CommandFormat {
     Curl,
     Grpcurl,
+    Wscat,
 }
 
-/// One request as the `curl` or `grpcurl` that would send it.
+/// One request as the `curl`, `grpcurl` or `wscat` that would send it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandPlan {
     pub format: CommandFormat,

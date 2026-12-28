@@ -1,2 +1,2 @@
-$kind: websocket-request
+$kind: socket.io-request
 name: Sock

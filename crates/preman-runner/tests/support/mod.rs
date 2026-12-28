@@ -244,6 +244,13 @@ pub fn digest_outcome(outcome: Option<&RunOutcome>) -> Value {
             "rows": sql.records(),
             "failure": sql.failure.as_ref().map(|failure| failure.message.clone()),
         }),
+        RunOutcome::WebSocket(websocket) => json!({
+            "url": websocket.handshake.final_url,
+            "sent": websocket.sent,
+            "received": websocket.received,
+            "messages": websocket.kept.iter().map(|message| message.data.clone()).collect::<Vec<_>>(),
+            "failure": websocket.failure.as_ref().map(|failure| failure.message.clone()),
+        }),
         RunOutcome::Redis(redis) => json!({
             "connection": redis.connection,
             "status": redis.status(),

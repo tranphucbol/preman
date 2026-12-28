@@ -143,9 +143,7 @@ pub(crate) fn take_drafts(workspace: WorkspaceStore, list: ScratchList) {
                 // Still loading: the load lays the draft over what it reads.
                 continue;
             }
-            let agents_own =
-                !tab.dirty() || (tab.edits.is_empty() && tab.agent.as_ref().is_some_and(|mark| mark.edited));
-            (tab.current_text().map(str::to_owned), agents_own)
+            (tab.current_text().map(str::to_owned), tab.yields_to_agent())
         };
         if current.as_deref() == Some(item.text.as_str()) {
             continue;
@@ -218,7 +216,7 @@ async fn answer(
             session.choose_environment(name.clone());
             done(json!({ "environment": name }))
         }
-        McpUiRequest::Close { node_id, client } => close(workspace, &node_id, &client),
+        McpUiRequest::Close { node_id, client } => close(workspace, &node_id, &client).await,
     }
 }
 
@@ -362,8 +360,11 @@ async fn edit(
     done(json!({ "tab": node_id, "revision": revision(&next), "dirty": true, "text": next }))
 }
 
-fn close(workspace: WorkspaceStore, node_id: &str, client: &str) -> McpUiAnswer {
-    let (owned, dirty) = {
+async fn close(workspace: WorkspaceStore, node_id: &str, client: &str) -> McpUiAnswer {
+    // What the reader typed a moment ago is unsaved work too.
+    editor::flush();
+    dom::sleep(0).await;
+    let (owned, loses) = {
         let tabs = workspace.tabs.peek();
         let Some(tab) = tabs.get(node_id) else {
             return no_tab(node_id);
@@ -372,11 +373,8 @@ fn close(workspace: WorkspaceStore, node_id: &str, client: &str) -> McpUiAnswer 
             .agent
             .as_ref()
             .is_some_and(|mark| mark.opened && mark.client == client);
-        // A tab that shows only its draft loses nothing by closing: the draft stays in the tree.
-        let drafted = workspace
-            .draft(node_id)
-            .is_some_and(|item| tab.edits.is_empty() && tab.current_text() == Some(item.text.as_str()));
-        (owned, tab.dirty() && !drafted)
+        let draft = workspace.draft(node_id);
+        (owned, tab.closing_loses(draft.as_ref().map(|item| item.text.as_str())))
     };
     if !owned {
         return refused(
@@ -384,7 +382,7 @@ fn close(workspace: WorkspaceStore, node_id: &str, client: &str) -> McpUiAnswer 
             vec!["close_tab closes only tabs this agent opened".to_owned()],
         );
     }
-    if dirty {
+    if loses {
         return refused(
             format!("\"{node_id}\" has unsaved changes"),
             vec!["the user saves or discards them".to_owned()],

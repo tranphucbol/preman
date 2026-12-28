@@ -2,7 +2,7 @@
 
 A flow chains saved requests: one block's answer feeds the next. It is one JSON file, `postman/flows/<Name>.flow`.
 **No command creates or edits a flow: write the file.** The canvas and the [MCP tools](mcp.md) need the desktop app.
-When only the order matters, a [folder run](running.md#a-folder-or-a-collection) is simpler.
+For order alone, a [folder run](running.md#a-folder-or-a-collection) is simpler.
 
 1. [A whole flow](#a-whole-flow)
 2. [Blocks and wires](#blocks-and-wires)
@@ -13,7 +13,7 @@ When only the order matters, a [folder run](running.md#a-folder-or-a-collection)
 
 ## A whole flow
 
-This creates an order and reads it back by the `id` in the answer. Both requests exist as files:
+This creates an order and reads it back by the answer's `id`. Both requests are files:
 
 ```json postman/flows/Create then read.flow
 {
@@ -92,16 +92,16 @@ This creates an order and reads it back by the `id` in the answer. Both requests
 
 ## Blocks and wires
 
-- A node's key is its id, unique in the file: 8 letters or digits. `pos` is its place on the canvas, 350
-  further right per block.
+- A node's key is its id: 8 letters or digits. `pos` is its place on the canvas.
 - A wire goes from `source` and `sourcePort` to `target` and `targetPort`. An output may feed several blocks. The port
   of a list's entry is `<list>|<entry id>`: `requestVariables|orderid1` and `outputs|order001`.
 - **Request**, `task/http-request@2`, runs a saved request of any kind. `element` names it by file path; only HTTP has a
   `method`. Each `{{variable}}` of the request is an input. List only the ones you wire: the others keep their value
   from `--var` and the environment. The input `@` only makes the block wait.
 - `success` carries `{ status, statusText, headers, body, time, tests }`, and `value` is a path in that: `body.id`,
-  `body.items[0].sku`. An empty `value` takes the whole packet. `body` is the message for gRPC (a list for a stream),
-  a list of rows for SQL, of records for Kafka, and the reply for Redis.
+  `body.items[0].sku`. An empty `value` takes the whole packet. `body` is the message for gRPC, the reply for Redis,
+  and a list for a gRPC stream, SQL (rows), Kafka (records) and WebSocket (received messages). A WebSocket's `status` is
+  its close code, and `close` is `{ code, reason, endedBy }`.
 - `failure` carries the same and `error`, when the call fails or its status is not 2xx. Unwired, that ends the run
   with exit `2` or `3`. A failed `pm.test` ends it with exit `4`, unless the block has `ignoreTestResults: true`.
 - `scriptsModifyEnvVars: false` keeps what a script sets with `pm.environment.set` out of the environment file, and
@@ -128,7 +128,7 @@ This creates an order and reads it back by the `id` in the answer. Both requests
   Output, or join them with OR.
 - Postman may not open a flow with a `preman/…` block.
 
-For any other block, ask for that one; the whole list is 32 KB:
+Ask for one other block; the whole list is 32 KB:
 
 ```bash
 preman flow kinds                            # every kind, one line each
@@ -176,9 +176,9 @@ preman flow runs                             # kept runs
 preman flow log last                         # one run again, block by block; --node picks a block
 ```
 
-The run prints a line per block and ends with `Completed in …` or why it stopped. Only blocks that ran are
+A run prints a line per block, then `Completed in …` or why it stopped. Only blocks that ran are
 listed: look for the Output. [Exit codes](running.md#exit-codes) are those of any run.
 
-**A flow run is a live call, so ask first**, unless every request goes to your mock. gRPC, SQL, Kafka and Redis requests
-go to their real servers. What Kafka publishes and Redis writes stays. A SQL write is rolled back,
+**A flow run is a live call, so ask first**, unless every request goes to your mock. Only HTTP can go to a mock: other
+kinds reach their real servers. What Kafka publishes and Redis writes stays. A SQL write is rolled back,
 and [a `DROP` on MySQL, MariaDB or TiDB is refused](sql.md#reading-and-writing).

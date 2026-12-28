@@ -1,14 +1,19 @@
 //! The original's own messages, details and exit codes, byte for byte. `rust-anything diff` only
 //! checks that a recorded case throws; `tests/errors.jsonl` (from `record/errors.mjs`) says what.
 
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 use super::LAST_ERROR;
 
+/// The recorded failures preman now words differently on purpose, by their line in `errors.jsonl`;
+/// each passes only with the message given here, and the details when it gives them. An `error` of
+/// `null` is a call that no longer fails at all.
+const KNOWN_DIFFS: &str = include_str!("../errors-known-diffs.jsonl");
 const CRATE_PLACEHOLDER: &str = "<crate>";
 const RECORDED_KINDS: &str = "supported kinds: grpc-request, http-request";
-const RUNNABLE_KINDS_NOW: &str =
-    "supported kinds: grpc-request, http-request, kafka-request, sql-request, redis-request";
+const RUNNABLE_KINDS_NOW: &str = "supported kinds: grpc-request, http-request, kafka-request, sql-request, redis-request, websocket-request";
 
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
@@ -81,6 +86,23 @@ fn call(name: &str, args: &[Value]) -> Result<(), String> {
     }
 }
 
+fn known_diffs() -> HashMap<usize, Value> {
+    KNOWN_DIFFS
+        .replace(CRATE_PLACEHOLDER, env!("CARGO_MANIFEST_DIR"))
+        .lines()
+        .map(|line| {
+            let row: Value = serde_json::from_str(line).expect("errors-known-diffs.jsonl is JSON");
+            let at = row["line"].as_u64().and_then(|n| usize::try_from(n).ok());
+            (
+                at.expect("a known difference names its line"),
+                row.get("error")
+                    .cloned()
+                    .expect("a known difference says what the error is now"),
+            )
+        })
+        .collect()
+}
+
 #[test]
 fn given_recorded_failures_when_replayed_then_messages_details_and_exit_codes_match() {
     let _scratch = super::fresh_scratch();
@@ -89,7 +111,11 @@ fn given_recorded_failures_when_replayed_then_messages_details_and_exit_codes_ma
         preman_golden::resolve(include_str!("../errors.jsonl")).replace(CRATE_PLACEHOLDER, root);
     let mut failures = Vec::new();
     let mut checked = 0;
-    for line in golden.lines().filter(|l| !l.trim().is_empty()) {
+    let mut known = known_diffs();
+    for (index, line) in golden.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
         let case: Value = serde_json::from_str(line).expect("errors.jsonl is JSON");
         let name = text(&case["fn"]);
         let args = case["args"].as_array().cloned().unwrap_or_default();
@@ -102,14 +128,31 @@ fn given_recorded_failures_when_replayed_then_messages_details_and_exit_codes_ma
             continue;
         };
         checked += 1;
+        let accepted = known.remove(&(index + 1));
+        if accepted == Some(Value::Null) {
+            if let Err(error) = outcome {
+                failures.push(format!("{name}{args:?}: a known success failed: {error}"));
+            }
+            continue;
+        }
         let Err(actual) = outcome else {
             failures.push(format!("{name}{args:?}: did not fail"));
             continue;
         };
-        if !same_message(&actual, &text(&expected["message"])) {
+        let recorded = text(&expected["message"]);
+        let message = accepted.as_ref().map(|error| text(&error["message"]));
+        let message = message.inspect(|message| {
+            assert_ne!(
+                *message,
+                recorded,
+                "a known difference that no longer differs from the recording: line {}",
+                index + 1
+            );
+        });
+        let message = message.unwrap_or(recorded);
+        if !same_message(&actual, &message) {
             failures.push(format!(
-                "{name}: message\n  want {}\n  got  {actual:?}",
-                expected["message"]
+                "{name}: message\n  want {message:?}\n  got  {actual:?}"
             ));
             continue;
         }
@@ -123,7 +166,10 @@ fn given_recorded_failures_when_replayed_then_messages_details_and_exit_codes_ma
             continue;
         };
         // Record 124: kafka-request is the third kind preman runs, so the line names it.
-        let details: Vec<String> = expected["details"]
+        let details: Vec<String> = accepted
+            .as_ref()
+            .and_then(|error| error.get("details"))
+            .unwrap_or(&expected["details"])
             .as_array()
             .map(|d| d.iter().map(text).collect::<Vec<_>>())
             .unwrap_or_default()
@@ -148,4 +194,8 @@ fn given_recorded_failures_when_replayed_then_messages_details_and_exit_codes_ma
     }
     assert!(checked > 90, "only {checked} recorded failures");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(
+        known.is_empty(),
+        "known differences that name no recorded failure: {known:?}"
+    );
 }

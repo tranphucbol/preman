@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
-use protocol::{CatalogNode, CatalogNodeKind, Intent, MutateOp, RequestKind};
+use protocol::{CatalogNode, CatalogNodeKind, MutateOp, RequestKind};
 use wasm_bindgen::JsCast;
 
 use crate::agent_window::{AgentsStore, held};
@@ -24,7 +24,10 @@ use crate::hooks::{use_effect, use_future};
 use crate::icons::{self, CARET_SIZE, ICON_SIZE, MARK_SIZE, glyph};
 use crate::layout::LayoutStore;
 use crate::menu::{ContextMenu, Entry};
-use crate::method::{GRPC_LABEL, KAFKA_CLASS, REDIS_CLASS, REDIS_LABEL, UNSUPPORTED_LABEL, Verb, kind_glyph, verb};
+use crate::method::{
+    GRPC_LABEL, KAFKA_CLASS, REDIS_CLASS, REDIS_LABEL, UNSUPPORTED_LABEL, Verb, WEBSOCKET_CLASS, WEBSOCKET_LABEL,
+    kind_glyph, verb,
+};
 use crate::model::git::{self, GitDecoration};
 use crate::model::opening::{SKELETON_DELAY_MS, skeleton_row_count, skeleton_widths};
 use crate::model::order::{DropSide, resolve_drop};
@@ -169,7 +172,7 @@ fn CollectionsSection() -> Element {
             }
             IconButton {
                 id: "import-request",
-                label: "Import from cURL or grpcurl…",
+                label: "Import from cURL, grpcurl or wscat…",
                 disabled: closed || searching,
                 onclick: move |_| {
                     let mut import = session.import;
@@ -394,9 +397,10 @@ fn draft_of(store: WorkspaceStore, node_id: &str) -> Option<Draft> {
 }
 
 /// The kinds a group's New request submenu makes, in the `+` form's order.
-const NEW_REQUEST_KINDS: [(RequestKind, &str); 6] = [
+const NEW_REQUEST_KINDS: [(RequestKind, &str); 7] = [
     (RequestKind::HttpRequest, "HTTP"),
     (RequestKind::GrpcRequest, "gRPC"),
+    (RequestKind::WebSocketRequest, "WebSocket"),
     (RequestKind::KafkaProducer, "Kafka producer"),
     (RequestKind::KafkaConsumer, "Kafka consumer"),
     (RequestKind::SqlRequest, "SQL"),
@@ -408,6 +412,7 @@ fn new_request_title(kind: RequestKind) -> &'static str {
     match kind {
         RequestKind::HttpRequest => "New HTTP request",
         RequestKind::GrpcRequest => "New gRPC request",
+        RequestKind::WebSocketRequest => "New WebSocket request",
         RequestKind::KafkaProducer => "New Kafka producer",
         RequestKind::KafkaConsumer => "New Kafka consumer",
         RequestKind::SqlRequest => "New SQL request",
@@ -424,7 +429,7 @@ fn entries(node: &CatalogNode, draft: Option<Draft>) -> Vec<Entry<Action>> {
     if !group && !matches!(verb(node), Verb::Unsupported) {
         list.push(Entry::item("Send", icons::send(), Action::Send).shortcut("Enter"));
         list.push(Entry::item(
-            "Copy as cURL or grpcurl",
+            "Copy as cURL, grpcurl or wscat",
             glyph(icons::COMMAND, ICON_SIZE, ""),
             Action::CopyAsCommand,
         ));
@@ -473,7 +478,7 @@ fn entries(node: &CatalogNode, draft: Option<Draft>) -> Vec<Entry<Action>> {
             ),
             Entry::item("New folder", glyph(icons::NEW_FOLDER, ICON_SIZE, ""), Action::NewFolder),
             Entry::item(
-                "Import from cURL or grpcurl…",
+                "Import from cURL, grpcurl or wscat…",
                 glyph(icons::IMPORT, ICON_SIZE, ""),
                 Action::Import,
             ),
@@ -573,10 +578,11 @@ fn perform(store: WorkspaceStore, session: SessionStore, action: Action, node: &
                 "Rename",
                 node.name.clone(),
                 move |name| {
-                    session.mutate(MutateOp::Rename {
+                    let op = MutateOp::Rename {
                         target_id: node_id.clone(),
                         name,
-                    });
+                    };
+                    session.relocate(store, vec![op]);
                 },
             );
         }
@@ -617,11 +623,8 @@ fn perform(store: WorkspaceStore, session: SessionStore, action: Action, node: &
         Action::SaveDraft => session.save_draft(store, &node_id),
         // Asked first: the draft is the agent's work, and nothing else holds a copy of it.
         Action::DiscardDraft => {
-            let body = if draft_of(store, &node_id) == Some(Draft::New) {
-                DISCARD_NEW_WARNING
-            } else {
-                DISCARD_EDITED_WARNING
-            };
+            let messages = store.tabs.peek().get(&node_id).is_some_and(|tab| tab.messages.dirty());
+            let body = discard_warning(draft_of(store, &node_id) == Some(Draft::New), messages);
             session.ask(Ask::Confirm {
                 title: format!("Discard the draft of {}?", node.name),
                 body: body.to_owned(),
@@ -633,7 +636,18 @@ fn perform(store: WorkspaceStore, session: SessionStore, action: Action, node: &
 }
 
 const DISCARD_NEW_WARNING: &str = "The request was never saved to the collection, so it goes with the draft.";
+const DISCARD_NEW_WITH_MESSAGES: &str =
+    "The request was never saved to the collection, so it goes with the draft, and its unsaved messages with it.";
 const DISCARD_EDITED_WARNING: &str = "The collection's file stays as it was before the agent edited it.";
+
+/// Discarding a new request closes its tab, and what was typed into its messages is nowhere else.
+fn discard_warning(new: bool, unsaved_messages: bool) -> &'static str {
+    match (new, unsaved_messages) {
+        (true, true) => DISCARD_NEW_WITH_MESSAGES,
+        (true, false) => DISCARD_NEW_WARNING,
+        (false, _) => DISCARD_EDITED_WARNING,
+    }
+}
 
 const CREATE_SUBMIT: &str = "Create";
 
@@ -1018,6 +1032,7 @@ fn TreeView() -> Element {
                             Verb::Kafka { label } => rsx! { span { class: "font-mono text-2xs {KAFKA_CLASS}", "{label}" } },
                             Verb::Sql => rsx! { SqlMarkGlyph { node_id: node.id.clone(), class: "" } },
                             Verb::Redis => rsx! { span { class: "font-mono text-2xs {REDIS_CLASS}", "{REDIS_LABEL}" } },
+                            Verb::WebSocket => rsx! { span { class: "font-mono text-2xs {WEBSOCKET_CLASS}", "{WEBSOCKET_LABEL}" } },
                             Verb::Http { label, class } => rsx! { span { class: "font-mono text-2xs uppercase {class}", "{label}" } },
                         }
                     }
@@ -1223,7 +1238,7 @@ fn TreeView() -> Element {
                         if let Some(parent) = destination(&ops) {
                             store.expand(parent);
                         }
-                        store.intent(Intent::Apply { ops });
+                        session.relocate(store, ops);
                     }
                 },
                 onpointerleave: move |_| drag.set(None),
@@ -1269,6 +1284,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn given_unsaved_messages_when_a_draft_is_discarded_then_only_a_new_request_takes_them_along() {
+        assert!(discard_warning(true, true).ends_with("and its unsaved messages with it."));
+        assert_eq!(discard_warning(true, false), DISCARD_NEW_WARNING);
+        assert_eq!(discard_warning(false, true), DISCARD_EDITED_WARNING);
+    }
+
+    #[test]
     fn given_a_request_row_when_pointing_then_it_splits_at_the_middle() {
         assert_eq!(side_for(5.0, 24.0, false), DropSide::Before);
         assert_eq!(side_for(12.0, 24.0, false), DropSide::After);
@@ -1288,7 +1310,7 @@ mod tests {
             labels(&entries(&node, None)),
             [
                 "Send",
-                "Copy as cURL or grpcurl",
+                "Copy as cURL, grpcurl or wscat",
                 "-",
                 "Duplicate",
                 "Rename",
@@ -1316,7 +1338,7 @@ mod tests {
             labels(&entries(&node, Some(Draft::New))),
             [
                 "Send",
-                "Copy as cURL or grpcurl",
+                "Copy as cURL, grpcurl or wscat",
                 "-",
                 "Save to collection",
                 "Discard draft"

@@ -261,6 +261,66 @@ impl RedisRunOutcome {
     }
 }
 
+/// One message a WebSocket received.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WebSocketMessage {
+    /// Parsed when the text is a JSON object or array, else the text; base64 for binary.
+    pub data: Value,
+    pub binary: bool,
+    /// Epoch milliseconds.
+    pub at: f64,
+}
+
+impl WebSocketMessage {
+    /// `text` or `binary`, as scripts and reports name it.
+    pub fn kind(&self) -> &'static str {
+        if self.binary { "binary" } else { "text" }
+    }
+}
+
+/// How a WebSocket's connection ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebSocketClose {
+    pub code: u16,
+    pub reason: String,
+    /// `messages`, `idle`, `time`, `server`, `cancelled` or `error`.
+    pub ended_by: &'static str,
+}
+
+/// What names a WebSocket request before its first message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebSocketHeading {
+    /// The request's path in the workspace.
+    pub path: String,
+    /// With every variable filled.
+    pub url: String,
+    pub target: HttpTarget,
+    /// The one of the offered protocols the server picked.
+    pub protocol: Option<String>,
+}
+
+/// A `websocket-request` run (record 152).
+#[derive(Debug, Clone)]
+pub struct WebSocketRunOutcome {
+    pub report: RunReport,
+    pub target: HttpTarget,
+    /// The handshake as it was sent and answered.
+    pub handshake: HttpInvokeResult,
+    /// The one of the offered protocols the server picked.
+    pub protocol: Option<String>,
+    pub sent: u64,
+    pub received: u64,
+    /// The newest received messages, what the response body holds.
+    pub kept: Vec<WebSocketMessage>,
+    /// Received messages older than `kept`, counted and dropped.
+    pub left_out: u64,
+    /// `None` when the connection never opened.
+    pub close: Option<WebSocketClose>,
+    pub failure: Option<PremanError>,
+    /// The handshake and the session.
+    pub duration_ms: f64,
+}
+
 /// `RunOutcome`: discriminated on the protocol rather than flattened, because an HTTP run has
 /// no `methodPath`, `schemaSource` or `return_code`.
 #[derive(Debug, Clone)]
@@ -270,6 +330,7 @@ pub enum RunOutcome {
     Kafka(Box<KafkaRunOutcome>),
     Sql(Box<SqlRunOutcome>),
     Redis(Box<RedisRunOutcome>),
+    WebSocket(Box<WebSocketRunOutcome>),
 }
 
 impl RunOutcome {
@@ -280,6 +341,7 @@ impl RunOutcome {
             Self::Kafka(outcome) => &outcome.report,
             Self::Sql(outcome) => &outcome.report,
             Self::Redis(outcome) => &outcome.report,
+            Self::WebSocket(outcome) => &outcome.report,
         }
     }
 
@@ -287,7 +349,7 @@ impl RunOutcome {
         self.report().exit_code
     }
 
-    /// `"grpc"`, `"http"`, `"kafka"`, `"sql"` or `"redis"`.
+    /// `"grpc"`, `"http"`, `"kafka"`, `"sql"`, `"redis"` or `"websocket"`.
     pub fn protocol(&self) -> &'static str {
         match self {
             Self::Grpc(_) => "grpc",
@@ -295,6 +357,7 @@ impl RunOutcome {
             Self::Kafka(_) => "kafka",
             Self::Sql(_) => "sql",
             Self::Redis(_) => "redis",
+            Self::WebSocket(_) => "websocket",
         }
     }
 
@@ -302,7 +365,9 @@ impl RunOutcome {
     pub fn return_code(&self) -> Option<&str> {
         match self {
             Self::Grpc(outcome) => outcome.return_code.as_deref(),
-            Self::Http(_) | Self::Kafka(_) | Self::Sql(_) | Self::Redis(_) => None,
+            Self::Http(_) | Self::Kafka(_) | Self::Sql(_) | Self::Redis(_) | Self::WebSocket(_) => {
+                None
+            }
         }
     }
 }

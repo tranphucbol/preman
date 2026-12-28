@@ -145,6 +145,9 @@ pub enum SentRequest {
         url: String,
         command: String,
     },
+    /// The handshake of a WebSocket request (record 152). Its messages follow as frames.
+    #[serde(rename = "websocket")]
+    WebSocket { url: String, headers: HeaderPairs },
 }
 
 /// `response-head` without its addressing and its `streaming` flag: what the pane keeps.
@@ -273,7 +276,8 @@ pub struct KafkaRows {
     pub dropped: u64,
 }
 
-/// One dispatched `text/event-stream` event.
+/// One dispatched `text/event-stream` event, or one message of a gRPC stream or a WebSocket: its
+/// `event` is then `sent` or `received`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SseFrame {
     /// 1-based, in dispatch order.
@@ -284,6 +288,19 @@ pub struct SseFrame {
     pub event: String,
     pub data: String,
     pub id: String,
+    /// `data` is a binary message in base64.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub base64: bool,
+}
+
+/// The end of a WebSocket's connection (record 152).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamClose {
+    pub code: u16,
+    pub reason: String,
+    /// `messages`, `idle`, `time`, `server`, `cancelled` or `error`.
+    pub ended_by: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -432,6 +449,9 @@ pub enum RunEvent {
         duration_ms: f64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cut_short: Option<String>,
+        /// How a WebSocket's connection ended; no other stream has one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        close: Option<StreamClose>,
     },
     ResponseBody {
         run_id: String,

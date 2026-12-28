@@ -8,7 +8,7 @@ Everything here sends for real, except to a [mock](mock.md#run-it) you started o
 4. [Reports](#reports)
 5. [Exit codes](#exit-codes)
 6. [TLS](#tls)
-7. [Curl and grpcurl](#curl-and-grpcurl)
+7. [Curl, grpcurl and wscat](#curl-grpcurl-and-wscat)
 8. [Bringing a Postman workspace over](#bringing-a-postman-workspace-over)
 9. [History](#history)
 
@@ -21,9 +21,9 @@ preman run "Orders/Get Order" -e LOCAL --no-save
 - A request is named by its path in `preman list`, by a name only it has, or by its file. When several match, preman
   sends nothing, lists them and exits `1`: run it again with one line of that list. Without a selector it lists all.
 - `-e` may be left out when there is one environment. `--var key=value` wins over it.
-- `--url` replaces the target of an HTTP or gRPC request. **SQL, Kafka and Redis ignore it** and go to their connection.
+- `--url` replaces the target of an HTTP, gRPC or WebSocket request. **SQL, Kafka and Redis ignore it** and go to their connection.
 - `-v` adds headers, bodies and script logs, `--json` prints the run as one object. Both show tokens.
-- Control characters from a server or a script print as `\u001b`. In a pipe, a body keeps its own bytes.
+- Control characters from a server or a script print as `\u001b`. In a pipe, a body keeps its own bytes, a WebSocket message does not.
 - `--no-save` keeps what scripts set out of the environment file.
 - `--timeout-request 5000` limits one call, ten minutes by default.
 
@@ -62,13 +62,13 @@ Reporters are `cli`, `json` and `junit`. Only one may print; give the others a f
 
 ## Exit codes
 
-| Code | Means                                                                                              |
-| ---- | -------------------------------------------------------------------------------------------------- |
-| `0`  | it worked, and every test passed                                                                   |
-| `1`  | a file, a variable, a selector or a script is wrong; usually nothing was sent                      |
-| `2`  | no answer: connection, TLS, timeout, a gRPC status other than `OK`, a Kafka read that kept nothing |
-| `3`  | the server said no: HTTP outside 2xx, a gRPC `return_code`, a SQL or Redis error, a refused write  |
-| `4`  | the call worked and a `pm.test` failed                                                             |
+| Code | Means                                                                                                                                |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `0`  | it worked, and every test passed                                                                                                     |
+| `1`  | a file, a variable, a selector or a script is wrong; usually nothing was sent                                                        |
+| `2`  | no answer: connection, TLS, timeout, a gRPC status other than `OK`, a Kafka read that kept nothing, a WebSocket lost without a close |
+| `3`  | the server said no: HTTP outside 2xx, a gRPC `return_code`, a SQL or Redis error, a refused write, a WebSocket closed for a fault    |
+| `4`  | the call worked and a `pm.test` failed                                                                                               |
 
 A group or a flow ends with the worst of its requests, in the order 1, 2, 3, 4.
 
@@ -87,7 +87,7 @@ tls:
 
 Do not commit a private key or a passphrase. `--insecure` turns the certificate check off: only when the user asks.
 
-## Curl and grpcurl
+## Curl, grpcurl and wscat
 
 `preman import` makes a request file from a command, see [workflow.md](workflow.md#write). The other way:
 
@@ -97,12 +97,14 @@ preman copy "Orders/Create Order" -e LOCAL --var api_version=v1
 
 It sends nothing and prints the command **with every value in clear**, and lists which values it filled in. Scripts do
 not run, so a signature they add is missing. A `{{name}}` left in a header or body has no value: a run fails on it unless a
-script sets it. SQL, Kafka and Redis have no such command.
+script sets it. A WebSocket request becomes a `wscat`, with its message only when it sends exactly one and that is text;
+the list under the command names what is missing. SQL, Kafka and Redis have no such command.
 
 ## Bringing a Postman workspace over
 
 `preman migrate --list` and `preman migrate --workspace <name> --out <dir> --dry-run` copy a Postman cloud workspace to
-files. They need the Postman app running and signed in, so leave them to the user.
+files. They need the Postman app running and signed in, so leave them to the user. A WebSocket request arrives without its
+saved messages, and the report names each: ask the user for them, then write their files.
 
 ## History
 

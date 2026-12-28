@@ -443,7 +443,7 @@ fn given_nested_request_when_listed_then_carries_folder_and_kind() {
         .iter()
         .find(|r| r.name == "Legacy Http")
         .expect("legacy");
-    assert_eq!(legacy.kind, "websocket-request");
+    assert_eq!(legacy.kind, "socket.io-request");
 }
 
 #[test]
@@ -829,7 +829,7 @@ fn given_grpc_request_when_labelling_then_just_the_path() {
 #[test]
 fn given_non_grpc_request_when_labelling_then_kind_is_called_out() {
     let label = target_label(&RunTarget::Request(entry_of("payment/Legacy Http")));
-    assert_eq!(label, "payment/Legacy Http (websocket-request)");
+    assert_eq!(label, "payment/Legacy Http (socket.io-request)");
 }
 
 #[test]

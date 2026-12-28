@@ -1,6 +1,7 @@
 //! `render/import.ts`: what an import wrote, and what it did not bring.
 
 use preman_api::import::ImportPlan;
+use preman_api::mutate::RequestKind;
 use preman_protobuf::jsval::is_js_space;
 use serde::Serialize;
 
@@ -10,6 +11,7 @@ use crate::color::{bold, cyan, dim, yellow};
 use crate::terminal::{data, one_line};
 
 const GRPC_LABEL: &str = "gRPC";
+const WEBSOCKET_LABEL: &str = "WS";
 const DEFAULT_METHOD: &str = "GET";
 
 #[derive(Serialize)]
@@ -23,10 +25,12 @@ pub struct ImportReport<'a> {
     pub file: Option<String>,
 }
 
-/// The badge the app's sidebar would show: the HTTP verb, or `gRPC`.
+/// The badge the app's sidebar would show: the HTTP verb, `gRPC` or `WS`.
 fn label(plan: &ImportPlan) -> String {
-    if plan.kind.tag() == "grpc-request" {
-        return GRPC_LABEL.to_string();
+    match plan.kind {
+        RequestKind::Grpc => return GRPC_LABEL.to_string(),
+        RequestKind::WebSocket => return WEBSOCKET_LABEL.to_string(),
+        _ => {}
     }
     plan.request
         .get("method")
@@ -49,6 +53,16 @@ fn spec_lines(plan: &ImportPlan) -> Vec<String> {
         }
         _ => Vec::new(),
     }
+}
+
+/// The messages are files of their own, so the request's YAML does not show them.
+fn message_lines(plan: &ImportPlan) -> Vec<String> {
+    let rows: Vec<(String, String)> = plan
+        .messages
+        .iter()
+        .map(|message| (message.name.clone(), message.content.clone()))
+        .collect();
+    aligned_lines(&bold("Messages"), &rows)
 }
 
 pub fn render_import(report: &ImportReport<'_>, json: bool) -> String {
@@ -74,6 +88,7 @@ pub fn render_import(report: &ImportReport<'_>, json: bool) -> String {
         aligned_lines(&yellow("Not imported"), &dropped),
         warning_lines(&report.plan.warnings),
         spec_lines(report.plan),
+        message_lines(report.plan),
     ];
     let mut lines = vec![one_line(&headline)];
     for section in sections.into_iter().filter(|s| !s.is_empty()) {

@@ -14,6 +14,7 @@ pub mod redis;
 pub mod schema;
 pub mod skill;
 pub mod sql;
+pub mod websocket;
 
 use preman_protobuf::json::stringify;
 use preman_protobuf::jsval::js_order;

@@ -5,7 +5,8 @@
 use protocol::{CatalogNode, DocumentKind, EngineError, FieldEdit, NodeDocument};
 use serde_json::Value;
 
-use super::request::project;
+use super::messages::Composer;
+use super::request::{is_websocket, project};
 
 /// Every editor sub-tab; gRPC and HTTP show different subsets of these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -101,9 +102,11 @@ pub struct Tab {
     /// `text` as the shell parsed it, so the form panes show the draft and not the file. `None`
     /// until the parse answers, and while the draft is not valid YAML.
     pub text_data: Option<Value>,
+    /// A WebSocket request's saved messages and what was typed into them; empty for every other tab.
+    pub messages: Composer,
     pub loading: bool,
     pub error: Option<EngineError>,
-    /// The file changed on disk while this tab had unsaved work: the editor asks which to keep.
+    /// The document's file changed on disk while it had unsaved work; see [`Tab::in_conflict`].
     pub conflicted: bool,
     /// The file went from disk under this tab. The tab stays, unsaved work and all, and a save
     /// writes the file back: a `git checkout` must not cost an afternoon's edits.
@@ -133,9 +136,33 @@ impl AgentMark {
 }
 
 impl Tab {
-    /// `edits` and `text` are the only unsaved state, so this is the whole definition of dirty.
+    /// `edits`, `text` and the messages' drafts are the only unsaved state, so this is the whole
+    /// definition of dirty.
     pub fn dirty(&self) -> bool {
+        self.document_dirty() || self.messages.dirty()
+    }
+
+    /// Whether the document's own file is behind what the tab shows. A saved message is another file.
+    pub fn document_dirty(&self) -> bool {
         !self.edits.is_empty() || self.text.is_some()
+    }
+
+    /// Whether something unsaved here has changed on disk: the editor asks which to keep.
+    pub fn in_conflict(&self) -> bool {
+        self.conflicted || self.messages.conflicted()
+    }
+
+    /// Whether an agent's new draft may take the place of the document as it shows: nobody typed
+    /// into it, or only an agent did. Unsaved messages are not in its way.
+    pub fn yields_to_agent(&self) -> bool {
+        !self.document_dirty() || (self.edits.is_empty() && self.agent.as_ref().is_some_and(|mark| mark.edited))
+    }
+
+    /// Whether closing the tab loses work. `draft` is the agent's draft of the document, which stays
+    /// in the tree; a message typed here is nowhere else.
+    pub fn closing_loses(&self, draft: Option<&str>) -> bool {
+        let drafted = draft.is_some() && self.edits.is_empty() && self.current_text() == draft;
+        self.messages.dirty() || (self.document_dirty() && !drafted)
     }
 
     /// What the YAML tab shows now: the draft, else the file; `None` while it loads.
@@ -176,6 +203,13 @@ fn drop_draft_matching_file(tab: &mut Tab) {
     if tab.text.is_none() && !tab.edits.is_empty() && project(&saved.data, &tab.edits) == saved.data {
         tab.edits.clear();
     }
+}
+
+/// What follows `group` in the id of a node that is `group` or is in it.
+fn inside<'a>(group: &str, node_id: &'a str) -> Option<&'a str> {
+    node_id
+        .strip_prefix(group)
+        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -248,6 +282,7 @@ impl Tabs {
                 edits: Vec::new(),
                 text: None,
                 text_data: None,
+                messages: Composer::default(),
                 loading: true,
                 error: None,
                 conflicted: false,
@@ -405,9 +440,22 @@ impl Tabs {
         });
     }
 
-    /// The conflict banner's Take theirs: the draft goes, and the caller reads the file again.
-    pub fn discard(&mut self, node_id: &str) {
-        self.saved(node_id, None);
+    /// The conflict banner's Take theirs: only what changed on disk goes. True when that is the
+    /// document, whose file the caller then reads again.
+    pub fn take_theirs(&mut self, node_id: &str) -> bool {
+        let document = self.get(node_id).is_some_and(|tab| tab.conflicted);
+        if document {
+            self.saved(node_id, None);
+        }
+        self.update_messages(node_id, Composer::take_theirs);
+        document
+    }
+
+    pub fn update_messages<T>(&mut self, node_id: &str, change: impl FnOnce(&mut Composer) -> T) -> Option<T> {
+        self.tabs
+            .iter_mut()
+            .find(|tab| tab.node_id == node_id)
+            .map(|tab| change(&mut tab.messages))
     }
 
     /// `markConflicted`: someone else wrote the file under unsaved work.
@@ -442,13 +490,52 @@ impl Tabs {
         true
     }
 
+    /// The tabs of WebSocket requests, less `written_in`'s: requests can share a messages folder, and
+    /// the engine reports no write of the window's own, so after one these read theirs again.
+    pub fn message_readers(&self, written_in: Option<&str>) -> Vec<String> {
+        self.tabs
+            .iter()
+            .filter(|tab| Some(tab.node_id.as_str()) != written_in)
+            .filter(|tab| tab.data().is_some_and(|data| is_websocket(&data)))
+            .map(|tab| tab.node_id.clone())
+            .collect()
+    }
+
+    /// The first tab that keeps `from` where it is: `drafted` says an agent's draft is kept under its
+    /// id, so it cannot go along, and its unsaved message could not be saved after a move.
+    pub fn held_by_draft(&self, from: &str, drafted: impl Fn(&str) -> bool) -> Option<&Tab> {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.messages.dirty() && inside(from, &tab.node_id).is_some())
+            .find(|tab| drafted(&tab.node_id))
+    }
+
+    /// What renaming or moving `from` to `to` does to the tabs of a request with an unsaved message:
+    /// under its old id a save would look for messages that are not there any more.
+    pub fn moved_with_messages(&self, from: &str, to: &str) -> Vec<protocol::Moved> {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.messages.dirty())
+            .filter_map(|tab| {
+                let node = format!("{to}{}", inside(from, &tab.node_id)?);
+                self.find(&node).is_none().then(|| protocol::Moved {
+                    from: tab.node_id.clone(),
+                    to: node,
+                })
+            })
+            .collect()
+    }
+
     pub fn retitle(&mut self, node_id: &str, title: String) {
         self.update(node_id, |tab| tab.title = title);
     }
 
     /// The conflict banner's Keep mine: the draft stays, and the next save overwrites the file.
     pub fn keep_mine(&mut self, node_id: &str) {
-        self.update(node_id, |tab| tab.conflicted = false);
+        self.update(node_id, |tab| {
+            tab.conflicted = false;
+            tab.messages.keep_mine();
+        });
     }
 
     /// A catalog arrived (`orphanMissingTabs`): tabs whose node is gone stay open, orphaned, and
@@ -523,7 +610,7 @@ mod tests {
         let mark = tabs.get("a").unwrap().agent.clone().unwrap();
         assert!(mark.opened && !mark.edited);
         tabs.mark_agent("b", "Claude Code", false, true);
-        tabs.discard("b");
+        tabs.saved("b", None);
         assert_eq!(tabs.get("b").unwrap().agent, None);
     }
 
@@ -608,7 +695,7 @@ mod tests {
         let kept = tabs.get("a").unwrap();
         assert!(!kept.conflicted && kept.dirty());
         tabs.conflict("a");
-        tabs.discard("a");
+        assert!(tabs.take_theirs("a"));
         let discarded = tabs.get("a").unwrap();
         assert!(!discarded.conflicted && !discarded.dirty());
         tabs.set_field("b", edit);
@@ -702,6 +789,136 @@ mod tests {
         let tab = tabs.get("b").unwrap();
         assert!(!tab.dirty());
         assert_eq!(tab.text_data, None);
+    }
+
+    fn typed_message(tabs: &mut Tabs, node_id: &str) {
+        tabs.update_messages(node_id, |composer| {
+            composer.write(None, |draft| draft.content = "hi".to_owned());
+        });
+    }
+
+    fn messages(content: &str) -> protocol::SavedMessageList {
+        protocol::SavedMessageList {
+            messages: vec![protocol::SavedMessage {
+                file: "Join.message.yaml".to_owned(),
+                name: "Join".to_owned(),
+                content_type: "json".to_owned(),
+                content: content.to_owned(),
+            }],
+            problems: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn given_an_unsaved_message_when_its_group_is_renamed_then_only_that_tab_goes_along() {
+        let mut tabs = Tabs::default();
+        for id in ["shop/a", "shop/in/b", "shopping/c"] {
+            tabs.open(&request(id, "shop", 1.0, 1));
+        }
+        assert!(tabs.moved_with_messages("shop", "store").is_empty());
+        typed_message(&mut tabs, "shop/in/b");
+        typed_message(&mut tabs, "shopping/c");
+        let moved = tabs.moved_with_messages("shop", "store");
+        assert_eq!(moved.len(), 1);
+        assert_eq!(
+            (moved[0].from.as_str(), moved[0].to.as_str()),
+            ("shop/in/b", "store/in/b")
+        );
+        assert_eq!(tabs.moved_with_messages("shop/in/b", "b")[0].to, "b");
+        assert!(tabs.rekey(&moved[0].from, &moved[0].to));
+        assert!(tabs.get("store/in/b").unwrap().messages.dirty());
+    }
+
+    #[test]
+    fn given_two_requests_with_the_same_messages_when_one_saves_then_the_others_unsaved_copy_is_a_conflict() {
+        let mut tabs = three();
+        for id in ["a", "b"] {
+            loaded(&mut tabs, id, serde_json::json!({"$kind": "websocket-request"}));
+            tabs.update_messages(id, |composer| {
+                composer.loaded(messages("1"));
+                composer.write(Some("Join.message.yaml"), |draft| draft.content = format!("of {id}"));
+            });
+        }
+        loaded(&mut tabs, "c", serde_json::json!({"$kind": "http-request"}));
+        let written = messages("of a").messages.remove(0);
+        tabs.update_messages("a", |composer| {
+            composer.written(Some("Join.message.yaml"), "json", "of a", written);
+        });
+        for id in tabs.message_readers(Some("a")) {
+            tabs.update_messages(&id, |composer| composer.loaded(messages("of a")));
+        }
+        assert!(tabs.get("b").unwrap().in_conflict());
+        assert_eq!(tabs.get("b").unwrap().messages.shown().content, "of b");
+        assert_eq!(tabs.message_readers(None), ["a", "b"]);
+    }
+
+    #[test]
+    fn given_an_agents_draft_and_an_unsaved_message_in_a_tab_when_its_group_would_move_then_it_is_held() {
+        let mut tabs = Tabs::default();
+        for id in ["shop/a", "shop/in/b", "shopping/c"] {
+            tabs.open(&request(id, "shop", 1.0, 1));
+        }
+        assert!(tabs.held_by_draft("shop", |_| true).is_none());
+        typed_message(&mut tabs, "shop/in/b");
+        typed_message(&mut tabs, "shopping/c");
+        let held = |from, drafted: &str| {
+            tabs.held_by_draft(from, |id| id == drafted)
+                .map(|tab| tab.node_id.clone())
+        };
+        assert_eq!(held("shop", "shop/in/b").as_deref(), Some("shop/in/b"));
+        assert_eq!(held("shop/in/b", "shop/in/b").as_deref(), Some("shop/in/b"));
+        assert_eq!(held("shop", "shop/a"), None);
+        assert_eq!(held("shop", "shopping/c"), None);
+    }
+
+    #[test]
+    fn given_a_message_typed_over_an_agents_draft_when_the_tab_would_close_then_it_loses_work() {
+        let mut tabs = three();
+        tabs.set_text("b", "x: 1".into());
+        assert!(!tabs.get("b").unwrap().closing_loses(Some("x: 1")));
+        assert!(tabs.get("b").unwrap().closing_loses(None));
+        typed_message(&mut tabs, "b");
+        assert!(tabs.get("b").unwrap().closing_loses(Some("x: 1")));
+    }
+
+    #[test]
+    fn given_only_a_message_typed_when_an_agent_drafts_the_request_then_nothing_is_in_its_way() {
+        let mut tabs = three();
+        typed_message(&mut tabs, "b");
+        assert!(tabs.get("b").unwrap().yields_to_agent());
+        tabs.set_field("b", edit("url", "mine"));
+        assert!(!tabs.get("b").unwrap().yields_to_agent());
+    }
+
+    #[test]
+    fn given_an_unsaved_message_when_the_document_is_discarded_or_theirs_then_the_message_stays() {
+        let mut tabs = three();
+        typed_message(&mut tabs, "b");
+        tabs.set_text("b", "x: 1".into());
+        tabs.saved("b", None);
+        assert!(!tabs.get("b").unwrap().document_dirty());
+        assert!(tabs.get("b").unwrap().messages.dirty());
+        tabs.set_text("b", "x: 2".into());
+        tabs.conflict("b");
+        assert!(tabs.take_theirs("b"));
+        assert!(!tabs.get("b").unwrap().document_dirty());
+        assert!(tabs.get("b").unwrap().messages.dirty());
+    }
+
+    #[test]
+    fn given_a_message_in_conflict_when_the_request_is_saved_then_the_question_stays_open() {
+        let mut tabs = three();
+        tabs.update_messages("b", |composer| {
+            composer.loaded(messages("1"));
+            composer.write(Some("Join.message.yaml"), |draft| draft.content = "mine".to_owned());
+            composer.loaded(messages("2"));
+        });
+        tabs.set_field("b", edit("url", "x"));
+        tabs.saved("b", None);
+        assert!(tabs.get("b").unwrap().in_conflict());
+        assert!(!tabs.take_theirs("b"));
+        assert_eq!(tabs.get("b").unwrap().messages.shown().content, "2");
+        assert!(!tabs.get("b").unwrap().in_conflict());
     }
 
     #[test]

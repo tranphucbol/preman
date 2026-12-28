@@ -238,7 +238,7 @@ const REDIS_SOURCES: [&str; 5] = [
     "syntax.base.operator",
     "pr.merged",
 ];
-/// Redis's rose, chosen last and kept apart from the eight before it. Between PATCH's violet and
+/// Redis's rose, chosen third and kept apart from the eight before it. Between PATCH's violet and
 /// DELETE's red, so the band, on either side of a hue of zero, ends short of both.
 const REDIS: VerbHue = VerbHue {
     sources: &REDIS_SOURCES,
@@ -252,6 +252,30 @@ const REDIS: VerbHue = VerbHue {
         r: 176.0,
         g: 30.0,
         b: 107.0,
+    },
+};
+/// Where `--color-method-websocket` is looked for: the palette's teals (record 152).
+const WEBSOCKET_SOURCES: [&str; 5] = [
+    "syntax.tokens.stringEscape",
+    "syntax.base.type",
+    "syntax.tokens.namespace",
+    "status.info",
+    "pr.open",
+];
+/// WebSocket's teal, chosen last and kept apart from the nine before it: between GET's green and
+/// gRPC's cyan, and darker than both where they leave little room.
+const WEBSOCKET: VerbHue = VerbHue {
+    sources: &WEBSOCKET_SOURCES,
+    hue: (2.8, 3.35),
+    seed_dark: Rgb {
+        r: 53.0,
+        g: 166.0,
+        b: 147.0,
+    },
+    seed_light: Rgb {
+        r: 10.0,
+        g: 74.0,
+        b: 69.0,
     },
 };
 /// The chroma below which a palette colour is a grey whatever its hue says.
@@ -579,7 +603,7 @@ pub fn brand_colours(surface: impl Fn(&str) -> Rgb) -> [String; BRAND_TOKENS.len
 /// band if it stands apart from every colour already taken, else the colour nearest it (or the
 /// verb's seed, when the palette has none) among its legible moves and every hue of the readable
 /// band that does. `--color-method-kafka` is chosen first, then `--color-method-sql` apart from it
-/// and `--color-method-redis` apart from both.
+/// and `--color-method-redis` and `--color-method-websocket` each apart from those before it.
 fn verb_colour(colors: &Value, taken: &[Rgb], sep: &Separator, lighter: bool, verb: &VerbHue) -> Result<Rgb, String> {
     // Measured as the hex it will be written as, so the audit reads the distance the search did.
     let settle = |c: Rgb| rgb(&to_hex(c));
@@ -931,7 +955,9 @@ pub fn convert(palette: &Value, overrides: &Overrides) -> Result<Theme, String> 
     let sql = verb_colour(colors, &taken, &sep, lighter, &SQL)?;
     taken.push(rgb(&to_hex(sql)));
     let redis = verb_colour(colors, &taken, &sep, lighter, &REDIS)?;
-    let mut verb_hex: [Cow<'static, str>; VERB_TOKENS.len()] = [kafka, sql, redis].map(|c| text(to_hex(c)));
+    taken.push(rgb(&to_hex(redis)));
+    let websocket = verb_colour(colors, &taken, &sep, lighter, &WEBSOCKET)?;
+    let mut verb_hex: [Cow<'static, str>; VERB_TOKENS.len()] = [kafka, sql, redis, websocket].map(|c| text(to_hex(c)));
     apply_overrides(
         &VERB_TOKENS,
         &mut verb_hex,
@@ -1117,6 +1143,11 @@ mod tests {
     #[test]
     fn given_preman_dark_when_its_redis_verb_is_read_then_it_is_its_rose() {
         assert_eq!(crate::themes::preman_dark().color("method-redis"), Some("#ec7fc0"));
+    }
+
+    #[test]
+    fn given_preman_dark_when_its_websocket_verb_is_read_then_it_is_its_teal() {
+        assert_eq!(crate::themes::preman_dark().color("method-websocket"), Some("#35a693"));
     }
 
     #[test]

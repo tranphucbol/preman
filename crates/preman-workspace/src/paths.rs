@@ -90,7 +90,7 @@ pub fn node_id_for(root: &str, absolute: &str) -> String {
     }
 }
 
-fn within_dir(dir: &str, absolute: &str) -> Option<String> {
+pub(crate) fn within_dir(dir: &str, absolute: &str) -> Option<String> {
     let step = path::relative(dir, absolute);
     if step.is_empty()
         || path::is_absolute(&step)

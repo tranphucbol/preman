@@ -3,19 +3,29 @@
 
 use protocol::{CatalogNode, CatalogNodeKind, ImportPlan, MutateOp};
 
-pub const PANE_TITLE: &str = "Import from cURL or grpcurl";
+pub const PANE_TITLE: &str = "Import from cURL, grpcurl or wscat";
 pub const PASTE_LABEL: &str = "Paste from clipboard";
 pub const IMPORT_LABEL: &str = "Import";
 pub const NAME_LABEL: &str = "Name";
 pub const DESTINATION_LABEL: &str = "In";
 pub const DROPPED_TITLE: &str = "Not imported";
 pub const WARNINGS_TITLE: &str = "Warnings";
+/// What `wscat -x` sends, each a file beside the request.
+pub const MESSAGES_TITLE: &str = "Saved messages";
 pub const CLOSE_LABEL: &str = "Close import";
 pub const PLANNING_HINT: &str = "Reading the command…";
 pub const PASTE_PLACEHOLDER: &str = "curl 'https://api.example.com/orders' -H 'accept: application/json'";
 pub const NO_GROUPS_HINT: &str = "Make a collection first. An imported request needs one to live in.";
 
-const COMMANDS: [&str; 4] = ["curl", "curl.exe", "grpcurl", "grpcurl.exe"];
+const COMMANDS: [&str; 7] = [
+    "curl",
+    "curl.exe",
+    "grpcurl",
+    "grpcurl.exe",
+    "wscat",
+    "wscat.exe",
+    "wscat.cmd",
+];
 const DEPTH_INDENT: &str = "\u{a0}\u{a0}";
 
 /// What the dialog shows under the box.
@@ -33,7 +43,7 @@ pub struct ImportTarget {
     pub label: String,
 }
 
-/// `pastedCommand`: the clipboard, kept only when its first word is one of the two commands.
+/// `pastedCommand`: the clipboard, kept only when its first word is one of the three commands.
 pub fn pasted_command(clipboard: &str) -> String {
     let trimmed = clipboard.trim();
     match trimmed.split_whitespace().next() {
@@ -97,6 +107,7 @@ mod tests {
             pasted_command("grpcurl.exe -d {} host Svc/M"),
             "grpcurl.exe -d {} host Svc/M"
         );
+        assert_eq!(pasted_command("wscat -c ws://h"), "wscat -c ws://h");
         assert_eq!(pasted_command("hello curl"), "");
         assert_eq!(pasted_command("   "), "");
     }

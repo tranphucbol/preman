@@ -16,6 +16,7 @@ use protocol::{FieldEdit, SessionTab};
 use crate::bridge;
 use crate::dom;
 use crate::hooks::use_effect;
+use crate::model::messages::MessageDraft;
 use crate::model::tabs::SubTab;
 use crate::session::SessionStore;
 use crate::workspace::WorkspaceStore;
@@ -62,6 +63,7 @@ pub fn snapshot(workspace: WorkspaceStore, session: SessionStore) -> SessionSnap
                 node_id: tab.node_id.clone(),
                 edits: serde_json::to_value(&tab.edits).unwrap_or_default(),
                 text: tab.text.clone(),
+                messages: serde_json::to_value(tab.messages.drafts()).unwrap_or_default(),
             })
             .collect(),
     }
@@ -111,12 +113,14 @@ pub fn restore_open_state(workspace: WorkspaceStore, session: SessionStore, snap
             if !opened.contains(&draft.node_id) {
                 continue;
             }
-            for edit in read_edits(&draft.edits) {
+            for edit in read_list::<FieldEdit>(&draft.edits) {
                 tabs.set_field(&draft.node_id, edit);
             }
             if let Some(text) = &draft.text {
                 tabs.set_text(&draft.node_id, text.clone());
             }
+            let messages: Vec<MessageDraft> = read_list(&draft.messages);
+            tabs.update_messages(&draft.node_id, |composer| composer.restore(messages));
         }
         if let Some(active) = snapshot
             .active_node_id
@@ -136,14 +140,14 @@ pub fn restore_open_state(workspace: WorkspaceStore, session: SessionStore, snap
     opened
 }
 
-/// `readEdits`: each entry that is an edit; anything else a hand-edited file holds is skipped.
-fn read_edits(edits: &serde_json::Value) -> Vec<FieldEdit> {
+/// `readEdits`: each entry that is a `T`; anything else a hand-edited file holds is skipped.
+fn read_list<T: serde::de::DeserializeOwned>(edits: &serde_json::Value) -> Vec<T> {
     edits
         .as_array()
         .map(|entries| {
             entries
                 .iter()
-                .filter_map(|entry| serde_json::from_value::<FieldEdit>(entry.clone()).ok())
+                .filter_map(|entry| serde_json::from_value(entry.clone()).ok())
                 .collect()
         })
         .unwrap_or_default()

@@ -21,7 +21,8 @@ use super::headers::{
 };
 use super::query::merge_query;
 use super::target::{
-    HttpTarget, ResolveHttpUrlOptions, ResolvedHttpUrl, path_portion, resolve_http_url,
+    HttpTarget, ResolveHttpUrlOptions, ResolvedHttpUrl, Schemes, path_portion, resolve_http_url,
+    uses_tls,
 };
 
 const DEFAULT_METHOD: &str = "GET";
@@ -32,7 +33,6 @@ pub const HTTP_METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "H
 /// The body types that are built from parts, not from one text.
 pub const STRUCTURED_BODY_MODES: [&str; 3] = [FORM_DATA_MODE, FILE_MODE, GRAPHQL_MODE];
 const MULTIPART_CONTENT_TYPE: &str = "multipart/form-data; boundary=";
-const HTTP_SCHEMES: [&str; 2] = ["http", "https"];
 const URL_LABEL: &str = "url";
 const URL_PATH_LABEL: &str = "url path";
 const BODY_LABEL: &str = "request body";
@@ -41,7 +41,7 @@ const ROOT_PATH: &str = "/";
 
 /// `BuildHttpRequestOptions`.
 pub struct BuildHttpRequestOptions<'a> {
-    /// The parsed `http-request`, defaults applied.
+    /// The parsed `http-request`, defaults applied; or a `websocket-request`, whose handshake is one.
     pub request: &'a Yaml,
     /// Already walked up the tree; `None` means unauthenticated.
     pub auth: Option<&'a ResolvedAuth>,
@@ -49,6 +49,7 @@ pub struct BuildHttpRequestOptions<'a> {
     /// `--url`; replaces the origin only.
     pub url_override: Option<&'a str>,
     pub tls_override: Option<bool>,
+    pub schemes: Schemes,
     /// `None` refuses file-backed bodies (`NO_FILES`).
     pub files: Option<&'a FileReader>,
     /// Test seam for byte-exact multipart assertions.
@@ -165,13 +166,33 @@ fn has_override(url_override: Option<&str>) -> bool {
     url_override.is_some_and(|o| !o.trim().is_empty())
 }
 
-fn query_params(request: &Yaml, raw_url: &str) -> Result<Vec<KeyValue>, PremanError> {
-    let source = field(request, "queryParams").map(yaml_to_json);
+fn authored_body(request: &Yaml, schemes: Schemes) -> Option<serde_json::Value> {
+    match schemes {
+        Schemes::Http => field(request, "body").map(yaml_to_json),
+        Schemes::WebSocket => None,
+    }
+}
+
+fn query_params(
+    request: &Yaml,
+    raw_url: &str,
+    schemes: Schemes,
+) -> Result<Vec<KeyValue>, PremanError> {
+    let mut source = field(request, "queryParams").map(yaml_to_json);
+    // Postman takes such a row in a WebSocket request, and only there.
+    if schemes == Schemes::WebSocket
+        && let Some(serde_json::Value::Array(rows)) = &mut source
+    {
+        rows.retain(|row| row.get("key").is_some_and(|key| !key.is_null()));
+    }
     normalize_properties(source.as_ref(), &format!("queryParams in {raw_url}"))
 }
 
 /// `--url` as an origin, with the warnings it carries.
-fn override_origin(url_override: Option<&str>) -> Result<Option<ResolvedHttpUrl>, PremanError> {
+fn override_origin(
+    url_override: Option<&str>,
+    schemes: Schemes,
+) -> Result<Option<ResolvedHttpUrl>, PremanError> {
     if !has_override(url_override) {
         return Ok(None);
     }
@@ -179,17 +200,23 @@ fn override_origin(url_override: Option<&str>) -> Result<Option<ResolvedHttpUrl>
         raw_url: ROOT_PATH.into(),
         override_url: url_override.map(str::to_owned),
         tls_override: None,
+        schemes,
     })
     .map(Some)
 }
 
 /// The url the scripts are handed. `--url` replaces the origin before they run, so an
 /// unresolvable `{{admin_http_url}}` is never in front of them.
-fn template_url_text(raw_url: &str, url_override: Option<&str>) -> Result<String, PremanError> {
-    Ok(match override_origin(url_override)? {
-        Some(origin) => format!("{}{}", origin.target.origin, path_portion(raw_url)),
-        None => js_trim(raw_url).to_owned(),
-    })
+fn template_url_text(
+    raw_url: &str,
+    options: &BuildHttpRequestOptions<'_>,
+) -> Result<String, PremanError> {
+    Ok(
+        match override_origin(options.url_override, options.schemes)? {
+            Some(origin) => format!("{}{}", origin.target.origin, path_portion(raw_url)),
+            None => js_trim(raw_url).to_owned(),
+        },
+    )
 }
 
 /// `mergeQuery` before anything is resolved: the params to append after the url's own, disabled
@@ -248,6 +275,7 @@ fn resolve_authored_url(
         raw_url: resolved_raw,
         override_url: options.url_override.map(str::to_owned),
         tls_override: options.tls_override,
+        schemes: options.schemes,
     })?;
     let mut enabled = Vec::new();
     for param in params.iter().filter(|p| p.disabled != Some(true)) {
@@ -284,6 +312,7 @@ fn resolve_scripted_url(
             raw_url: text.clone(),
             override_url: None,
             tls_override,
+            schemes: options.schemes,
         })
     };
     let resolved = resolve(None)?;
@@ -332,10 +361,14 @@ fn build_live(
     options: &mut BuildHttpRequestOptions<'_>,
 ) -> Result<BuiltLiveHttpRequest, PremanError> {
     let request = options.request;
-    let method =
-        validate_method(&text(request, "method").unwrap_or_else(|| DEFAULT_METHOD.into()))?;
+    // A WebSocket handshake is always a GET without a body, so its file has neither.
+    let method = match options.schemes {
+        Schemes::Http => text(request, "method"),
+        Schemes::WebSocket => None,
+    };
+    let method = validate_method(&method.unwrap_or_else(|| DEFAULT_METHOD.into()))?;
     let raw_url = text(request, "url").unwrap_or_default();
-    let url_text = template_url_text(&raw_url, options.url_override)?;
+    let url_text = template_url_text(&raw_url, options)?;
     let url = match LiveUrl::parse_template(&url_text, Vec::new()) {
         Ok(url) => url,
         Err(unparsed) => {
@@ -347,10 +380,10 @@ fn build_live(
 
     let header_source = field(request, "headers").map(yaml_to_json);
     let headers = normalize_properties(header_source.as_ref(), &format!("headers in {raw_url}"))?;
-    let (appended, _) = split_params(&url, &query_params(request, &raw_url)?);
+    let (appended, _) = split_params(&url, &query_params(request, &raw_url, options.schemes)?);
     let url = LiveUrl::parse_template(&url_text, appended)?;
 
-    let body_source = field(request, "body").map(yaml_to_json);
+    let body_source = authored_body(request, options.schemes);
     let parsed = read_request_body(body_source.as_ref(), &raw_url)?;
     // A structured body is materialised after the scripts; they see its mode, not its bytes, and
     // a form's parts, which they may edit.
@@ -399,7 +432,7 @@ fn resolve(
     let scripted = &live.request;
     let authored = &live.authored;
     let raw_url = text(request, "url").unwrap_or_default();
-    let params = query_params(request, &raw_url)?;
+    let params = query_params(request, &raw_url, options.schemes)?;
     let mut warnings = Vec::new();
 
     // An untouched url resolves as the file has it, so a param's value is encoded on its own.
@@ -407,10 +440,7 @@ fn resolve(
         resolve_authored_url(&raw_url, &params, options)?
     } else {
         let (_, duplicated) = split_params(
-            &LiveUrl::parse_template(
-                &template_url_text(&raw_url, options.url_override)?,
-                Vec::new(),
-            )?,
+            &LiveUrl::parse_template(&template_url_text(&raw_url, options)?, Vec::new())?,
             &params,
         );
         (
@@ -463,7 +493,7 @@ fn resolve(
     }
     warnings.extend(auth_warnings);
 
-    let body_source = field(request, "body").map(yaml_to_json);
+    let body_source = authored_body(request, options.schemes);
     let parsed = read_request_body(body_source.as_ref(), &raw_url)?;
     let edited = scripted.body();
     let structured = STRUCTURED_BODY_MODES.contains(&parsed.mode.as_str());
@@ -541,7 +571,7 @@ fn resolve(
         headers.iter().map(property).collect(),
         body,
     );
-    let mut sent = finalise_http_request(&resolved, &target, prepared.as_ref())?;
+    let mut sent = finalise_http_request(&resolved, &target, prepared.as_ref(), options.schemes)?;
     warnings.append(&mut sent.warnings);
     sent.warnings = warnings;
     Ok(ResolvedHttpRequest {
@@ -556,17 +586,17 @@ pub fn finalise_http_request(
     request: &LiveRequest,
     target: &HttpTarget,
     prepared: Option<&WireBody>,
+    schemes: Schemes,
 ) -> Result<BuiltHttpRequest, PremanError> {
     let method = validate_method(request.method())?;
     let shown = request.url().to_string();
-    let url = Url::parse(&shown)
+    let mut url = Url::parse(&shown)
         .map_err(|_| PremanError::new(format!("request url \"{shown}\" is not a valid url")))?;
-    if !HTTP_SCHEMES.contains(&url.scheme()) {
-        return Err(PremanError::new(format!(
+    if !schemes.adopt(&mut url) {
+        return Err(schemes.unsupported(format!(
             "request url \"{shown}\" uses an unsupported scheme {}:",
             url.scheme()
-        ))
-        .with_details(["only http and https are supported"]));
+        )));
     }
 
     let mut headers: Vec<KeyValue> = request.headers().enabled().map(key_value).collect();
@@ -594,7 +624,7 @@ pub fn finalise_http_request(
     } else {
         SCRIPT_TARGET_SOURCE.into()
     };
-    let tls = url.scheme() == "https";
+    let tls = uses_tls(&url);
     Ok(BuiltHttpRequest {
         url,
         method,

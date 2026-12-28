@@ -24,6 +24,8 @@ const WORKING: &str = "Migrating. This can take a minute on a large workspace.";
 const NOTHING_TO_MIGRATE: &str = "This Postman account has no cloud workspaces.";
 const PREREQUISITE: &str = "Postman Desktop has to be running and signed in.";
 const SKIPPED_TITLE: &str = "Not migrated";
+const MESSAGES_LEFT_TITLE: &str = "Saved messages left in Postman";
+const MESSAGES_UNCOUNTED: &str = "not listed by Postman";
 
 /// The last progress report the shell sent, written by the one listener `App` holds for the
 /// page's life: a listener per opening would never be taken back.
@@ -258,6 +260,23 @@ fn Report(outcome: MigrateOutcome, on_dismiss: EventHandler<()>) -> Element {
         ul { id: "migrate-counts", class: "mt-2 flex flex-col gap-0.5 text-2xs text-ink-dim",
             for line in count_lines(&outcome.counts) {
                 li { key: "{line}", "{line}" }
+            }
+        }
+        if !outcome.messages_left.is_empty() {
+            div { id: "migrate-messages-left", class: "mt-3",
+                p { class: "flex items-center gap-2 text-2xs font-medium tracking-wide text-warn uppercase",
+                    {glyph(icons::WARNING, ICON_SIZE, "")}
+                    {MESSAGES_LEFT_TITLE}
+                }
+                ul { class: "mt-1 flex flex-col gap-0.5 text-2xs text-ink-dim",
+                    for left in outcome.messages_left.iter() {
+                        li { key: "{left.path}",
+                            span { class: "font-mono", "{left.path}" }
+                            ": "
+                            {left.count.map_or_else(|| MESSAGES_UNCOUNTED.to_owned(), |count| count.to_string())}
+                        }
+                    }
+                }
             }
         }
         if !outcome.skipped.is_empty() {

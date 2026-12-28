@@ -27,6 +27,7 @@ pub fn command_title(format: CommandFormat) -> &'static str {
     match format {
         CommandFormat::Curl => "Copy as cURL",
         CommandFormat::Grpcurl => "Copy as grpcurl",
+        CommandFormat::Wscat => "Copy as wscat",
     }
 }
 
@@ -34,10 +35,12 @@ pub fn dialect_title(format: CommandFormat) -> &'static str {
     match format {
         CommandFormat::Curl => "cURL",
         CommandFormat::Grpcurl => "grpcurl",
+        CommandFormat::Wscat => "wscat",
     }
 }
 
-/// `formatForKind`, read from the request's document as `is_grpc` already reads it.
+/// `formatForKind`, read from the request's document as `is_grpc` already reads it. A WebSocket has
+/// an editor of its own, which names its format itself.
 pub fn format_for(grpc: bool) -> CommandFormat {
     if grpc {
         CommandFormat::Grpcurl
@@ -99,6 +102,7 @@ mod tests {
         assert_eq!(format_for(true), CommandFormat::Grpcurl);
         assert_eq!(format_for(false), CommandFormat::Curl);
         assert_eq!(command_title(CommandFormat::Grpcurl), "Copy as grpcurl");
+        assert_eq!(command_title(CommandFormat::Wscat), "Copy as wscat");
         assert_eq!(dialect_title(CommandFormat::Curl), "cURL");
     }
 

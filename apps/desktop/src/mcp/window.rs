@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::Shared;
+use super::secrets;
 use preman_workspace::paths::{node_id_for, request_path_for};
 use protocol::RequestDraft;
 use protocol::scratch::ScratchItem;
@@ -295,6 +296,9 @@ impl Server {
             let catalog = catalog(shared, &root)?;
             let node_id = tab(shared, &catalog, &args.tab)?;
             let mut read = ask(shared, McpUiRequest::Read { node_id })?;
+            if let Some(text) = read["text"].as_str() {
+                read["text"] = json!(secrets::masked_file(&shared.runs.known, text));
+            }
             with_path(&catalog, &mut read);
             Ok(read)
         })
@@ -314,6 +318,7 @@ impl Server {
         let called = Called::new(&self.shared, &parts, args.workspace.clone(), Some(args.name.clone()));
         let client = agent(&called);
         self.serve("create_request", called, move |shared| {
+            args.text.as_deref().map_or(Ok(()), secrets::refuse_mask)?;
             let root = shown(shared, args.workspace.as_deref())?;
             let before = catalog(shared, &root)?;
             let parent = locate(&before, Some(&args.collection), args.folder.as_deref(), None)?;
@@ -388,10 +393,14 @@ impl Server {
         let called = Called::new(&self.shared, &parts, args.workspace.clone(), Some(args.tab.clone()));
         let client = agent(&called);
         self.serve("edit_tab", called, move |shared| {
+            for edit in &args.edits {
+                secrets::refuse_mask(&edit.old_text)?;
+                secrets::refuse_mask(&edit.new_text)?;
+            }
             let root = shown(shared, args.workspace.as_deref())?;
             let catalog = catalog(shared, &root)?;
             let node_id = tab(shared, &catalog, &args.tab)?;
-            let edits = args
+            let mut edits: Vec<McpTextEdit> = args
                 .edits
                 .into_iter()
                 .map(|edit| McpTextEdit {
@@ -399,13 +408,31 @@ impl Server {
                     new_text: edit.new_text,
                 })
                 .collect();
+            let mut revision = args.revision;
+            let read = ask(
+                shared,
+                McpUiRequest::Read {
+                    node_id: node_id.clone(),
+                },
+            )?;
+            // The page would match the text the agent was not shown.
+            if let Some(text) = read["text"]
+                .as_str()
+                .filter(|text| secrets::masked_file(&shared.runs.known, text) != **text)
+                && !edits.is_empty()
+            {
+                let new_text = secrets::edited(&shared.runs.known, text, &edits)?;
+                let old_text = text.to_owned();
+                edits = vec![McpTextEdit { old_text, new_text }];
+                revision = revision.or_else(|| read["revision"].as_str().map(str::to_owned));
+            }
             let mut edited = ask(
                 shared,
                 McpUiRequest::Edit {
                     node_id: node_id.clone(),
                     client: client.clone(),
                     edits,
-                    revision: args.revision,
+                    revision,
                 },
             )?;
             // The page answers with the whole text; it is kept as the request's draft so it

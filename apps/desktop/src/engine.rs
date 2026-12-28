@@ -160,6 +160,7 @@ impl Engine {
                         exit_code: 1,
                     }),
             ),
+            EngineCall::Messages { .. } => EngineResponse::ok(id, &protocol::SavedMessageList::default()),
             EngineCall::ListMethods { .. } => EngineResponse::ok(id, &methods(catalog)),
             EngineCall::ReflectMethods { .. } => EngineResponse::ok(id, &reflected(catalog)),
             EngineCall::DescribeSchema { proto, .. } => EngineResponse::ok(id, &schema(catalog, proto.as_deref())),
@@ -436,6 +437,7 @@ impl Engine {
                 event: STREAM_EVENT.to_owned(),
                 data,
                 id: String::new(),
+                base64: false,
             });
             if seq % burst == 0 || seq == frames {
                 steps.push(Step {
@@ -456,6 +458,7 @@ impl Engine {
             total: frames,
             duration_ms: 3012.6,
             cut_short: None,
+            close: None,
         })));
         steps.push(quick(self.body(run_id, node_id, raw.into_bytes(), STREAM_TYPE)));
         steps.extend(Self::closing(run_id, node_id).into_iter().map(quick));

@@ -31,49 +31,52 @@ use crate::scripts::{ScriptSink, ThrowPolicy};
 use crate::wire::{FailureStage, SseFrame, Status};
 
 /// The most received messages a stream's body keeps, newest last (decision 5).
-const STREAM_BODY_MESSAGES: usize = 10_000;
+pub(crate) const STREAM_BODY_MESSAGES: usize = 10_000;
 /// The most bytes of compact JSON a stream's body keeps.
-const STREAM_BODY_BYTES: usize = 10 * 1024 * 1024;
-const LEFT_OUT_WARNING: &str = "earlier messages were left out of the response";
+pub(crate) const STREAM_BODY_BYTES: usize = 10 * 1024 * 1024;
+pub(crate) const LEFT_OUT_WARNING: &str = "earlier messages were left out of the response";
 const CANCELLED_WARNING: &str = "the stream was cancelled after";
-const SENT_EVENT: &str = "sent";
-const RECEIVED_EVENT: &str = "received";
-const HEADERS_TIMING: &str = "headersMs";
+pub(crate) const SENT_EVENT: &str = "sent";
+pub(crate) const RECEIVED_EVENT: &str = "received";
+pub(crate) const HEADERS_TIMING: &str = "headersMs";
 const DURATION_TIMING: &str = "durationMs";
 /// The status a stream shows between its headers and its end.
 const OPEN_STATUS: &str = "OK";
 const OPEN_CODE: i64 = 0;
 const CANCELLED_NAME: &str = "CANCELLED";
 /// How a stream's body is rendered for the body store.
-const BODY_CONTENT_TYPE: &str = "application/json";
-const BODY_INDENT: usize = 2;
-/// A gRPC frame has no SSE id.
-const NO_FRAME_ID: &str = "";
+pub(crate) const BODY_CONTENT_TYPE: &str = "application/json";
+pub(crate) const BODY_INDENT: usize = 2;
+/// A message has no SSE id.
+pub(crate) const NO_FRAME_ID: &str = "";
 /// A frame's `at` when the clock is before 1970, which no frame list sorts on.
 const NO_TIME: f64 = 0.0;
 /// Messages sent by hand that may wait for the socket; past it a send is refused, not queued.
-const OPEN_STREAM_BACKLOG: usize = 256;
+pub(crate) const OPEN_STREAM_BACKLOG: usize = 256;
 const TYPED_LABEL: &str = "message";
 const TYPED_BODY_LABEL: &str = "the message is not valid JSON";
-const BACKLOG_FULL: &str =
+pub(crate) const BACKLOG_FULL: &str =
     "the stream is not taking messages yet; send again once it has caught up";
 const STREAM_CLOSED: &str = "the stream no longer takes messages";
 const SERIALIZE_FAILURE: &str = "Request message serialization failure: ";
 
 /// A message sent by hand into an open stream, and where the run says whether it went.
 pub struct StreamMessage {
-    /// One message, or an array of them, written as the message editor holds it: variables
-    /// resolve against the run's store, as the authored message's did.
+    /// Written as the message editor holds it: variables resolve against the run's store, as the
+    /// authored message's did. For gRPC, one message or an array of them.
     pub text: String,
+    /// What a WebSocket message's text is: `json`, `hex` and so on, as in a saved message. A gRPC
+    /// message has none.
+    pub format: Option<String>,
     /// Answered once the message is checked and queued, or refused; the stream goes on either way.
     pub done: std::sync::mpsc::Sender<Result<(), PremanError>>,
 }
 
 /// Where a run hands a client or bidi stream it keeps open after the authored messages
-/// (decision 13). Only the window's Send passes one: everywhere else a stream half-closes.
+/// (decision 13), or a WebSocket it opened without sending any (record 152). Only the window's Send passes one: everywhere else a stream half-closes.
 pub trait StreamPort: Send + Sync {
     /// The stream is open. `inbox` takes messages until the stream ends; dropping every sender of
-    /// it half-closes the stream, which is End streaming.
+    /// it half-closes the stream, which is End streaming, and closes a WebSocket with 1000.
     fn opened(&self, inbox: mpsc::UnboundedSender<StreamMessage>);
 }
 
@@ -131,7 +134,7 @@ pub(crate) fn stream_warnings(stream: &GrpcStreamOutcome) -> Vec<String> {
     warnings
 }
 
-fn now_ms() -> f64 {
+pub(crate) fn now_ms() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(NO_TIME, |since| since.as_secs_f64() * 1000.0)
@@ -213,6 +216,7 @@ impl Receiver<'_> {
                 event: event.to_owned(),
                 data,
                 id: NO_FRAME_ID.to_owned(),
+                base64: false,
             };
             events.frames(vec![frame], self.frame_bytes);
         }
@@ -297,7 +301,7 @@ enum Step {
 }
 
 /// The stream's side of an open inbox: the next message, or never once it closed.
-async fn next_typed(
+pub(crate) async fn next_typed(
     inbox: &mut Option<mpsc::UnboundedReceiver<StreamMessage>>,
 ) -> Option<StreamMessage> {
     match inbox {
@@ -449,7 +453,7 @@ pub(crate) fn run_grpc_stream(
         }
         let finished = invoke.ok || cancelled;
         let cut_short = (!finished).then(|| invoke.message.clone());
-        events.stream_end(receiver.frames, invoke.duration_ms, cut_short);
+        events.stream_end(receiver.frames, invoke.duration_ms, cut_short, None);
         if finished {
             events.body(|| {
                 let json =

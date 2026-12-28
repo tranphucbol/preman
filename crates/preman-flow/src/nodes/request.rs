@@ -4,6 +4,7 @@
 //! when something is connected there, else it fails the run.
 
 use std::borrow::Cow;
+use std::path::Path;
 
 use futures::future::LocalBoxFuture;
 use indexmap::IndexMap;
@@ -11,6 +12,9 @@ use preman_errors::{Exit, PremanError};
 use preman_runner::RunOutcome;
 use preman_runner::events::flatten_headers;
 use preman_scripts::TestStatus;
+use preman_workspace::collections::RequestEntry;
+use preman_workspace::messages::{MESSAGES_KEY, read_messages};
+use preman_workspace::request_file::WEBSOCKET_KIND;
 use serde_json::{Map, Value, json};
 
 use super::as_text;
@@ -199,7 +203,7 @@ impl NodeKind for Request {
         ports.inputs.extend(variable_ports);
         // As in Postman, every variable the request uses is an input, set or not.
         let listed: Vec<String> = variables.keys().map(str::to_owned).collect();
-        for name in used_variables(ws, &entry.file) {
+        for name in used_variables(ws, &entry) {
             if listed.contains(&name) {
                 continue;
             }
@@ -248,13 +252,13 @@ fn used_port(name: &str) -> String {
 }
 
 /// The `{{variables}}` the request in `file` uses where it is sent from: its URL, params,
-/// headers, body in any mode, auth, and a gRPC call's metadata and message, but not a disabled
-/// row. Each once, in the file's order, without the dynamic ones. Text is scanned as text, so a raw body that is not
+/// headers, body in any mode, auth, a gRPC call's metadata and message, and the saved messages a
+/// WebSocket request sends, but not a disabled row. Each once, in the file's order, without the dynamic ones. Text is scanned as text, so a raw body that is not
 /// JSON (`"id": {{id}}`) reads as well as one that is. A file that does not read gives none: the
 /// run says why.
-pub(crate) fn used_variables(ws: &WorkspaceView<'_>, file: &str) -> Vec<String> {
-    let path = std::path::Path::new(&ws.workspace.root).join(file);
-    let Ok(text) = std::fs::read_to_string(path) else {
+pub(crate) fn used_variables(ws: &WorkspaceView<'_>, request: &RequestEntry) -> Vec<String> {
+    let root = Path::new(&ws.workspace.root);
+    let Ok(text) = std::fs::read_to_string(root.join(&request.file)) else {
         return Vec::new();
     };
     let Ok(doc) = preman_yaml::parse::parse(&text, preman_yaml::parse::Mode::Lenient) else {
@@ -268,7 +272,43 @@ pub(crate) fn used_variables(ws: &WorkspaceView<'_>, file: &str) -> Vec<String> 
             }
         }
     }
+    if request.kind == WEBSOCKET_KIND {
+        for content in sent_messages(root, request, &doc) {
+            tokens_used(&content, &mut names);
+        }
+    }
     names
+}
+
+/// What the messages named in `preman.send` hold, in its order, as the run fills them in: JSON goes
+/// out without its comments, so a variable in one is no input.
+fn sent_messages(root: &Path, request: &RequestEntry, doc: &preman_yaml::Value) -> Vec<String> {
+    use preman_yaml::Value::{Seq, Str};
+    const JSON: &str = "json";
+    let named = doc.get(MESSAGES_KEY).and_then(preman_yaml::Value::as_str);
+    let names: Vec<String> = match doc.get("preman").and_then(|own| own.get("send")) {
+        Some(Seq(names)) => names
+            .iter()
+            .filter_map(preman_yaml::Value::js_string)
+            .collect(),
+        Some(Str(one)) => vec![one.clone()],
+        _ => return Vec::new(),
+    };
+    let Ok(saved) = read_messages(root, request, named) else {
+        return Vec::new();
+    };
+    names
+        .iter()
+        .filter_map(|name| saved.messages.iter().find(|message| message.name == *name))
+        .map(|message| {
+            let written = message.content.clone();
+            if message.content_type != JSON {
+                return written;
+            }
+            // Text whose comments cannot be told apart fails the run, which says why.
+            preman_json::mask_comments(written.clone()).unwrap_or(written)
+        })
+        .collect()
 }
 
 fn tokens_used(text: &str, names: &mut Vec<String>) {
@@ -410,6 +450,33 @@ impl RequestNode {
                 "time": redis.duration_ms,
                 "tests": tests,
             }),
+            // The body is the received messages, or what a server that refused answered. The status
+            // is the code the connection closed with, or the refusal's.
+            RunOutcome::WebSocket(socket) => {
+                let headers: Map<String, Value> = flatten_headers(&socket.handshake.headers)
+                    .into_iter()
+                    .map(|(name, value)| (name, Value::String(value)))
+                    .collect();
+                json!({
+                    "status": socket.close.as_ref().map_or(
+                        i64::from(socket.handshake.status_code),
+                        |close| i64::from(close.code),
+                    ),
+                    "headers": headers,
+                    "body": match &socket.close {
+                        Some(_) => socket.kept.iter().map(|m| m.data.clone()).collect(),
+                        None => self.body(&socket.handshake.body)?,
+                    },
+                    "time": socket.duration_ms,
+                    "tests": tests,
+                    // Null when the connection never opened.
+                    "close": socket.close.as_ref().map(|close| json!({
+                        "code": close.code,
+                        "reason": close.reason,
+                        "endedBy": close.ended_by,
+                    })),
+                })
+            }
         })
     }
 }
@@ -443,6 +510,10 @@ fn failure_message(outcome: &RunOutcome) -> String {
             .as_ref()
             .map_or_else(String::new, |failure| failure.message.clone()),
         RunOutcome::Redis(redis) => redis
+            .failure
+            .as_ref()
+            .map_or_else(String::new, |failure| failure.message.clone()),
+        RunOutcome::WebSocket(socket) => socket
             .failure
             .as_ref()
             .map_or_else(String::new, |failure| failure.message.clone()),

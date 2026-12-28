@@ -1,6 +1,6 @@
 # 092: The app serves agents over MCP, off until turned on
 
-Status: Accepted
+Status: Accepted, amended by 153
 
 ## Decision
 

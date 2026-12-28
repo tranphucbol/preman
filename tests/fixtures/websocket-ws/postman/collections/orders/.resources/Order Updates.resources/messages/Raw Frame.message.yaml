@@ -1,0 +1,5 @@
+$kind: websocket-message
+name: Raw Frame
+contentType: hex
+content: 01 02 ff
+order: 2000

@@ -159,6 +159,11 @@ code, each naming the ADRs it came from.
 | [143](143-one-bar-on-windows.md)                                           | One bar on Windows, with Windows' own buttons                                              |
 | [146](146-preman-replaces-itself-in-place-on-windows.md)                   | preman replaces itself in place on Windows                                                 |
 | [147](147-the-skill-ships-inside-preman.md)                                | The skill for coding agents ships inside preman                                            |
+| [150](150-a-person-arranges-the-sidebar.md)                                | A person arranges the sidebar                                                              |
+| [151](151-a-files-schema-is-its-check-tree.md)                             | A file's schema is its check tree                                                          |
+| [152](152-a-websocket-request-is-a-bounded-session.md)                     | A WebSocket request is a session with an end                                               |
+| [153](153-an-agent-never-reads-a-credential-in-a-url-or-a-header.md)       | An agent never reads a credential in a url or a header                                     |
+| [154](154-the-page-budget-takes-websocket-requests.md)                     | The page budget takes WebSocket requests                                                   |
 
 001-015 were taken before implementation began. 016-019 were taken during it, and 017 in particular
 exists because measuring the budget in 016 disproved the first way it was phrased. 020-022 came with
@@ -887,6 +892,15 @@ never costs the rest of the layout.
 
 151 describes each field of a workspace file in the tree that checks it, and makes the JSON Schema from the
 trees. A debug build stops when code reads a key its tree does not declare. Unknown keys stay allowed.
+
+152 runs a WebSocket request as a session with an end: it sends the messages the request names, reads until
+a limit, silence or the server ends it, and closes. The frames are tungstenite's; the handshake is
+preman-http's.
+
+153 hides a credential in a url or a header from agents, in every answer and refusal, at the one place they leave
+through. The window, the command line and the stored history keep what was sent.
+
+154 raises the whole page's line to 6.75 MiB for WebSocket requests in the window. The wasm line holds.
 
 155 lets only preman's own control characters reach a terminal. One writer escapes every other one, which
 came from a server, a script or a file. A body in a pipe stays byte for byte as it came.

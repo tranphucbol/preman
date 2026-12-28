@@ -12,10 +12,12 @@ use preman_workspace::paths::{
     definition_path_for, environment_path_for, environments_dir_for, group_path_for, next_order,
     personal_environments_dir_for, request_path_for, sanitise_segment,
 };
-use preman_workspace::request_file::{GRPC_KIND, HTTP_KIND, KAFKA_KIND, REDIS_KIND, SQL_KIND};
+use preman_workspace::request_file::{
+    GRPC_KIND, HTTP_KIND, KAFKA_KIND, REDIS_KIND, SQL_KIND, WEBSOCKET_KIND,
+};
 use preman_workspace::schemas::{
     ENVIRONMENT, GROUP_DEFINITION, GRPC_REQUEST, HTTP_REQUEST, OTHER_REQUEST, REDIS_REQUEST,
-    SQL_REQUEST,
+    SQL_REQUEST, WEBSOCKET_REQUEST,
 };
 use preman_workspace::text::{exists, read_utf8, trim};
 use preman_yaml::check::{Schema, safe_parse};
@@ -25,7 +27,14 @@ use preman_yaml::emit::stringify;
 use preman_yaml::parse::{Mode, parse_document};
 use preman_yaml::{Map, Value};
 
+use self::journal::Journal;
 use crate::fs::{io_error, is_dir, read_dir, usage};
+
+mod journal;
+mod messages;
+mod saved;
+
+pub use saved::{MessageEdit, edit_message, saved_messages};
 
 const COLLECTION_KIND: &str = "collection";
 const KAFKA_MODE_KEY: &str = "mode";
@@ -57,6 +66,7 @@ pub enum RequestKind {
     KafkaConsumer,
     Sql,
     Redis,
+    WebSocket,
 }
 
 impl RequestKind {
@@ -68,6 +78,7 @@ impl RequestKind {
             RequestKind::KafkaProducer | RequestKind::KafkaConsumer => KAFKA_KIND,
             RequestKind::Sql => SQL_KIND,
             RequestKind::Redis => REDIS_KIND,
+            RequestKind::WebSocket => WEBSOCKET_KIND,
         }
     }
 }
@@ -110,6 +121,7 @@ fn validate_request(file: &str, text: &str) -> Result<(), PremanError> {
     let schema = match to_js(text).get("$kind").and_then(Value::as_str) {
         Some(GRPC_KIND) => &GRPC_REQUEST,
         Some(HTTP_KIND) => &HTTP_REQUEST,
+        Some(WEBSOCKET_KIND) => &WEBSOCKET_REQUEST,
         _ => &OTHER_REQUEST,
     };
     validate_against(file, text, schema)
@@ -289,6 +301,9 @@ fn skeleton_for(kind: RequestKind, name: &str, order: f64) -> String {
             map.insert(CONNECTION_KEY, Value::Str(String::new()));
             map.insert(REDIS_COMMAND_KEY, Value::Str(String::new()));
         }
+        RequestKind::WebSocket => {
+            map.insert("url", Value::Str(String::new()));
+        }
     }
     map.insert(ORDER_KEY, Value::Num(order));
     stringify(&Value::Map(map))
@@ -380,19 +395,25 @@ pub fn write_request_file(
         RequestKind::KafkaProducer | RequestKind::KafkaConsumer => &OTHER_REQUEST,
         RequestKind::Sql => &SQL_REQUEST,
         RequestKind::Redis => &REDIS_REQUEST,
+        RequestKind::WebSocket => &WEBSOCKET_REQUEST,
     };
     validate_against(&file, &text, schema)?;
     write_file_atomic(&file, &text)?;
     Ok(file)
 }
 
-/// `writeDefinition`: always `$kind: collection`, folders too.
-fn write_definition(dir: &str, name: &str, order: f64) -> Result<(), PremanError> {
+/// A new group's definition: always `$kind: collection`, folders too.
+fn definition_of(name: &str, order: f64) -> String {
     let mut map = Map::new();
     map.insert("$kind", Value::Str(COLLECTION_KIND.into()));
     map.insert(NAME_KEY, Value::Str(name.into()));
     map.insert(ORDER_KEY, Value::Num(order));
-    write_file_atomic(&definition_path_for(dir), &stringify(&Value::Map(map)))
+    stringify(&Value::Map(map))
+}
+
+/// `writeDefinition`.
+fn write_definition(dir: &str, name: &str, order: f64) -> Result<(), PremanError> {
+    write_file_atomic(&definition_path_for(dir), &definition_of(name, order))
 }
 
 fn mkdir_p(dir: &str) -> Result<(), PremanError> {
@@ -448,7 +469,13 @@ pub fn duplicate_request_file(target: &str, order: Option<f64>) -> Result<String
     let text = set_field(&text, NAME_KEY, Value::Str(name))?;
     let text = set_field(&text, ORDER_KEY, Value::Num(order_or_next(order, &dir)?))?;
     validate_request(target, &text)?;
-    write_file_atomic(&file, &text)?;
+    let (text, transfer) = messages::copied(target, &text, &file)?;
+    Journal::all_or_nothing(|journal| {
+        if let Some(transfer) = &transfer {
+            transfer.copy(journal)?;
+        }
+        journal.write(&file, &text)
+    })?;
     Ok(file)
 }
 
@@ -587,18 +614,29 @@ pub fn rename_node(target: &str, name: &str) -> Result<String, PremanError> {
     } else {
         group_path_for(&parent, &clean)?
     };
-    if next != target {
-        rename_path(target, &next)?;
-    }
-    let definition = definition_path_for(&next);
-    if exists(&definition) {
+    let definition = definition_path_for(target);
+    let text = if exists(&definition) {
         let text = set_field(&read_document(&definition)?, NAME_KEY, Value::Str(clean))?;
         validate_definition(&definition, &text)?;
-        write_file_atomic(&definition, &text)?;
+        text
     } else {
-        write_definition(&next, &clean, next_order(&sibling_orders(&parent)?))?;
-    }
+        definition_of(&clean, next_order(&sibling_orders(&parent)?))
+    };
+    let followers = messages::followers(target, &next)?;
+    Journal::all_or_nothing(|journal| {
+        if next != target {
+            journal.rename(target, &next)?;
+        }
+        journal.write(&definition_path_for(&next), &text)?;
+        write_all(journal, &followers)
+    })?;
     Ok(next)
+}
+
+fn write_all(journal: &mut Journal, files: &[(String, String)]) -> Result<(), PremanError> {
+    files
+        .iter()
+        .try_for_each(|(file, text)| journal.write(file, text))
 }
 
 /// `isWithin`: `child` is `parent` or lives underneath it.
@@ -651,26 +689,39 @@ pub fn move_node(
     if path::resolve(&[&next]) == path::resolve(&[target]) {
         return Ok(target.to_string());
     }
-    rename_path(target, &next)?;
-    let file = if request {
-        next.clone()
-    } else {
-        definition_path_for(&next)
-    };
-    if !exists(&file) {
-        write_definition(&next, &name, order)?;
-        return Ok(next);
-    }
-    let text = set_field(&read_document(&file)?, ORDER_KEY, Value::Num(order))?;
+    // Everything that can be refused is refused before anything moves.
     if request {
+        let text = set_field(&read_document(target)?, ORDER_KEY, Value::Num(order))?;
         let text = rebase_schema_location(&text, &path::dirname(target), target_dir, None)?;
-        validate_request(&file, &text)?;
-        write_file_atomic(&file, &text)?;
+        let (text, transfer) = messages::carried(target, &text, &next)?;
+        validate_request(target, &text)?;
+        Journal::all_or_nothing(|journal| {
+            if let Some(transfer) = &transfer {
+                transfer.carry(journal)?;
+            }
+            journal.rename(target, &next)?;
+            journal.write(&next, &text)
+        })?;
+        if let Some(transfer) = transfer {
+            transfer.tidy();
+        }
         return Ok(next);
     }
-    validate_definition(&file, &text)?;
-    write_file_atomic(&file, &text)?;
-    rebase_requests_under(target, target, &next)?;
+    let definition = definition_path_for(target);
+    let text = if exists(&definition) {
+        let text = set_field(&read_document(&definition)?, ORDER_KEY, Value::Num(order))?;
+        validate_definition(&definition, &text)?;
+        text
+    } else {
+        definition_of(&name, order)
+    };
+    let followers = messages::followers(target, &next)?;
+    Journal::all_or_nothing(|journal| {
+        journal.rename(target, &next)?;
+        journal.write(&definition_path_for(&next), &text)?;
+        rebase_requests_under(journal, target, target, &next)?;
+        write_all(journal, &followers)
+    })?;
     Ok(next)
 }
 
@@ -716,12 +767,17 @@ fn rebase_schema_location(
 
 /// A moved group takes every request under it a folder deeper or shallower. A request that does
 /// not parse or would not validate is left as it is: it could not run before the move either.
-fn rebase_requests_under(group: &str, from_dir: &str, to_dir: &str) -> Result<(), PremanError> {
+fn rebase_requests_under(
+    journal: &mut Journal,
+    group: &str,
+    from_dir: &str,
+    to_dir: &str,
+) -> Result<(), PremanError> {
     for (name, kind) in read_dir(to_dir)? {
         let moved = path::join(&[to_dir, &name]);
         let was = path::join(&[from_dir, &name]);
         if kind.is_dir() {
-            rebase_requests_under(group, &was, &moved)?;
+            rebase_requests_under(journal, group, &was, &moved)?;
             continue;
         }
         if !is_request_file(&moved) {
@@ -731,14 +787,16 @@ fn rebase_requests_under(group: &str, from_dir: &str, to_dir: &str) -> Result<()
             continue;
         };
         let rebased = rebase_schema_location(&text, from_dir, to_dir, Some(group))?;
+        let rebased = messages::rebased(&rebased, from_dir, to_dir, Some(group))?;
         if rebased != text && validate_request(&moved, &rebased).is_ok() {
-            write_file_atomic(&moved, &rebased)?;
+            journal.write(&moved, &rebased)?;
         }
     }
     Ok(())
 }
 
-/// `deleteNode`: a file, or a group directory and everything under it. Nothing asks first.
+/// `deleteNode`: a file, or a group directory and everything under it. Nothing asks first, but a group
+/// whose saved messages a request outside it may send is refused.
 pub fn delete_node(target: &str) -> Result<(), PremanError> {
     if !exists(target) {
         return Err(usage(
@@ -746,9 +804,14 @@ pub fn delete_node(target: &str) -> Result<(), PremanError> {
             ["it may have been deleted already"],
         ));
     }
-    if is_request_file(target) || is_environment_file(target) {
+    if is_request_file(target) {
+        let own = messages::own_files(target)?;
+        std::fs::remove_file(target).map_err(|e| io_error(&e, "unlink", target))?;
+        messages::delete(&own)
+    } else if is_environment_file(target) {
         std::fs::remove_file(target).map_err(|e| io_error(&e, "unlink", target))
     } else if is_dir(target) {
+        messages::refuse_if_used_outside(target)?;
         std::fs::remove_dir_all(target).map_err(|e| io_error(&e, "rm", target))
     } else {
         std::fs::remove_file(target).map_err(|e| io_error(&e, "rm", target))

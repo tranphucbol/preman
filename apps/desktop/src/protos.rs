@@ -316,7 +316,7 @@ pub fn plan_options(overrides: Option<&LinkOverrides>, links: bool) -> Result<Pl
     })
 }
 
-/// `planCommand`: the request as the editor has it, as `curl` or `grpcurl`.
+/// `planCommand`: the request as the editor has it, as `curl`, `grpcurl` or `wscat`.
 pub fn plan_command(
     host: &EngineHost,
     node_id: &str,

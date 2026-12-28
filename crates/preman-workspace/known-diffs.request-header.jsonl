@@ -1,0 +1,1 @@
+{"fn":"readRequestHeader","args":["$ROOT/crates/preman-workspace/fixtures/request-header/kind-other.request.yaml"],"actual":{"ok":{"name":"ws","kind":"websocket-request","order":{"$undefined":true},"label":"WS","auth":{"$undefined":true}}},"reason":"record 152: websocket-request is a kind preman runs, so its header has a label"}

@@ -64,6 +64,7 @@ fn run(name: &str, args: &[Value]) -> Result<(), PremanError> {
                 tls_override: options
                     .get("tlsOverride")
                     .map(|v| v.as_bool() == Some(true)),
+                ..Default::default()
             })
             .map(drop)
         }

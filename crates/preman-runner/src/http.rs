@@ -9,6 +9,7 @@ use preman_http::request::{
     BuildHttpRequestOptions, ResolvedHttpRequest, build_live_http_request, resolve_http_request,
 };
 use preman_http::sse::SseFrame;
+use preman_http::target::Schemes;
 use preman_http::transport::{HttpStreamOpen, HttpStreamSink};
 use preman_scripts::chain::{
     POST_SCRIPT_TYPES, PRE_SCRIPT_TYPES, Protocol, has_script_of, resolve_script_chain,
@@ -33,19 +34,19 @@ use crate::scripts::{ScriptSink, ThrowPolicy};
 /// Stands in for a request body that is not text, so no viewer tries to show it.
 const BINARY_BODY: &str = "<binary>";
 const CONTENT_TYPE_HEADER: &str = "content-type";
-const DURATION_TIMING: &str = "durationMs";
+pub(crate) const DURATION_TIMING: &str = "durationMs";
 const HEADERS_TIMING: &str = "headersMs";
 const SKIPPED_NO_RESPONSE: &str = "afterResponse scripts skipped: no response was received";
 
 /// What the request body was before the call, for `syncFinalHttpRequest`.
-enum InitialBody {
+pub(crate) enum InitialBody {
     None,
     Text(String),
     Binary,
 }
 
 /// Reads the response's declared media type, which decides how the viewer renders it.
-fn content_type_of(headers: &IndexMap<String, HeaderValue>) -> Option<String> {
+pub(crate) fn content_type_of(headers: &IndexMap<String, HeaderValue>) -> Option<String> {
     match headers.get(CONTENT_TYPE_HEADER)? {
         HeaderValue::One(value) => Some(value.clone()),
         HeaderValue::Many(values) => values.first().cloned(),
@@ -54,7 +55,7 @@ fn content_type_of(headers: &IndexMap<String, HeaderValue>) -> Option<String> {
 
 /// `syncFinalHttpRequest`: afterResponse observes the final redirect hop, generated headers
 /// included.
-fn sync_final_http_request(
+pub(crate) fn sync_final_http_request(
     request: &mut LiveRequest,
     invoke: &HttpInvokeResult,
     initial: &InitialBody,
@@ -112,7 +113,7 @@ impl HttpStreamSink for Stream<'_> {
     }
 }
 
-fn whole_ms(duration_ms: f64) -> u64 {
+pub(crate) fn whole_ms(duration_ms: f64) -> u64 {
     duration_ms.max(0.0).round() as u64
 }
 
@@ -129,6 +130,7 @@ fn build_options<'a>(
         store,
         url_override: options.url_override,
         tls_override: options.tls_override,
+        schemes: Schemes::Http,
         files: Some(options.files),
         boundary: None,
         dynamic,
@@ -255,7 +257,12 @@ pub(crate) fn run_http_request(
             // A streamed response already has its head; repeating it to attach the duration
             // would make the status flicker for no reason.
             if streamed {
-                events.stream_end(frame_total, invoke.duration_ms, invoke.cut_short.clone());
+                events.stream_end(
+                    frame_total,
+                    invoke.duration_ms,
+                    invoke.cut_short.clone(),
+                    None,
+                );
             } else {
                 events.head(
                     Status::Code(invoke.status_code),

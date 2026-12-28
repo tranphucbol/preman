@@ -3,7 +3,7 @@
 //! so there is one definition of their shape and the fixture
 //! `crates/preman-protocol/fixtures/run-events.jsonl` checks it.
 
-use crate::outcome::GrpcCallHeading;
+use crate::outcome::{GrpcCallHeading, WebSocketHeading};
 use crate::wire;
 use indexmap::IndexMap;
 use preman_scripts::sandbox::{ConsoleLine, SideRequestRecord};
@@ -31,6 +31,9 @@ pub trait RunEventSink: Send + Sync {
     /// A gRPC stream on `node_id` is about to open. A terminal names the call here, above the
     /// messages it prints as they arrive, rather than after them with the outcome.
     fn grpc_stream_opening(&self, _node_id: &str, _call: &GrpcCallHeading) {}
+
+    /// The same for a WebSocket, once it is open.
+    fn websocket_opened(&self, _node_id: &str, _heading: &WebSocketHeading) {}
 }
 
 /// `flattenHeaders`: a header map as ordered pairs, a repeated header once per value.
@@ -112,5 +115,6 @@ pub(crate) fn sse_frame(frame: &preman_http::sse::SseFrame) -> wire::SseFrame {
         event: frame.event.clone(),
         data: frame.data.clone(),
         id: frame.id.clone(),
+        base64: false,
     }
 }

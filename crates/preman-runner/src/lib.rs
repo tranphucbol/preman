@@ -43,6 +43,8 @@ pub mod schema_override;
 mod scripts;
 #[cfg(feature = "engine")]
 mod sql;
+#[cfg(feature = "engine")]
+mod websocket;
 pub mod wire;
 
 #[cfg(feature = "engine")]
@@ -57,7 +59,7 @@ pub use grpc_stream::{StreamMessage, StreamPort};
 pub use outcome::{
     BailReason, ErrorInfo, GroupRunItem, GroupRunOutcome, GrpcCallHeading, GrpcRunOutcome,
     GrpcStreamOutcome, HttpRunOutcome, ItemStatus, RedisRunOutcome, RunOutcome, RunReport,
-    SqlRunOutcome,
+    SqlRunOutcome, WebSocketClose, WebSocketHeading, WebSocketMessage, WebSocketRunOutcome,
 };
 #[cfg(feature = "engine")]
 pub use preman_api::select::{FAIL_ON_AMBIGUITY, FailOnAmbiguity, SelectionPort};

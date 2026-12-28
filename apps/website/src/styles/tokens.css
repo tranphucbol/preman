@@ -25,6 +25,7 @@
   --color-method-kafka: #f2a56b;
   --color-method-sql: #71c197;
   --color-method-redis: #da6f93;
+  --color-method-websocket: #35a693;
   --color-brand-mysql: #5585aa;
   --color-brand-mariadb: #698896;
   --color-brand-tidb: #df403b;
@@ -108,6 +109,7 @@
   --color-method-kafka: #745000;
   --color-method-sql: #5f714c;
   --color-method-redis: #b01e6b;
+  --color-method-websocket: #0a4a45;
   --color-brand-mysql: #4479a1;
   --color-brand-mariadb: #003545;
   --color-brand-tidb: #dc150b;

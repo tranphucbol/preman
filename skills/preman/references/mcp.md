@@ -44,6 +44,13 @@ A tool that is missing is switched off in Settings → MCP: tell the user which 
   gRPC call does what it does.
 - `run` uses the environment chosen in the window. Pass `environment` to be sure, and `purpose` to say why.
 - `run` answers the first 32 KiB of a body; `read_body` reads on, and `wait_run` picks up a run that takes longer.
+- `run` answers a stream's or a WebSocket's messages as `frames`, and how a WebSocket closed as `close`. It sends the
+  messages in the request's `preman.send`. A connection the user opened is out of reach, and `cancel_run` stops only
+  runs an agent started.
 - `workspace` can be left out when the window shows the right one. `list_workspaces` shows which ones there are.
-- Values that look secret by their name are masked in some answers. That is a guess, so treat every answer as private.
+- Headers, metadata and url parameters that look secret by their name, and a url's login, are `••••••` in every answer; the
+  name stays, so you can see that one was sent. That is a guess and misses some, so treat every answer as private. Leave
+  a line with `••••••` and its name as they are when you write a request back: the value is kept. Anywhere else the mask is
+  refused. When it is, or when the tab has unsaved changes, use `edit_tab`. Do not ask the user for the value; a `{{variable}}` is better.
+- `import_request` with a url that has a login needs a `name`.
 - The app's mock and one started with `preman mock` are separate servers with their own ports.

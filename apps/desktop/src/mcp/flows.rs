@@ -8,9 +8,12 @@
 use std::collections::HashMap;
 
 use protocol::flow::{FlowEnvelope, FlowEvent, MissReason, PacketId, Verdict};
-use protocol::history::{FlowPacket, MASK, is_secret};
+use protocol::history::{FlowPacket, MASK};
 use protocol::{RunEvent, TestStatus};
 use serde_json::{Map, Value, json};
+
+use super::headers::{is_hidden, is_hidden_variable};
+use super::known::{Known, LONGEST};
 
 /// How much of a packet an answer carries.
 const PACKET_PREVIEW_BYTES: usize = 1024;
@@ -39,19 +42,11 @@ fn title<'a>(titles: &'a Titles, node: &'a str) -> &'a str {
     titles.get(node).map_or(node, String::as_str)
 }
 
-fn clip(text: &str) -> (String, bool) {
-    clip_to(text, PACKET_PREVIEW_BYTES)
-}
-
-fn clip_to(text: &str, bytes: usize) -> (String, bool) {
-    if text.len() <= bytes {
-        return (text.to_owned(), false);
-    }
-    let mut end = bytes;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (text[..end].to_owned(), true)
+/// `text`, JSON or not, masked and then cut to about `limit` bytes, and whether it was cut.
+fn clip(known: &Known, text: &str, limit: usize) -> (String, bool) {
+    let near = &text[..text.floor_char_boundary(limit + LONGEST)];
+    let (shown, cut) = known.clip(&mask_json_text(near), limit);
+    (shown, cut || text.len() > near.len())
 }
 
 /// The end of the JSON string starting at `start` (its opening quote): the index past its
@@ -73,6 +68,29 @@ fn skip_space(text: &[u8], mut at: usize) -> usize {
         at += 1;
     }
     at
+}
+
+/// The end of the string at `at`, or of the list of strings: a repeated header, such as `set-cookie`,
+/// is a list. The end of the text when it is cut short.
+fn texts_end(text: &[u8], at: usize) -> Option<usize> {
+    match text.get(at)? {
+        b'"' => Some(string_end(text, at).unwrap_or(text.len())),
+        b'[' => {
+            let mut at = skip_space(text, at + 1);
+            while text.get(at) == Some(&b'"') {
+                at = skip_space(text, string_end(text, at).unwrap_or(text.len()));
+                if text.get(at) == Some(&b',') {
+                    at = skip_space(text, at + 1);
+                }
+            }
+            match text.get(at) {
+                None => Some(text.len()),
+                Some(b']') => Some(at + 1),
+                Some(_) => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// JSON text, whole or cut short, with every string value under a key that looks like a
@@ -98,8 +116,7 @@ pub fn mask_json_text(text: &str) -> String {
         }
         let value = skip_space(bytes, colon + 1);
         let key = serde_json::from_str::<String>(&text[at..key_end]).unwrap_or_default();
-        if value < bytes.len() && bytes[value] == b'"' && is_secret(&key) {
-            let value_end = string_end(bytes, value).unwrap_or(bytes.len());
+        if let Some(value_end) = is_hidden(&key).then(|| texts_end(bytes, value)).flatten() {
             masked.push_str(&text[copied..value]);
             masked.push_str(&json!(MASK).to_string());
             copied = value_end;
@@ -112,26 +129,30 @@ pub fn mask_json_text(text: &str) -> String {
     masked
 }
 
-/// A JSON value with every value under a credential-looking key masked, at any depth.
-fn mask_value(value: &mut Value) {
+/// A flow's inputs with every value under a credential-looking key masked, at any depth.
+fn mask_inputs(value: &mut Value) {
     match value {
         Value::Object(map) => {
             for (key, inner) in map.iter_mut() {
-                if is_secret(key) && !inner.is_object() && !inner.is_array() {
+                let of_values = |inner: &Value| match inner {
+                    Value::Array(items) => !items.iter().any(|item| item.is_object() || item.is_array()),
+                    inner => !inner.is_object(),
+                };
+                if is_hidden_variable(key) && of_values(inner) {
                     *inner = json!(MASK);
                 } else {
-                    mask_value(inner);
+                    mask_inputs(inner);
                 }
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(mask_value),
+        Value::Array(items) => items.iter_mut().for_each(mask_inputs),
         _ => {}
     }
 }
 
 /// Whether a miss example's path ends in a credential-looking key.
 fn secret_path(path: &str) -> bool {
-    path.rsplit('.').next().is_some_and(is_secret)
+    path.rsplit('.').next().is_some_and(is_hidden)
 }
 
 /// The first and last `each` of `items`, and how many there were, when there were more.
@@ -156,9 +177,9 @@ struct Shown {
 }
 
 impl Shown {
-    fn json(&self, limit: usize) -> Value {
-        let (text, clipped) = clip_to(&self.text, limit);
-        json!({ "id": self.id, "bytes": self.bytes, "preview": mask_json_text(&text), "cut": self.cut || clipped })
+    fn json(&self, limit: usize, known: &Known) -> Value {
+        let (text, clipped) = clip(known, &self.text, limit);
+        json!({ "id": self.id, "bytes": self.bytes, "preview": text, "cut": self.cut || clipped })
     }
 }
 
@@ -210,7 +231,7 @@ struct Misses {
 
 /// The run as an agent reads it. `packets` are the ones history kept; without them each packet
 /// shows the preview its event carried.
-pub fn summary(events: &[FlowEnvelope], packets: &[FlowPacket], titles: &Titles) -> Value {
+pub fn summary(events: &[FlowEnvelope], packets: &[FlowPacket], titles: &Titles, known: &Known) -> Value {
     let mut answer = Map::new();
     let mut firings: Vec<Map<String, Value>> = Vec::new();
     let mut at: HashMap<(String, u32), usize> = HashMap::new();
@@ -240,7 +261,7 @@ pub fn summary(events: &[FlowEnvelope], packets: &[FlowPacket], titles: &Titles)
                     answer.insert("environment".into(), json!(environment));
                 }
                 let mut inputs = inputs.clone();
-                mask_value(&mut inputs);
+                mask_inputs(&mut inputs);
                 answer.insert("inputs".into(), inputs);
             }
             FlowEvent::FiringStart { node, firing, .. } => {
@@ -264,12 +285,11 @@ pub fn summary(events: &[FlowEnvelope], packets: &[FlowPacket], titles: &Titles)
                         list.push(json!({ "port": port, "packet": packet.id }));
                     }
                 }
-                let (preview, cut) = clip(&packet.preview);
                 previews.push((
                     packet.id,
                     packet.bytes,
-                    preview,
-                    cut || packet.bytes > packet.preview.len() as u64,
+                    packet.preview.clone(),
+                    packet.bytes > packet.preview.len() as u64,
                 ));
             }
             FlowEvent::Resolved { node, firing, values } => {
@@ -278,10 +298,10 @@ pub fn summary(events: &[FlowEnvelope], packets: &[FlowPacket], titles: &Titles)
                         .iter()
                         .map(|value| {
                             let shown = value.value.as_ref().map(|packet| {
-                                if is_secret(&value.name) {
+                                if is_hidden_variable(&value.name) {
                                     json!(MASK)
                                 } else {
-                                    json!(mask_json_text(&clip(&packet.preview).0))
+                                    json!(clip(known, &packet.preview, PACKET_PREVIEW_BYTES).0)
                                 }
                             });
                             json!({ "name": value.name, "path": value.path, "value": shown, "miss": value.miss })
@@ -307,7 +327,7 @@ pub fn summary(events: &[FlowEnvelope], packets: &[FlowPacket], titles: &Titles)
                 if let Some(entry) = at.get(&(node.clone(), *firing)).map(|index| &mut firings[*index]) {
                     let list = entry.entry("notes").or_insert_with(|| Value::Array(Vec::new()));
                     if let Value::Array(list) = list {
-                        list.push(json!(clip_to(text, NOTE_BYTES).0));
+                        list.push(json!(known.clip(text, NOTE_BYTES).0));
                     }
                 }
             }
@@ -387,12 +407,11 @@ pub fn summary(events: &[FlowEnvelope], packets: &[FlowPacket], titles: &Titles)
                     ),
                 );
                 for output in &outcome.outputs {
-                    let (preview, cut) = clip(&output.packet.preview);
                     previews.push((
                         output.packet.id,
                         output.packet.bytes,
-                        preview,
-                        cut || output.packet.bytes > output.packet.preview.len() as u64,
+                        output.packet.preview.clone(),
+                        output.packet.bytes > output.packet.preview.len() as u64,
                     ));
                 }
             }
@@ -466,12 +485,22 @@ pub fn summary(events: &[FlowEnvelope], packets: &[FlowPacket], titles: &Titles)
     }
     answer.insert(
         "packets".into(),
-        Value::Array(shown.iter().map(|packet| packet.json(PACKET_PREVIEW_BYTES)).collect()),
+        Value::Array(
+            shown
+                .iter()
+                .map(|packet| packet.json(PACKET_PREVIEW_BYTES, known))
+                .collect(),
+        ),
     );
     if weight(&answer) > ANSWER_BYTES {
         answer.insert(
             "packets".into(),
-            Value::Array(shown.iter().map(|packet| packet.json(PACKET_PREVIEW_SHORT)).collect()),
+            Value::Array(
+                shown
+                    .iter()
+                    .map(|packet| packet.json(PACKET_PREVIEW_SHORT, known))
+                    .collect(),
+            ),
         );
         truncated.insert("previews".into(), json!(PACKET_PREVIEW_SHORT));
     }
@@ -582,7 +611,7 @@ mod tests {
             ),
         ];
         let titles = Titles::from([("l0gin001".to_owned(), "Login".to_owned())]);
-        let summary = summary(&events, &[], &titles);
+        let summary = summary(&events, &[], &titles, &Known::default());
         assert_eq!(summary["runId"], "flow-1");
         assert_eq!(summary["exitCode"], 0);
         assert_eq!(summary["firings"][0]["title"], "Login");
@@ -648,7 +677,7 @@ mod tests {
                 .zip(1..)
                 .map(|(event, seq)| envelope(seq, event)),
         );
-        let text = summary(&events, &[], &Titles::new()).to_string();
+        let text = summary(&events, &[], &Titles::new(), &Known::default()).to_string();
         for secret in ["hunter2", "jwt-1", "k-9"] {
             assert!(!text.contains(secret), "{secret} in {text}");
         }
@@ -693,7 +722,7 @@ mod tests {
                 ],
             },
         ));
-        let summary = summary(&events, &[], &Titles::new());
+        let summary = summary(&events, &[], &Titles::new(), &Known::default());
         let read = &summary["firings"][0]["resolved"];
         assert_eq!(read[0]["name"], "order_no");
         assert_eq!(read[0]["path"], "body.order_no");
@@ -711,7 +740,7 @@ mod tests {
             .zip(0..)
             .map(|(event, seq)| envelope(seq, event))
             .collect();
-        let summary = summary(&events, &[], &Titles::new());
+        let summary = summary(&events, &[], &Titles::new(), &Known::default());
         assert!(
             summary.to_string().len() <= ANSWER_BYTES,
             "{}",

@@ -5150,6 +5150,7 @@ dependencies = [
  "preman-scripts",
  "preman-skill",
  "preman-tls",
+ "preman-websocket-fake",
  "preman-workspace",
  "preman-yaml",
  "regex",
@@ -5188,6 +5189,7 @@ dependencies = [
  "preman-sql-url",
  "preman-tls",
  "preman-vars",
+ "preman-websocket",
  "preman-workspace",
  "preman-yaml",
  "prost-reflect",
@@ -5268,6 +5270,7 @@ dependencies = [
  "preman-runner",
  "preman-scripts",
  "preman-skill",
+ "preman-websocket-fake",
  "preman-workspace",
  "preman-yaml",
  "ring",
@@ -5305,11 +5308,13 @@ dependencies = [
  "jsonschema",
  "preman-errors",
  "preman-grpc",
+ "preman-json",
  "preman-kafka-fake",
  "preman-protobuf",
  "preman-runner",
  "preman-scripts",
  "preman-vars",
+ "preman-websocket-fake",
  "preman-workspace",
  "preman-yaml",
  "serde",
@@ -5621,6 +5626,7 @@ dependencies = [
 name = "preman-runner"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "flate2",
  "indexmap 2.14.2",
@@ -5641,6 +5647,8 @@ dependencies = [
  "preman-sql",
  "preman-tls",
  "preman-vars",
+ "preman-websocket",
+ "preman-websocket-fake",
  "preman-workspace",
  "preman-yaml",
  "regex",
@@ -5668,6 +5676,7 @@ dependencies = [
  "preman-mock",
  "preman-runner",
  "preman-scripts",
+ "preman-websocket",
  "preman-workspace",
  "preman-yaml",
  "serde_json",
@@ -5779,6 +5788,36 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "preman-websocket"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures",
+ "getrandom 0.3.4",
+ "preman-errors",
+ "preman-http",
+ "preman-json",
+ "preman-tls",
+ "preman-websocket-fake",
+ "sha1 0.10.7",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+]
+
+[[package]]
+name = "preman-websocket-fake"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "rustls",
+ "rustls-pki-types",
+ "sha1 0.10.7",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -8282,6 +8321,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tokio-tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17a073bfed563fa236697a068031408a93cd9522e08abf9933ead3e73411bd71"
+dependencies = [
+ "futures-util",
+ "log",
+ "tokio",
+ "tungstenite 0.30.0",
+]
+
+[[package]]
 name = "tokio-util"
 version = "0.7.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8617,6 +8668,18 @@ dependencies = [
  "sha1 0.10.7",
  "thiserror 2.0.21",
  "utf-8",
+]
+
+[[package]]
+name = "tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e48ac77174b19c110a50ab2128b24215ac9cb40e0e12e093fb602d175c569d22"
+dependencies = [
+ "bytes",
+ "log",
+ "rand 0.10.4",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -13,11 +13,9 @@ use std::time::{Duration, Instant};
 use axum::http::request::Parts;
 use preman_api::flow_file::{FlowMatch, match_flow};
 use protocol::flow::{FlowEditOp, FlowRunRequest, Position};
-use protocol::history::{
-    FlowRunQuery, HistoryAgent, HistoryOutcome, HistoryQuery, HistorySource, LAST_RUN, MASK, is_secret,
-};
-use protocol::mcp::McpSettings;
+use protocol::history::{FlowRunQuery, HistoryAgent, HistoryOutcome, HistoryQuery, HistorySource, LAST_RUN, MASK};
 use protocol::mcp::{McpActivity, McpOutcome};
+use protocol::mcp::{McpSettings, McpUiAnswer, McpUiRequest};
 use protocol::scratch::ScratchItem;
 use protocol::{
     Catalog, CatalogNode, CatalogNodeKind, EngineCall, EngineError, EngineRequest, EngineResponse, Intent, MutateOp,
@@ -32,7 +30,10 @@ use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::headers::is_hidden_variable;
+use super::known::LONGEST;
 use super::runs::BODY_TEXT_BYTES;
+use super::secrets;
 use super::{Known, Shared};
 use crate::engine_host::HostCall;
 use crate::hosts::{self, Reply};
@@ -53,6 +54,8 @@ const DEFAULT_WAIT_SECONDS: u64 = 60;
 /// The longest an agent may hold a call open; a longer run is waited on again with `wait_run`.
 const MAX_WAIT_SECONDS: u64 = 600;
 const DEFAULT_SEARCH_LIMIT: u64 = 50;
+/// Matches looked at for one search, those inside a masked value among them.
+const SEARCH_CAP: u64 = 10_000;
 const MS_PER_SECOND: u64 = 1000;
 /// The Start node's kind, whatever its version: its outputs are the flow's inputs.
 const START_KIND: &str = "ev/endpoint@";
@@ -69,6 +72,7 @@ const DEFAULT_FLOW_RUN_LIMIT: u64 = 20;
 const MAX_FLOW_RUN_LIMIT: u64 = 200;
 
 /// Who called a tool and on what, for the activity record.
+#[derive(Default)]
 pub(super) struct Called {
     pub(super) client: Option<String>,
     workspace: Option<String>,
@@ -509,7 +513,7 @@ pub struct ImportRequest {
     /// The workspace's name or root. Defaults to the one open in the window.
     #[serde(default)]
     workspace: Option<String>,
-    /// A `curl` or `grpcurl` command line.
+    /// A `curl`, `grpcurl` or `wscat` command line.
     command: String,
     /// The collection or folder to add the request to: its id, path of names, or unique name.
     into: String,
@@ -566,6 +570,7 @@ impl Server {
         work: impl FnOnce(&Shared) -> Answer + Send + 'static,
     ) -> Result<CallToolResult, ErrorData> {
         let shared = Arc::clone(&self.shared);
+        let known = &self.shared.runs.known;
         let started = Instant::now();
         let at = crate::store::now_ms() as u64;
         let answer = tokio::task::spawn_blocking(move || {
@@ -602,16 +607,19 @@ impl Server {
             answer
         })
         .await
-        .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+        .map_err(|error| ErrorData::internal_error(secrets::masked_text(known, &error.to_string()), None))?;
         Ok(match answer {
-            Ok(value) => CallToolResult::success(vec![ContentBlock::text(pretty(&value))]),
+            Ok(mut value) => {
+                secrets::mask_answer(known, &mut value);
+                CallToolResult::success(vec![ContentBlock::text(pretty(&value))])
+            }
             Err(refusal) => {
                 let mut text = refusal.message;
                 for detail in refusal.details {
                     text.push('\n');
                     text.push_str(&detail);
                 }
-                CallToolResult::error(vec![ContentBlock::text(text)])
+                CallToolResult::error(vec![ContentBlock::text(secrets::masked_text(known, &text))])
             }
         })
     }
@@ -704,7 +712,7 @@ impl Server {
 
     #[tool(
         name = "read_request",
-        description = "A request's file: its path and its whole YAML text, as `write_request` takes it back.",
+        description = "A request's file: its path and its whole YAML text, as `write_request` takes it back. A credential in a url, a header or `auth` shows as ••••••: leave such a line as it is and `write_request` keeps the value.",
         annotations(read_only_hint = true)
     )]
     async fn read_request(
@@ -723,7 +731,10 @@ impl Server {
                     node_id: node.id.clone(),
                 },
             )?;
-            Ok(json!({ "id": node.id, "file": document["file"], "kind": document["kind"], "text": document["text"] }))
+            let text = document["text"]
+                .as_str()
+                .map(|text| secrets::masked_file(&shared.runs.known, text));
+            Ok(json!({ "id": node.id, "file": document["file"], "kind": document["kind"], "text": text }))
         })
         .await
     }
@@ -741,14 +752,23 @@ impl Server {
         let called = Called::new(&self.shared, &parts, args.workspace.clone(), Some(args.query.clone()));
         self.serve("search", called, move |shared| {
             let root = workspace(shared, args.workspace.as_deref())?;
-            engine(
+            let mut found = engine(
                 shared,
                 &root,
                 EngineCall::Grep {
-                    query: args.query,
-                    limit: Some(args.limit.unwrap_or(DEFAULT_SEARCH_LIMIT)),
+                    query: args.query.clone(),
+                    limit: Some(SEARCH_CAP),
                 },
-            )
+            )?;
+            let limit = args.limit.unwrap_or(DEFAULT_SEARCH_LIMIT);
+            secrets::mask_matches(
+                &shared.runs.known,
+                &mut found,
+                &args.query,
+                usize::try_from(limit).unwrap_or(usize::MAX),
+                |file| std::fs::read_to_string(file).ok(),
+            );
+            Ok(found)
         })
         .await
     }
@@ -862,7 +882,7 @@ impl Server {
 
     #[tool(
         name = "as_command",
-        description = "The request as a curl or grpcurl command line, with variables resolved.",
+        description = "The request as a curl, grpcurl or wscat command line, with variables resolved. A credential in the url or a header shows as ••••••, so such a command does not run as it is; `run` sends the request.",
         annotations(read_only_hint = true)
     )]
     async fn as_command(
@@ -902,15 +922,31 @@ impl Server {
         self.serve("read_body", called, move |shared| {
             let root = workspace(shared, args.workspace.as_deref())?;
             let limit = BODY_TEXT_BYTES as u64;
-            engine(
-                shared,
-                &root,
-                EngineCall::BodyWindow {
-                    handle: args.handle,
-                    offset: args.offset.unwrap_or(0),
-                    length: Some(args.length.unwrap_or(limit).min(limit)),
-                },
-            )
+            let window = |offset: u64, length: u64| {
+                engine(
+                    shared,
+                    &root,
+                    EngineCall::BodyWindow {
+                        handle: args.handle.clone(),
+                        offset,
+                        length: Some(length),
+                    },
+                )
+            };
+            let offset = args.offset.unwrap_or(0);
+            let mut answer = window(offset, args.length.unwrap_or(limit).min(limit))?;
+            // A window can start inside a value whose name is before it, and end inside a login.
+            let start = answer["offset"].as_u64().unwrap_or(offset);
+            let before = window(start.saturating_sub(limit), start.min(limit))?;
+            let after = match answer["nextOffset"].as_u64().filter(|_| answer["eof"] != true) {
+                Some(next) => window(next, LONGEST as u64)?,
+                None => Value::Null,
+            };
+            if let (Some(before), Some(text)) = (before["text"].as_str(), answer["text"].as_str()) {
+                let after = after["text"].as_str().unwrap_or_default();
+                answer["text"] = json!(secrets::masked_between(&shared.runs.known, before, text, after));
+            }
+            Ok(answer)
         })
         .await
     }
@@ -932,9 +968,10 @@ impl Server {
                 Some(request) => Some(resolve(&catalog(shared, &root)?, request)?.id),
                 None => None,
             };
+            let text = args.text.unwrap_or_default();
             let query = HistoryQuery {
                 root,
-                text: args.text.unwrap_or_default(),
+                text: text.clone(),
                 source: match args.source {
                     None | Some(Source::All) => HistorySource::All,
                     Some(Source::You) => HistorySource::You,
@@ -952,6 +989,7 @@ impl Server {
             let rows = shared.backend.history(&query).map_err(Refusal::new)?;
             let rows: Vec<_> = rows
                 .into_iter()
+                .filter(|row| secrets::is_found(&shared.runs.known, row, &text))
                 .take(usize::try_from(limit).unwrap_or(usize::MAX))
                 .collect();
             Ok(json!(rows))
@@ -961,7 +999,7 @@ impl Server {
 
     #[tool(
         name = "read_history",
-        description = "One entry of `list_history` whole: the request exactly as it was sent (secrets masked), the response's status, headers and body (cut at 32 KiB), test results and console.",
+        description = "One entry of `list_history` whole: the request exactly as it was sent (secrets masked), the response's status, headers and body (cut at 32 KiB), a stream's first messages as `frames`, how a WebSocket closed as `close`, test results and console.",
         annotations(read_only_hint = true)
     )]
     async fn read_history(
@@ -983,11 +1021,11 @@ impl Server {
             let body = entry
                 .body
                 .as_ref()
-                .and_then(|_| shared.backend.history_body(args.id, BODY_TEXT_BYTES as u64));
+                .and_then(|_| shared.backend.history_body(args.id, (BODY_TEXT_BYTES + LONGEST) as u64));
             let mut answer = serde_json::to_value(&entry).unwrap_or_default();
-            mask_sent(&mut answer);
             if let Some(text) = body {
-                answer["body"]["text"] = json!(text);
+                shared.runs.known.learn(&answer);
+                answer["body"]["text"] = json!(shared.runs.known.clip(&text, BODY_TEXT_BYTES).0);
             }
             Ok(answer)
         })
@@ -1284,7 +1322,8 @@ impl Server {
             may_write_flow(shared)?;
             let root = workspace(shared, args.workspace.as_deref())?;
             let flow = resolve_flow(&catalog(shared, &root)?, &args.flow)?;
-            let ops = args.ops.into_iter().map(FlowEditOp::from).collect();
+            let ops: Vec<FlowEditOp> = args.ops.into_iter().map(FlowEditOp::from).collect();
+            secrets::refuse_mask(&serde_json::to_string(&ops).unwrap_or_default())?;
             let edited = intent(
                 shared,
                 &root,
@@ -1321,6 +1360,9 @@ impl Server {
             let named_environment = args.environment.clone();
             request.environment = args.environment.map(Some).or_else(|| shared.backend.environment(&root));
             request.inputs = args.inputs.unwrap_or_default();
+            for value in request.inputs.values() {
+                secrets::refuse_mask(&value.to_string())?;
+            }
             request.scenario = args.scenario;
             request.timeout_ms = budget(args.timeout_seconds)?;
             request.until_output = args.until_output.unwrap_or(false);
@@ -1386,7 +1428,7 @@ impl Server {
             let Some(row) = found else {
                 // A run of this agent's that history did not keep, with history off.
                 if let Some(run) = shared.runs.wait(&root, &args.run, Duration::ZERO) {
-                    return Ok(run.summary());
+                    return Ok(run.summary(&shared.runs.known));
                 }
                 return Err(Refusal::new(format!(
                     "no flow run \"{}\" is kept in this workspace",
@@ -1399,7 +1441,7 @@ impl Server {
                 .map_err(Refusal::new)?
                 .ok_or_else(|| Refusal::new(format!("no flow run \"{}\" is kept in this workspace", args.run)))?;
             let titles = flow_titles(shared, &root, &record.row.file);
-            let mut answer = super::flows::summary(&record.events, &record.packets, &titles);
+            let mut answer = super::flows::summary(&record.events, &record.packets, &titles, &shared.runs.known);
             answer["id"] = json!(record.row.id);
             answer["started"] = json!(record.row.started);
             answer["done"] = json!(record.row.exit_code.is_some());
@@ -1414,7 +1456,7 @@ impl Server {
 
     #[tool(
         name = "run",
-        description = "Sends a request, or every request in a folder or collection, with its scripts and tests, as the window's Send does; the run shows in the window. Answers each request's status, headers, timings, body (cut at 32 KiB; read the rest with `read_body`), test results and console. A gRPC stream's messages are its `frames`, each with event `sent` or `received` and the message as JSON; its body is the array of the messages received. A client or bidi stream sends the request's message, each item of an array as one message, then ends its side.",
+        description = "Sends a request, or every request in a folder or collection, with its scripts and tests, as the window's Send does; the run shows in the window. Answers each request's status, headers, timings, body (cut at 32 KiB; read the rest with `read_body`), test results and console. A gRPC stream's messages are its `frames`, each with event `sent` or `received` and the message as JSON; its body is the array of the messages received. A WebSocket request's are the same, a binary one in base64, and `close` has the code, the reason and what ended it. A client or bidi stream sends the request's message, each item of an array as one message, then ends its side.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = true)
     )]
     async fn run(
@@ -1461,7 +1503,7 @@ impl Server {
 
     #[tool(
         name = "cancel_run",
-        description = "Stops a run in flight.",
+        description = "Stops a run an agent started. A run or a connection the user started is theirs to stop.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn cancel_run(
@@ -1472,6 +1514,9 @@ impl Server {
         let called = Called::new(&self.shared, &parts, args.workspace.clone(), Some(args.run_id.clone()));
         self.serve("cancel_run", called, move |shared| {
             let root = workspace(shared, args.workspace.as_deref())?;
+            if !shared.runs.knows(&root, &args.run_id) {
+                return Err(unknown_run(&args.run_id));
+            }
             let call = if args.run_id.starts_with(crate::flows::FLOW_RUN_PREFIX) {
                 EngineCall::FlowCancel { run_id: args.run_id }
             } else {
@@ -1502,15 +1547,20 @@ impl Server {
             if node.kind.is_group() || node.kind == protocol::CatalogNodeKind::FlowFolder {
                 return Err(Refusal::new(format!("\"{}\" is not a request", node.id)));
             }
-            let item = redraft(shared, &root, &catalog, &node, args.text, client)?;
-            Ok(json!({ "id": node.id, "draft": true, "text": item.text }))
+            let text = if secrets::has_mask(&args.text) {
+                unmasked(shared, &root, &node.id, &args.text)?
+            } else {
+                args.text
+            };
+            let item = redraft(shared, &root, &catalog, &node, text, client)?;
+            Ok(json!({ "id": node.id, "draft": true, "text": secrets::masked_file(&shared.runs.known, &item.text) }))
         })
         .await
     }
 
     #[tool(
         name = "import_request",
-        description = "Adds a request made from a curl or grpcurl command line to a collection or folder. Answers the new request's id and what the command had that a request cannot hold.",
+        description = "Adds a request made from a curl, grpcurl or wscat command line to a collection or folder. What wscat -x sends becomes saved messages. Answers the new request's id and what the command had that a request cannot hold.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn import_request(
@@ -1521,6 +1571,7 @@ impl Server {
         let called = Called::new(&self.shared, &parts, args.workspace.clone(), Some(args.into.clone()));
         self.serve("import_request", called, move |shared| {
             may_write_collection(shared)?;
+            secrets::refuse_mask(&args.command)?;
             let root = workspace(shared, args.workspace.as_deref())?;
             let into = resolve(&catalog(shared, &root)?, &args.into)?;
             if !into.kind.is_group() {
@@ -1538,6 +1589,9 @@ impl Server {
                     parent_id: Some(into.id.clone()),
                 },
             )?;
+            if args.name.is_none() {
+                secrets::refuse_unnamed_login(&plan)?;
+            }
             let warnings = json!({ "dropped": plan["dropped"], "warnings": plan["warnings"] });
             let plan = serde_json::from_value(plan).map_err(|error| Refusal::new(error.to_string()))?;
             let created = engine(
@@ -1568,6 +1622,7 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         let called = Called::new(&self.shared, &parts, args.workspace.clone(), Some(args.key.clone()));
         self.serve("set_variable", called, move |shared| {
+            secrets::refuse_mask(&args.value)?;
             let root = workspace(shared, args.workspace.as_deref())?;
             let at = match args.request.as_deref() {
                 Some(request) => Some(resolve(&catalog(shared, &root)?, request)?.id),
@@ -1600,7 +1655,7 @@ impl Server {
 #[tool_handler(
     router = self.tool_router,
     name = "preman",
-    instructions = "preman runs the HTTP, gRPC, Kafka, SQL and Redis requests of Postman workspaces saved as files. Start with list_workspaces and list_requests; name a request by the id list_requests gives. For flows, start with list_flows, list_flow_kinds, read_flow and lint_flow; create_flow and edit_flow write workspace files and are offered only when editing is allowed. SQL, Kafka and Redis requests run on the saved connections list_connections gives. run sends a request as the window would and shows it there. A SQL or Redis request runs read-only here: a statement or command that changes data is refused."
+    instructions = "preman runs the HTTP, gRPC, WebSocket, Kafka, SQL and Redis requests of Postman workspaces saved as files. Start with list_workspaces and list_requests; name a request by the id list_requests gives. For flows, start with list_flows, list_flow_kinds, read_flow and lint_flow; create_flow and edit_flow write workspace files and are offered only when editing is allowed. SQL, Kafka and Redis requests run on the saved connections list_connections gives. run sends a request as the window would and shows it there. A WebSocket request sends the messages its preman.send names and ends by its stopAfter; no tool reaches a connection the user opened. A SQL or Redis request runs read-only here: a statement or command that changes data is refused. •••••• in an answer stands for a credential in a url or a header; a text that sends it back is refused."
 )]
 impl ServerHandler for Server {}
 
@@ -1718,22 +1773,50 @@ fn flow_titles(shared: &Shared, root: &str, file: &str) -> super::flows::Titles 
         .unwrap_or_default()
 }
 
+fn unknown_run(run_id: &str) -> Refusal {
+    Refusal::new(format!(
+        "no run \"{run_id}\" started by an agent in this workspace is remembered"
+    ))
+}
+
 pub(super) fn waited(shared: &Shared, root: &str, run_id: &str, wait_seconds: Option<u64>) -> Answer {
     let wait = Duration::from_secs(wait_seconds.unwrap_or(DEFAULT_WAIT_SECONDS).min(MAX_WAIT_SECONDS));
-    let run = shared.runs.wait(root, run_id, wait).ok_or_else(|| {
-        Refusal::new(format!(
-            "no run \"{run_id}\" started by an agent in this workspace is remembered"
-        ))
-    })?;
+    let run = shared
+        .runs
+        .wait(root, run_id, wait)
+        .ok_or_else(|| unknown_run(run_id))?;
     let titles = run
         .flow_file()
         .map(|file| flow_titles(shared, root, file))
         .unwrap_or_default();
-    let mut summary = run.summary_titled(&titles);
+    let mut summary = run.summary_titled(&titles, &shared.runs.known);
     if run.done.is_none() {
         summary["hint"] = json!("still running: call wait_run with this runId, or cancel_run");
     }
     Ok(summary)
+}
+
+/// `text` with each mask replaced by the value of the request it was read from: its draft, else its file.
+/// Where the open tab has unsaved changes that give another text, the agent may have read those.
+fn unmasked(shared: &Shared, root: &str, node_id: &str, text: &str) -> Result<String, Refusal> {
+    let known = &shared.runs.known;
+    let node_id = node_id.to_owned();
+    let read = EngineCall::ReadNode {
+        node_id: node_id.clone(),
+    };
+    let document = engine(shared, root, read)?;
+    let whole = secrets::restored(known, text, document["text"].as_str().unwrap_or_default());
+    if let Some(McpUiAnswer::Done { data }) = shared.backend.window(McpUiRequest::Read { node_id })
+        && data["dirty"] == true
+        && let Some(unsaved) = data["text"].as_str()
+        && secrets::restored(known, text, unsaved).ok() != whole.as_ref().ok().cloned()
+    {
+        return Err(Refusal::new(
+            "the request has unsaved changes, and a •••••• of this text may stand for another value in them",
+        )
+        .with_details(vec!["change it with `edit_tab`, which keeps them".to_owned()]));
+    }
+    whole
 }
 
 /// The draft an agent left for `node_id` (record 100), new or an edit of a file.
@@ -1967,23 +2050,6 @@ pub(super) fn within(catalog: &Catalog, node: &CatalogNode, ancestor: &str) -> b
     false
 }
 
-/// Masks secret-looking headers and metadata in a history entry's request as sent.
-fn mask_sent(entry: &mut Value) {
-    let Some(sent) = entry.get_mut("sent") else {
-        return;
-    };
-    for field in ["headers", "metadata"] {
-        let Some(pairs) = sent.get_mut(field).and_then(Value::as_array_mut) else {
-            continue;
-        };
-        for pair in pairs {
-            if pair.get(0).and_then(Value::as_str).is_some_and(is_secret) {
-                pair[1] = json!(MASK);
-            }
-        }
-    }
-}
-
 /// Masks secret-looking values in a variable view, in each layer and in the bindings.
 fn mask(view: &mut Value) {
     if let Some(layers) = view.get_mut("layers").and_then(Value::as_array_mut) {
@@ -1993,7 +2059,7 @@ fn mask(view: &mut Value) {
             .filter_map(Value::as_object_mut)
         {
             for (key, value) in values.iter_mut() {
-                if is_secret(key) {
+                if is_hidden_variable(key) {
                     *value = json!(MASK);
                 }
             }
@@ -2001,7 +2067,7 @@ fn mask(view: &mut Value) {
     }
     if let Some(bindings) = view.get_mut("bindings").and_then(Value::as_array_mut) {
         for binding in bindings {
-            if binding["key"].as_str().is_some_and(is_secret) {
+            if binding["key"].as_str().is_some_and(is_hidden_variable) {
                 binding["value"] = json!(MASK);
             }
         }
@@ -2016,12 +2082,20 @@ mod tests {
     fn given_secret_looking_keys_when_masked_then_only_they_are_hidden() {
         let mut view = json!({
             "layers": [{ "values": { "baseUrl": "http://x", "accessToken": "abc" } }],
-            "bindings": [{ "key": "API_KEY", "value": "k" }, { "key": "host", "value": "h" }],
+            "bindings": [
+                { "key": "API_KEY", "value": "k" },
+                { "key": "host", "value": "h" },
+                { "key": "RATELIMIT_SECRET", "value": "k" },
+                { "key": "FB_PAGE_TOKEN", "value": "k" },
+                { "key": "PAGE_TOKEN", "value": "k" },
+            ],
         });
         mask(&mut view);
         assert_eq!(view["layers"][0]["values"]["baseUrl"], "http://x");
         assert_eq!(view["layers"][0]["values"]["accessToken"], MASK);
-        assert_eq!(view["bindings"][0]["value"], MASK);
+        for secret in [0, 2, 3, 4] {
+            assert_eq!(view["bindings"][secret]["value"], MASK, "{secret}");
+        }
         assert_eq!(view["bindings"][1]["value"], "h");
     }
 

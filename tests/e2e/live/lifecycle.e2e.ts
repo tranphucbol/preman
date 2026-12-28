@@ -500,8 +500,8 @@ describe("the app's lifecycle and the data it keeps", () => {
       "Open Workspace…",
       "Create New Workspace…",
       "Migrate from Postman…",
-      "Import from cURL or grpcurl…",
-      "Copy as cURL or grpcurl",
+      "Import from cURL, grpcurl or wscat…",
+      "Copy as cURL, grpcurl or wscat",
     ]);
     expect(file).toEqual(expect.arrayContaining(["Close Tab", "Force Close Tab"]));
     expect(menus.map(([title]) => title).slice(-4)).toEqual(["File", "Edit", "View", "Window"]);

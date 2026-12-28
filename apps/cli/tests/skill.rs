@@ -285,6 +285,10 @@ fn given_a_changed_older_copy_when_listed_then_the_newer_skill_is_named() {
 
 #[test]
 fn given_an_app_that_updates_while_the_cli_installs_when_both_end_then_one_whole_skill_is_there() {
+    // The CLI asks for the folder every 20 ms and gives up after 3 s. The app asks again at once, so
+    // without a rest it may keep the CLI out for all of them on a slow machine.
+    const SWAPPING: std::time::Duration = std::time::Duration::from_millis(100);
+    const REST: std::time::Duration = std::time::Duration::from_millis(60);
     let home = Home::with(&[".claude"]);
     let (place, dir) = (home.place(Agent::Claude), home.path(CLAUDE));
     let app = Skill::new("0.0.2", [("SKILL.md", "the app's\n"), ("app.md", "app\n")]);
@@ -294,10 +298,15 @@ fn given_an_app_that_updates_while_the_cli_installs_when_both_end_then_one_whole
         std::thread::scope(|scope| {
             let cli = scope.spawn(|| home.run(&["install"]));
             // It swaps again and again, so that the other process meets it in the middle.
+            let mut rested = std::time::Instant::now();
             while !cli.is_finished() {
                 update(&app, &place).expect("an update");
                 if dir.join("app.md").exists() {
                     home.install_older(Agent::Claude);
+                }
+                if rested.elapsed() > SWAPPING {
+                    std::thread::sleep(REST);
+                    rested = std::time::Instant::now();
                 }
             }
             let output = cli.join().expect("a run");

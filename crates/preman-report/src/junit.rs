@@ -127,6 +127,13 @@ fn transport_message(outcome: &RunOutcome) -> String {
                 .map_or(&EMPTY, |failure| &failure.message),
             "not run",
         ),
+        RunOutcome::WebSocket(socket) => (
+            socket
+                .failure
+                .as_ref()
+                .map_or(&EMPTY, |failure| &failure.message),
+            "not connected",
+        ),
     };
     if message.is_empty() {
         fallback.to_owned()
@@ -155,6 +162,11 @@ fn business_message(outcome: &RunOutcome) -> String {
             .as_ref()
             .map_or_else(String::new, |failure| failure.message.clone()),
         RunOutcome::Redis(redis) => redis
+            .failure
+            .as_ref()
+            .map_or_else(String::new, |failure| failure.message.clone()),
+        // The server refused the handshake, or closed with a code that is not a good end.
+        RunOutcome::WebSocket(socket) => socket
             .failure
             .as_ref()
             .map_or_else(String::new, |failure| failure.message.clone()),
@@ -249,6 +261,7 @@ impl Duration for RunOutcome {
             RunOutcome::Kafka(kafka) => kafka.duration_ms,
             RunOutcome::Sql(sql) => sql.duration_ms,
             RunOutcome::Redis(redis) => redis.duration_ms,
+            RunOutcome::WebSocket(socket) => socket.duration_ms,
         }
     }
 }

@@ -17,18 +17,18 @@ When the answer is no for a change that looks like a yes, say why in one line of
 
 ## Which file?
 
-| You changed                               | Change                                                                      |
-| ----------------------------------------- | --------------------------------------------------------------------------- |
-| a field or a lint rule of a request kind  | that kind's page: `http.md`, `grpc.md`, `sql.md`, `kafka.md`, `redis.md`    |
-| a saved connection                        | `connections.md`                                                            |
-| what a script can do                      | `scripts.md`                                                                |
-| where variables and secrets come from     | `variables-and-secrets.md`                                                  |
-| a flow block, `preman flow`               | `flows.md`                                                                  |
-| the mock server, example responses        | `mock.md`                                                                   |
-| an option of `preman run`, an exit code   | `running.md`                                                                |
-| an MCP tool or a switch in Settings → MCP | `mcp.md`, when the tool changes how an agent should work                    |
-| how files are planned, written, checked   | `workflow.md`                                                               |
-| a new kind of work                        | a new page, its row in `SKILL.md`, and its line in `EMBEDDED` in `skill.rs` |
+| You changed                               | Change                                                                                   |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------- |
+| a field or a lint rule of a request kind  | that kind's page: `http.md`, `grpc.md`, `sql.md`, `kafka.md`, `redis.md`, `websocket.md` |
+| a saved connection                        | `connections.md`                                                                         |
+| what a script can do                      | `scripts.md`                                                                             |
+| where variables and secrets come from     | `variables-and-secrets.md`                                                               |
+| a flow block, `preman flow`               | `flows.md`                                                                               |
+| the mock server, example responses        | `mock.md`                                                                                |
+| an option of `preman run`, an exit code   | `running.md`                                                                             |
+| an MCP tool or a switch in Settings → MCP | `mcp.md`, when the tool changes how an agent should work                                 |
+| how files are planned, written, checked   | `workflow.md`                                                                            |
+| a new kind of work                        | a new page, its row in `SKILL.md`, and its line in `EMBEDDED` in `skill.rs`              |
 
 The pages are in `skills/preman/references/`, and `skill.rs` is in `crates/preman-skill/src/`. `SKILL.md` only sends
 an agent to the right page, says what a command does to the world, and holds the rules for all work. A detail of one

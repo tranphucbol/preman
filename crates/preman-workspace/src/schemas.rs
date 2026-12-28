@@ -132,8 +132,20 @@ static KAFKA_EVENTS: [&str; 13] = [
     "postresponse",
     "post-response",
 ];
+/// A WebSocket request runs the first before its handshake, the second for each message.
+static WEBSOCKET_EVENTS: [&str; 9] = [
+    "beforeRequest",
+    "onMessage",
+    "afterResponse",
+    "prerequest",
+    "pre-request",
+    "beforeInvoke",
+    "test",
+    "postresponse",
+    "post-response",
+];
 /// What a collection or folder writes: the same events, each for one protocol.
-static GROUP_EVENTS: [&str; 13] = [
+static GROUP_EVENTS: [&str; 16] = [
     "http:beforeRequest",
     "http:afterResponse",
     "grpc:beforeInvoke",
@@ -147,6 +159,9 @@ static GROUP_EVENTS: [&str; 13] = [
     "sql:afterResponse",
     "redis:beforeRequest",
     "redis:afterResponse",
+    "websocket:beforeRequest",
+    "websocket:onMessage",
+    "websocket:afterResponse",
 ];
 
 /// `scriptSchema`, with the events and the sentence of the file that holds it.
@@ -171,6 +186,10 @@ static GRPC_SCRIPT: Schema = script!(
 static KAFKA_SCRIPT: Schema = script!(
     "When it runs: beforeProduce, afterProduce, beforeConsume or afterConsume. onIncomingMessage never runs.",
     &KAFKA_EVENTS
+);
+static WEBSOCKET_SCRIPT: Schema = script!(
+    "When it runs: beforeRequest, onMessage for each message received, or afterResponse at the end.",
+    &WEBSOCKET_EVENTS
 );
 static GROUP_SCRIPT: Schema = script!(
     "When it runs, for one protocol: http:beforeRequest. Without the protocol it never runs.",
@@ -292,6 +311,13 @@ static HEADER_ROW: Schema = key_value_rows!(
     "Value. {{variables}} allowed. A header whose value is empty is not sent.",
     "true: not sent."
 );
+/// Postman's `websocket-request` takes a query parameter without a key.
+static WEBSOCKET_PARAM_ROW: Schema = Object(&[
+    optional("key", Union(&[Str, Null])).about("Name. A row without one is not sent."),
+    optional("value", Union(&[Str, Num, Bool, Null]))
+        .about("Value. Empty when left out. {{variables}} allowed."),
+    optional("disabled", Bool).about("true: not sent."),
+]);
 static EXAMPLE_ROW: Schema = key_value_rows!(
     "Name.",
     "Value. Empty when left out.",
@@ -745,6 +771,87 @@ pub static REDIS_REQUEST: Schema = Object(&[
     .about("How the command runs."),
     optional("scripts", Array(&SCRIPT)).about(REQUEST_SCRIPTS),
     optional("order", Num).about(REQUEST_ORDER),
+]);
+
+/// Postman 12's `websocket-request`: the handshake, and the folder its saved messages are in. Postman
+/// has no `auth`, `scripts` or `preman` here, and may drop them when it saves the file.
+pub static WEBSOCKET_REQUEST: Schema = Object(&[
+    field("$kind", Literal("websocket-request")).about(FILE_KIND),
+    optional("id", Str).about(POSTMAN_ID).unread(),
+    optional("name", Str).about("Shown name. Default: the file's name."),
+    optional("description", Str).about(NOTES).unread(),
+    default("url", Str, DefaultStr(""))
+        .about("ws:// or wss:// address. {{variables}} allowed. Without a scheme it is ws://."),
+    optional("headers", key_value_source!(HEADER_ROW)).about(
+        "Headers of the handshake. Sec-WebSocket-Protocol offers subprotocols, with commas between.",
+    ),
+    optional("queryParams", key_value_source!(WEBSOCKET_PARAM_ROW))
+        .about("Added to the url. One the url already has is not added."),
+    optional(
+        "settings",
+        Object(&[
+            optional("handshakeTimeout", Num).about(
+                "How long the handshake may take, in milliseconds. Default: 0, the request timeout.",
+            ),
+            optional("maxPayload", Num)
+                .about("Largest message to receive, in MB. Default: 10; 0 means 256."),
+            optional("strictSSL", Bool)
+                .about("false: the server's certificate is not checked. Default: true."),
+            optional("retryCount", Num)
+                .about("Kept for Postman. preman does not connect again; lint warns above 0."),
+            optional("retryDelay", Num)
+                .about("Kept for Postman, not read.")
+                .unread(),
+        ]),
+    )
+    .about("How preman connects."),
+    optional("messages", Str).about(
+        "Folder of the saved messages, by path from the request's folder. Without it there are none.",
+    ),
+    optional("examples", Str)
+        .about("Folder of Postman's saved conversations. Kept, not read.")
+        .unread(),
+    optional("auth", Object(AUTH_FIELDS)).about(REQUEST_AUTH),
+    optional("scripts", Array(&WEBSOCKET_SCRIPT)).about(REQUEST_SCRIPTS),
+    optional("order", Num).about(REQUEST_ORDER),
+    optional(
+        "preman",
+        Object(&[
+            optional("send", Array(&Str)).about(
+                "Names of the saved messages a run sends, in this order. Left out: it only listens.",
+            ),
+            optional(
+                "stopAfter",
+                Object(&[
+                    optional("maxMessages", Num)
+                        .about("Stop after receiving this many messages. Default: no limit."),
+                    optional("idleMs", Num).about(
+                        "Stop when no message was sent or received for this long. 0 or left out: 2000.",
+                    ),
+                    optional("maxDurationMs", Num).about(
+                        "Stop when the connection was open this long. 0 or left out: 30000; at most 30 minutes.",
+                    ),
+                ]),
+            )
+            .about("The first of these reached ends the run."),
+        ]),
+    )
+    .about("preman's own: what a run does. Postman may drop it when it saves the file."),
+]);
+
+/// Postman 12's `websocket-message`: one saved message, in the folder its request names.
+pub static WEBSOCKET_MESSAGE: Schema = Object(&[
+    field("$kind", Literal("websocket-message")).about(FILE_KIND),
+    optional("id", Str).about(POSTMAN_ID).unread(),
+    optional("name", Str).about("Name preman.send picks it by. Default: the file's name."),
+    field(
+        "contentType",
+        Enum(&["text", "json", "xml", "html", "hex", "base64"]),
+    )
+    .about("How content is written. hex and base64 are sent as binary, the others as text."),
+    field("content", Str)
+        .about("What is sent. {{variables}} allowed; comments are taken out of json."),
+    optional("order", Num).about("Place among the messages, low first. Without one it is 0."),
 ]);
 
 /// Postman's v3 `http-example` file (plan mock-server, decision 2). `request` is what the

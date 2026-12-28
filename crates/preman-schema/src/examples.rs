@@ -44,6 +44,22 @@ connection: cache
 command: GET session:{{session_id}}
 "#;
 
+pub const WEBSOCKET: &str = r#"$kind: websocket-request
+name: Order updates
+url: "{{ws_url}}/orders"
+messages: ./.resources/Order updates.resources/messages
+preman:
+  send: [Subscribe]
+  stopAfter:
+    maxMessages: 1
+"#;
+
+pub const WEBSOCKET_MESSAGE: &str = r#"$kind: websocket-message
+name: Subscribe
+contentType: json
+content: '{"subscribe": "orders"}'
+"#;
+
 pub const COLLECTION: &str = r#"$kind: collection
 name: Orders
 auth:

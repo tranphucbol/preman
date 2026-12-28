@@ -10,15 +10,22 @@ use crate::color::{cyan, dim, yellow};
 use crate::terminal::{lined, one_line};
 use crate::text::{js_sorted, pad_end, pad_start};
 
-const KIND_LABELS: [(&str, &str, &str); 5] = [
+const KIND_LABELS: [(&str, &str, &str); 6] = [
     ("collection", "collection", "collections"),
     ("folder", "folder", "folders"),
     ("environment", "environment", "environments"),
     ("grpc-request", "gRPC request", "gRPC requests"),
     ("http-request", "HTTP request", "HTTP requests"),
+    (
+        "websocket-request",
+        "WebSocket request",
+        "WebSocket requests",
+    ),
 ];
 const HEADLINE_KINDS: [&str; 3] = ["collection", "folder", "environment"];
-const REQUEST_KINDS: [&str; 2] = ["grpc-request", "http-request"];
+const REQUEST_KINDS: [&str; 3] = ["grpc-request", "http-request", "websocket-request"];
+const MESSAGES_LEFT: &str = "saved messages stay in Postman";
+const MESSAGES_UNCOUNTED: &str = "Postman did not list them";
 const GRPC_KIND: &str = "grpc-request";
 /// The cloud hands over a path to the .proto, not the file, and a descriptor cut short (ADR 033),
 /// so a migrated gRPC request sends only where that path is on this machine; this says what to do
@@ -152,6 +159,21 @@ fn skipped_lines(outcome: &MigrationOutcome) -> Vec<String> {
     .collect()
 }
 
+/// A migrated WebSocket request arrives without its saved messages, which is said for each.
+fn messages_left_lines(outcome: &MigrationOutcome) -> Vec<String> {
+    if outcome.messages_left.is_empty() {
+        return Vec::new();
+    }
+    std::iter::once(format!("  {}", yellow(MESSAGES_LEFT)))
+        .chain(outcome.messages_left.iter().map(|left| {
+            let count = left
+                .count
+                .map_or_else(|| MESSAGES_UNCOUNTED.to_owned(), |count| count.to_string());
+            format!("      {}", dim(&format!("{}: {count}", left.path)))
+        }))
+        .collect()
+}
+
 pub fn render_migration(outcome: &MigrationOutcome, json: bool) -> String {
     if json {
         return to_json(outcome);
@@ -179,6 +201,7 @@ pub fn render_migration(outcome: &MigrationOutcome, json: bool) -> String {
             .filter(|k| count(k) > 0)
             .map(|k| format!("  {}", labelled(k, count(k)))),
     );
+    lines.extend(messages_left_lines(outcome));
     lines.extend(skipped_lines(outcome));
     if count(GRPC_KIND) > 0 {
         lines.push(String::new());
@@ -193,6 +216,8 @@ pub fn render_migration(outcome: &MigrationOutcome, json: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    use preman_postman::convert::MessagesLeft;
+
     use super::*;
 
     fn progress(total: Option<usize>, done: usize) -> MigrationProgress {
@@ -244,8 +269,29 @@ mod tests {
             dry_run: false,
             counts: kinds.iter().map(|(k, n)| ((*k).to_owned(), *n)).collect(),
             skipped: Vec::new(),
+            messages_left: Vec::new(),
             files: Vec::new(),
         }
+    }
+
+    #[test]
+    fn given_migrated_websockets_when_reported_then_the_messages_left_behind_are_named() {
+        crate::color::set_enabled(false);
+        let left = |path: &str, count| MessagesLeft {
+            path: path.to_owned(),
+            count,
+        };
+        let outcome = MigrationOutcome {
+            messages_left: vec![left("Orders/Updates", Some(2)), left("Orders/Prices", None)],
+            ..migrated(&[("collection", 1), ("websocket-request", 2)])
+        };
+        assert_eq!(
+            render_migration(&outcome, false),
+            "Migrated 1 collection into /tmp/out\n  2 WebSocket requests\n  saved messages stay in \
+             Postman\n      Orders/Updates: 2\n      Orders/Prices: Postman did not list them"
+        );
+        assert!(render_migration(&outcome, true).contains("\"messagesLeft\""));
+        assert!(!render_migration(&migrated(&[]), true).contains("messagesLeft"));
     }
 
     #[test]

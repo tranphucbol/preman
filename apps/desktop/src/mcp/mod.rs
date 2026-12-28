@@ -13,11 +13,22 @@ mod connections;
 #[cfg(test)]
 mod end_to_end;
 mod flows;
+mod headers;
+#[cfg(test)]
+mod headers_tests;
+mod known;
 pub mod live;
 mod mock;
+#[cfg(test)]
+mod probe_tests;
 pub mod runs;
+mod secrets;
+#[cfg(test)]
+mod secrets_tests;
 mod tools;
 pub mod ui;
+#[cfg(test)]
+mod websocket_tests;
 mod window;
 
 use std::net::Ipv4Addr;

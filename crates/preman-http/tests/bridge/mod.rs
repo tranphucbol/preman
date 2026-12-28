@@ -144,6 +144,7 @@ pub fn resolve_http_url(options: Value) -> Result<Value, String> {
         raw_url: js_string(&options["rawUrl"]),
         override_url: optional("override").map(js_string),
         tls_override: optional("tlsOverride").map(|v| v.as_bool() == Some(true)),
+        ..Default::default()
     })
     .map_err(message)?;
     let target = &resolved.target;

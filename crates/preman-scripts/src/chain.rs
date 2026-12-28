@@ -12,6 +12,7 @@ pub enum Protocol {
     Kafka,
     Sql,
     Redis,
+    WebSocket,
 }
 
 impl Protocol {
@@ -22,6 +23,7 @@ impl Protocol {
             Self::Kafka => "kafka",
             Self::Sql => "sql",
             Self::Redis => "redis",
+            Self::WebSocket => "websocket",
         }
     }
 }
@@ -74,9 +76,15 @@ pub const KAFKA_CONSUME_POST_SCRIPT_TYPES: [&str; 5] = [
 pub const KAFKA_MESSAGE_SCRIPT_TYPE: &str = "onincomingmessage";
 
 const SCRIPT_SCOPE_SEPARATOR: char = ':';
-/// The prefixes the unrecognised-prefix warning lists. `kafka`, `sql` and `redis` are accepted
-/// beside them but left out of that text, which predates them and stays byte for byte (record 065).
+/// The prefixes the unrecognised-prefix warning lists. [`UNLISTED_PREFIXES`] are accepted beside
+/// them but left out of that text, which predates them and stays byte for byte (record 065).
 const SCRIPT_PROTOCOL_PREFIXES: [Protocol; 2] = [Protocol::Grpc, Protocol::Http];
+const UNLISTED_PREFIXES: [Protocol; 4] = [
+    Protocol::Kafka,
+    Protocol::Sql,
+    Protocol::Redis,
+    Protocol::WebSocket,
+];
 
 /// `KNOWN_SCRIPT_TYPES`, in the order the TypeScript set iterates.
 pub fn known_script_types() -> impl Iterator<Item = &'static str> {
@@ -208,12 +216,10 @@ fn classify(
     let Some(prefix) = prefix else {
         return classify_event(script, origin, event, protocol, mode);
     };
-    if prefix != Protocol::Kafka.as_str()
-        && prefix != Protocol::Sql.as_str()
-        && prefix != Protocol::Redis.as_str()
-        && !SCRIPT_PROTOCOL_PREFIXES
-            .iter()
-            .any(|p| p.as_str() == prefix)
+    if !SCRIPT_PROTOCOL_PREFIXES
+        .iter()
+        .chain(&UNLISTED_PREFIXES)
+        .any(|p| p.as_str() == prefix)
     {
         let known = SCRIPT_PROTOCOL_PREFIXES.map(Protocol::as_str).join(", ");
         let warning = format!(

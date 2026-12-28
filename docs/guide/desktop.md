@@ -144,7 +144,10 @@ Right-click a tab, or focus it and press the menu key, for its menu:
    and `↓ received`, newest first. Send on a client or bidirectional stream keeps it open after the
    request's messages: the **Message** tab's **Send message** sends what its editor holds, **End
    streaming** ends your side, and the request bar's **Cancel** ends the call
-   ([Streaming methods](../reference.md#streaming-methods)).
+   ([Streaming methods](../reference.md#streaming-methods)). Closing the tab keeps the stream open.
+   Leaving the workspace ends it: preman ends your side, and cancels the call if the server still
+   keeps it open after five seconds. A server-streaming call runs on. The viewer keeps up to the last
+   1,000 messages, or the last 32 MB of them, and says how many are not kept.
 8. **Save.** `Cmd+S` writes the request file; until then the chip, the picker and Generate read the
    draft.
 
@@ -152,6 +155,29 @@ Right-click a tab, or focus it and press the menu key, for its menu:
 and shows each one's health: its method count or where it fails, the requests that use it, and the
 directories its imports resolve from. See [Protos](protos.md) for the chip's states, the picker's
 notices and the pane, and [ADR 084](../decisions/084-a-requests-proto-is-its-schema-location.md).
+
+## A WebSocket request
+
+A WebSocket request shows **WS** where an HTTP request shows its method. Its bar holds the url and one button:
+**Connect**, **Cancel** while the server has not answered, and **Disconnect**.
+
+**Message** holds one message at a time. The first list picks a saved message or **New message**, the second its
+format, and the menu beside them renames, duplicates or deletes it. **Send** is there while you are connected and
+sends what the editor shows, saved or not. `⌘↵` connects, and sends once you are connected.
+
+**`⌘S` saves the messages you changed; Connect does not.** Connect saves the request, as Send does, and leaves an
+unsaved message as it is.
+
+**Conversation** lists what was sent and received, newest first, from the row that says `connected` to the one that
+says how it ended. Open a row to read all of it. A binary message opens as **Hex** or **Base64**, and can be copied or
+saved to a file. The list keeps up to the last 1,000 messages, or the last 32 MB of them, and lets the oldest go first.
+It keeps fewer when they arrive very fast. It says how many are not kept.
+
+**A connection you open stays open until you or the server ends it, also when you close its tab.** Open the request
+again to see it. It ends when you open another workspace or close this one, as with **Disconnect**.
+
+The messages ticked under **Settings → Sent in a run**, and the limits below them, are for the CLI, flows and agents.
+See [Talking to a WebSocket](websocket.md).
 
 ## A SQL request
 
@@ -296,6 +322,8 @@ A `text/event-stream` response is read as it arrives. The Body tab becomes a lis
 first, each with the time it landed and expandable to its full data; the header states how many have
 arrived and how many bytes, and says whether the stream is still open. Nothing about it waits for the
 stream to close, which is the point — a completion stream is worth watching, not worth waiting for.
+
+The list keeps up to the last 1,000 events, or the last 32 MB of them, and says how many are not kept.
 **Cancel** closes the socket and keeps every event that had already arrived; a stream the server or
 the network cut short instead says so above the list. `preman run` does not stream: it buffers, so
 `--timeout-request` stays a hard ceiling in CI

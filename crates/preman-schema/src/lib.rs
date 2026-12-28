@@ -12,7 +12,8 @@ pub mod words;
 use preman_workspace::schemas::{
     ENVIRONMENT, GROUP_DEFINITION, GRPC_REQUEST, HTTP_EXAMPLE, HTTP_REQUEST, KAFKA_CONNECTION,
     KAFKA_REQUEST, MOCK_MANIFEST, OTHER_REQUEST, PREMAN_CONFIG, REDIS_CONNECTION, REDIS_REQUEST,
-    RESOURCES_FILE, SQL_CONNECTION, SQL_REQUEST, UNKNOWN_CONNECTION,
+    RESOURCES_FILE, SQL_CONNECTION, SQL_REQUEST, UNKNOWN_CONNECTION, WEBSOCKET_MESSAGE,
+    WEBSOCKET_REQUEST,
 };
 use preman_yaml::check::Schema;
 
@@ -27,7 +28,7 @@ pub struct FileType {
     pub about: &'static str,
     /// Where such a file is, from the workspace root: a glob an editor can use too. `**` may be
     /// no folder at all, and preman finds the file in every place that fits; an example only beside
-    /// its request.
+    /// its request, and a message where its request's `messages` says, which is this folder by habit.
     pub path: &'static str,
     pub shape: Shape,
     /// A whole file, small enough to read at a glance.
@@ -64,6 +65,7 @@ pub static REQUEST_KINDS: Pick = Pick {
         ("kafka-request", &KAFKA_REQUEST),
         ("sql-request", &SQL_REQUEST),
         ("redis-request", &REDIS_REQUEST),
+        ("websocket-request", &WEBSOCKET_REQUEST),
     ],
     absent: None,
     other: &OTHER_REQUEST,
@@ -82,7 +84,7 @@ pub static CONNECTION_KINDS: Pick = Pick {
 };
 
 /// The file types, in the order a person reads them.
-pub static FILE_TYPES: [FileType; 12] = [
+pub static FILE_TYPES: [FileType; 14] = [
     FileType {
         name: "http",
         about: "an HTTP request",
@@ -117,6 +119,20 @@ pub static FILE_TYPES: [FileType; 12] = [
         path: REQUEST_PATH,
         shape: Shape::One(&REDIS_REQUEST),
         example: examples::REDIS,
+    },
+    FileType {
+        name: "websocket",
+        about: "a WebSocket connection and what a run does with it",
+        path: REQUEST_PATH,
+        shape: Shape::One(&WEBSOCKET_REQUEST),
+        example: examples::WEBSOCKET,
+    },
+    FileType {
+        name: "websocket-message",
+        about: "a message a WebSocket request can send, in the folder its messages field names",
+        path: "postman/collections/*/**/.resources/*.resources/messages/*.message.yaml",
+        shape: Shape::One(&WEBSOCKET_MESSAGE),
+        example: examples::WEBSOCKET_MESSAGE,
     },
     FileType {
         name: "collection",

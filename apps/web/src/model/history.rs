@@ -1,12 +1,14 @@
 //! The history pane's and the response picker's logic: rows grouped by day, who sent what, the
 //! as-sent request as a command line, and an entry as the response view's run.
 
+use std::rc::Rc;
+
 use protocol::history::{HistoryEntry, HistoryKind, HistoryRow, HistorySource, HistoryVia, UNNAMED_AGENT};
 use protocol::{HeaderPairs, ResponseBody, SentRequest};
 
 use crate::model::body::format_bytes;
 use crate::model::format::stringify_pretty;
-use crate::model::response::Tone;
+use crate::model::response::{Tone, headers_ms_of};
 use crate::model::runs::{RequestRun, RequestStatus, StreamState};
 
 const MONTHS: [&str; 12] = [
@@ -333,12 +335,17 @@ pub fn history_handle(id: i64) -> String {
 /// one. Its body reads from the history store: what was stored is all there is to read.
 pub fn entry_run(entry: &HistoryEntry) -> RequestRun {
     let started_at = entry.row.at as f64;
-    let stream = (!entry.frames.is_empty()).then(|| StreamState {
-        frames: entry.frames.clone(),
+    let stream = (!entry.frames.is_empty() || entry.close.is_some()).then(|| StreamState {
+        frames: entry.frames.iter().cloned().map(Rc::new).collect(),
         total: entry.frames.len() as u64,
         byte_length: entry.body.as_ref().map_or(0, |body| body.byte_length),
         open: false,
         cut_short: None,
+        opened_at: headers_ms_of(entry.head.as_ref()).map(|ms| started_at + ms),
+        close: entry
+            .close
+            .clone()
+            .map(|close| (close, started_at + entry.row.duration_ms.unwrap_or_default())),
     });
     RequestRun {
         run_id: entry.run_id.clone(),
@@ -385,6 +392,7 @@ pub fn sent_line<'a>(sent: &'a SentRequest, target: Option<&'a str>) -> (&'a str
         ),
         SentRequest::Sql { connection, .. } => (crate::method::SQL_LABEL, connection),
         SentRequest::Redis { connection, .. } => (crate::method::REDIS_LABEL, connection),
+        SentRequest::WebSocket { url, .. } => (crate::method::WEBSOCKET_LABEL, url),
     }
 }
 
@@ -439,6 +447,11 @@ pub fn sent_parts(sent: &SentRequest) -> SentParts {
             body: query.clone(),
             headers: Vec::new(),
             params: sql_params(params),
+        },
+        SentRequest::WebSocket { url, headers } => SentParts {
+            body: String::new(),
+            headers: headers.clone(),
+            params: query_pairs(url),
         },
         SentRequest::Redis { command, .. } => SentParts {
             body: command.clone(),
@@ -496,6 +509,8 @@ pub fn sent_command(sent: &SentRequest, target: Option<&str>) -> String {
         // The statement as the server got it; its values are bound apart from it, never pasted in.
         SentRequest::Sql { query, .. } => query.clone(),
         SentRequest::Redis { command, .. } => command.clone(),
+        // curl speaks no WebSocket that sends messages; the address is what another client needs.
+        SentRequest::WebSocket { url, .. } => url.clone(),
     }
 }
 
@@ -929,6 +944,7 @@ mod tests {
                 content_type: Some("application/json".to_owned()),
             }),
             frames: Vec::new(),
+            close: None,
             response_failure: None,
             tests: Vec::new(),
             console: Vec::new(),

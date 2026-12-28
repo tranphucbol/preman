@@ -16,12 +16,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use protocol::session::HostFailure;
-use protocol::{EngineError, EnginePush};
+use protocol::{EngineCall, EngineError, EnginePush, EngineRequest};
 
 use crate::diagnostics::{Diagnostics, Level, OutputTail, read_tagged_line};
 use crate::engine_host::{ANSWER, CATALOG, CATALOG_ERROR, CATALOG_PUSH, ENGINE_HOST_FLAG, HostCall, HostRequest, PUSH};
 
 pub const HOST_IDLE: Duration = Duration::from_secs(5 * 60);
+/// The id of the one call [`Hosts::release`] makes: nobody reads its answer.
+const LET_GO_ID: u64 = 0;
 pub const HOST_RESPAWN_LIMIT: u32 = 3;
 /// What the example mock pins its host as; a code mock pins it by its key, never empty.
 pub const EXAMPLE_MOCK: &str = "";
@@ -397,13 +399,23 @@ impl Hosts {
         self.prewarm(root);
     }
 
-    /// `root` is no longer open: its engine stays warm for [`HOST_IDLE`], then goes.
+    /// `root` is no longer open: what a person holds open in it ends, and its engine stays warm for
+    /// [`HOST_IDLE`], then goes.
     pub fn release(&self, root: &str) {
         let Some(host) = lock(&self.0.hosts).get(root).cloned() else {
             return;
         };
         host.held.store(false, Ordering::SeqCst);
         self.reap_later(&host);
+        let hosts = self.clone();
+        // Off this thread: it may be the one that reads the engine's answers.
+        std::thread::spawn(move || {
+            let request = EngineRequest {
+                id: LET_GO_ID,
+                call: EngineCall::LetGo,
+            };
+            hosts.call(&host.root, HostCall::Engine { request });
+        });
     }
 
     /// `root`'s engine for a caller that is not the window (record 092): started if it is not

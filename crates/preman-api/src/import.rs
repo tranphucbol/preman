@@ -1,5 +1,5 @@
-//! Port of `api/import.ts`: a pasted `curl` or `grpcurl` command, planned as the request file it
-//! would become, then written.
+//! Port of `api/import.ts`: a pasted `curl`, `grpcurl` or `wscat` command, planned as the request
+//! file it would become, then written.
 //!
 //! The plan is a value, validated against the schema the runner reads with, so a preview and a
 //! dry run show exactly what [`apply_import_plan`] writes. The parsers are `preman-import`.
@@ -10,11 +10,12 @@ use preman_import::curl::{ParsedBody, ParsedCurl, name_for_url, parse_curl};
 use preman_import::grpcurl::{IMPORT_PATH_FLAG, ParsedGrpcurl, name_for_method, parse_grpcurl};
 use preman_import::plan::DroppedFlag;
 use preman_import::shell::split_words;
-use preman_postman::convert::{GRPC_KEY_ORDER, HTTP_KEY_ORDER, shape};
+use preman_import::wscat::{ParsedWscat, parse_wscat};
+use preman_postman::convert::{GRPC_KEY_ORDER, HTTP_KEY_ORDER, WEBSOCKET_KEY_ORDER, shape};
 use preman_workspace::links::shared_proto_root;
 use preman_workspace::path;
 use preman_workspace::paths::{REQUEST_SUFFIX, request_path_for};
-use preman_workspace::schemas::{GRPC_REQUEST, HTTP_REQUEST};
+use preman_workspace::schemas::{GRPC_REQUEST, HTTP_REQUEST, WEBSOCKET_REQUEST};
 use preman_workspace::text::{exists, trim};
 use preman_yaml::Value;
 use preman_yaml::check::{Schema, safe_parse};
@@ -24,7 +25,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub use crate::command::format::CommandFormat;
 use crate::fs::usage;
-use crate::mutate::{RequestKind, write_request_file};
+use crate::mutate::{MessageEdit, RequestKind, edit_message, write_request_file};
 use crate::specs::{PlanOptions, SpecPlan, apply_spec_plan, plan_specs_in};
 
 const KIND_KEY: &str = "$kind";
@@ -43,7 +44,10 @@ const LOCATION_SEPARATOR: &str = "/";
 /// Shell words that end one command and begin another.
 const COMMAND_SEPARATORS: [&str; 5] = [";", "&&", "||", "|", "&"];
 const NOTHING_TO_IMPORT: &str = "there is nothing to import";
-const PASTE_ADVICE: &str = "paste a curl or grpcurl command";
+const PASTE_ADVICE: &str = "paste a curl, grpcurl or wscat command";
+/// The formats of a saved message an import tells apart.
+const JSON_CONTENT: &str = "json";
+const TEXT_CONTENT: &str = "text";
 
 pub(crate) fn kind_tag<S: Serializer>(kind: &RequestKind, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_str(kind.tag())
@@ -52,10 +56,20 @@ pub(crate) fn kind_tag<S: Serializer>(kind: &RequestKind, s: S) -> Result<S::Ok,
 /// The window sends a plan back to be applied, so the tag reads back as the kind it was written from.
 fn kind_from_tag<'de, D: Deserializer<'de>>(d: D) -> Result<RequestKind, D::Error> {
     let tag = String::deserialize(d)?;
-    [RequestKind::Http, RequestKind::Grpc]
+    [RequestKind::Http, RequestKind::Grpc, RequestKind::WebSocket]
         .into_iter()
         .find(|kind| kind.tag() == tag)
         .ok_or_else(|| serde::de::Error::custom(format!("unknown request kind \"{tag}\"")))
+}
+
+/// A message `wscat -x` sends, saved beside the request it becomes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedMessage {
+    pub name: String,
+    /// `json` or `text`.
+    pub content_type: String,
+    pub content: String,
 }
 
 /// `ImportPlan`: everything importing a paste would do, without doing any of it.
@@ -68,13 +82,17 @@ pub struct ImportPlan {
     pub name: String,
     /// The request as the runner's schema reads it.
     pub request: serde_json::Value,
-    /// The exact YAML [`apply_import_plan`] writes, less the `order` the destination decides.
+    /// The exact YAML [`apply_import_plan`] writes, less the `order` the destination decides and the
+    /// `messages` folder the first of `messages` adds.
     pub contents: String,
     pub dropped: Vec<DroppedFlag>,
     /// Advice to read before importing; never a reason to refuse.
     pub warnings: Vec<String>,
     /// The `.proto` declarations a `grpcurl -proto` also needs; `None` for everything else.
     pub specs: Option<SpecPlan>,
+    /// Written as files of their own, in this order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<ImportedMessage>,
 }
 
 /// `PlanImportArgs`.
@@ -101,8 +119,10 @@ pub fn plan_import_in(args: &PlanImportArgs, shared_root: &str) -> Result<Import
     }
     let mut warnings = Vec::new();
     let words = command_in(&split_words(&args.text)?, &mut warnings)?;
-    if sniff_format(&words, args.format)? == CommandFormat::Grpcurl {
-        return plan_grpcurl(args, &words, warnings, shared_root);
+    match sniff_format(&words, args.format)? {
+        CommandFormat::Grpcurl => return plan_grpcurl(args, &words, warnings, shared_root),
+        CommandFormat::Wscat => return plan_wscat(args, &words, warnings),
+        CommandFormat::Curl => {}
     }
 
     let parsed = parse_curl(&words)?;
@@ -118,6 +138,7 @@ pub fn plan_import_in(args: &PlanImportArgs, shared_root: &str) -> Result<Import
         dropped: parsed.dropped,
         warnings,
         specs: None,
+        messages: Vec::new(),
     })
 }
 
@@ -134,7 +155,39 @@ pub fn apply_import_plan(
     }
     let name = name.unwrap_or(&plan.name);
     let contents = located_from(&renamed(plan, name), plan, parent_dir)?;
-    write_request_file(parent_dir, name, &contents, plan.kind, None)
+    let file = write_request_file(parent_dir, name, &contents, plan.kind, None)?;
+    write_messages(root, &file, &plan.messages)?;
+    Ok(file)
+}
+
+/// The plan's messages, each into a file beside the request at `file`. When one cannot be written the
+/// request goes again: it names messages it would not have.
+fn write_messages(root: &str, file: &str, messages: &[ImportedMessage]) -> Result<(), PremanError> {
+    let mut written = Vec::new();
+    for message in messages {
+        let create = MessageEdit::Create {
+            name: message.name.clone(),
+            content_type: message.content_type.clone(),
+            content: message.content.clone(),
+        };
+        match edit_message(root, file, &create) {
+            Ok(saved) => written.extend(saved.map(|saved| path::join(&[root, &saved.file]))),
+            Err(error) => {
+                // The error that stopped the import is the one to show, so none here is.
+                for made in written.iter().map(String::as_str).chain([file]) {
+                    let _ = std::fs::remove_file(made);
+                }
+                if let Some(message) = written.first() {
+                    // `<name>.resources/messages`, each only when nothing else is in it.
+                    let folder = path::dirname(message);
+                    let _ = std::fs::remove_dir(&folder);
+                    let _ = std::fs::remove_dir(path::dirname(&folder));
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A proto declared relative to the workspace (record 087) is named relative to the request's
@@ -231,10 +284,10 @@ fn sniff_format(
         return Ok(format);
     }
     Err(usage(
-        "the paste starts with neither curl nor grpcurl",
+        "the paste starts with neither curl, grpcurl nor wscat",
         [
             format!("first word: {}", first.map_or("(none)", String::as_str)),
-            "say which it is with --format curl or --format grpcurl".to_owned(),
+            "say which it is with --format curl, --format grpcurl or --format wscat".to_owned(),
         ],
     ))
 }
@@ -510,5 +563,83 @@ fn plan_grpcurl(
         dropped: parsed.dropped,
         warnings,
         specs: schema.plan,
+        messages: Vec::new(),
+    })
+}
+
+fn websocket_document(parsed: &ParsedWscat, name: &str, messages: &[ImportedMessage]) -> Value {
+    let sent: Vec<&str> = messages
+        .iter()
+        .map(|message| message.name.as_str())
+        .collect();
+    Value::Map(shape(
+        &[
+            entry(
+                KIND_KEY,
+                Some(Value::Str(RequestKind::WebSocket.tag().into())),
+            ),
+            entry(NAME_KEY, Some(Value::Str(name.into()))),
+            entry("url", Some(Value::Str(parsed.url.clone()))),
+            entry("headers", non_empty(&parsed.headers)),
+            entry("auth", parsed.auth.as_ref().map(json)),
+            entry(
+                "settings",
+                parsed
+                    .no_check
+                    .then(|| json(serde_json::json!({ "strictSSL": false }))),
+            ),
+            entry(
+                "preman",
+                (!sent.is_empty()).then(|| json(serde_json::json!({ "send": sent }))),
+            ),
+        ],
+        &WEBSOCKET_KEY_ORDER,
+        &[],
+    ))
+}
+
+/// `-x` names no message, so they are numbered. All of them are sent, in the order of the command.
+fn imported_messages(parsed: &ParsedWscat) -> Vec<ImportedMessage> {
+    let is_json = |text: &str| {
+        serde_json::from_str::<serde_json::Value>(text)
+            .is_ok_and(|value| value.is_object() || value.is_array())
+    };
+    parsed
+        .messages
+        .iter()
+        .enumerate()
+        .map(|(at, content)| ImportedMessage {
+            name: format!("Message {}", at + 1),
+            content_type: if is_json(content) {
+                JSON_CONTENT
+            } else {
+                TEXT_CONTENT
+            }
+            .to_owned(),
+            content: content.clone(),
+        })
+        .collect()
+}
+
+fn plan_wscat(
+    args: &PlanImportArgs,
+    words: &[String],
+    mut warnings: Vec<String>,
+) -> Result<ImportPlan, PremanError> {
+    let parsed = parse_wscat(words)?;
+    let name = free_name(args.parent_dir.as_deref(), &name_for_url(&parsed.url))?;
+    let messages = imported_messages(&parsed);
+    let document = websocket_document(&parsed, &name, &messages);
+    warnings.extend(parsed.warnings);
+    Ok(ImportPlan {
+        format: CommandFormat::Wscat,
+        kind: RequestKind::WebSocket,
+        request: validated(&document, &WEBSOCKET_REQUEST)?,
+        contents: stringify(&document),
+        name,
+        dropped: parsed.dropped,
+        warnings,
+        specs: None,
+        messages,
     })
 }

@@ -1,0 +1,7 @@
+error: several requests exist; name one
+candidates:
+  payment/Ping
+  payment/Echo
+  payment/Legacy Http (socket.io-request)
+  payment/Descriptor Only
+  payment/nested/Deep Echo

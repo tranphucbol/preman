@@ -30,7 +30,8 @@ use preman_http::request::{
     build_live_http_request, resolve_http_request,
 };
 use preman_http::target::{
-    HttpTarget, ResolveHttpUrlOptions, ResolvedHttpUrl, path_portion, resolve_http_url, search,
+    HttpTarget, ResolveHttpUrlOptions, ResolvedHttpUrl, Schemes, path_portion, resolve_http_url,
+    search,
 };
 use preman_scripts::live::{FormPart, FormSource, NewProperty, Property};
 use preman_scripts::send::HeaderValue;
@@ -267,6 +268,7 @@ fn resolve(
         raw_url: raw_url.to_owned(),
         override_url: override_url.map(str::to_owned),
         tls_override,
+        schemes: Schemes::Http,
     })
 }
 
@@ -761,6 +763,7 @@ fn build(
         store: &store,
         url_override: None,
         tls_override: None,
+        schemes: Schemes::Http,
         files,
         boundary: boundary.map(str::to_owned),
         dynamic: &mut NoGenerators,
@@ -817,6 +820,7 @@ impl<'a> Run<'a> {
             store,
             url_override: self.url_override,
             tls_override: None,
+            schemes: Schemes::Http,
             files: self.files,
             boundary: None,
             dynamic,

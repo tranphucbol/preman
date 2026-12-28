@@ -17,7 +17,9 @@ const FLOOD_FILE = join("postman", "collections", "shop", "Order Flood.request.y
 const FLOOD_NAME = "Order Flood";
 /** More records than the window draws (1,000), so the oldest ones wait behind "Show older". */
 const FLOOD_RECORDS = 1_100;
-const WINDOW_ROWS = 1_000;
+const FLOOD_PARTITIONS = 2;
+/** The most records the engine hands the window at once; it skips the oldest past that. */
+const BATCH_ROWS = 500;
 const READ_LIMIT = "2000";
 const LOGIN_USER = "shop";
 const LOGIN_PASSWORD = "s3cret-pass";
@@ -42,6 +44,8 @@ let mcpToken = "";
 let calls = 0;
 /** Set by the paging test: the records older than the rows the window drew. */
 let olderThanWindow = 0;
+/** Set there too: the partition of the newest of them. Which one it is depends on the order of the fetches. */
+let olderPartition = 0;
 
 async function call(name: string, args: Record<string, unknown>): Promise<{ isError: boolean; text: string }> {
   calls += 1;
@@ -66,7 +70,7 @@ function floodRequest(): string {
     [
       "  - $kind: kafka-message",
       "    topic: orders",
-      `    partition: ${index % 2}`,
+      `    partition: ${index % FLOOD_PARTITIONS}`,
       "    key:",
       "      contentType: text",
       `      content: flood-${index + 1}`,
@@ -193,17 +197,18 @@ describe("a Kafka request made, paged, refused and asked about", () => {
     await expect($("#kafka-read-view")).toHaveAttribute("data-matched", String(FLOOD_RECORDS));
     expect(await firstSeq()).toBe(FLOOD_RECORDS);
 
-    // The window holds at most 1,000 rows, fewer when a frame passed its cap and the engine
-    // skipped records on the way; either way the rest wait in the engine behind the foot's gap.
+    // Each partition arrives whole. In a batch of its own it loses its first rows to the foot's gap,
+    // and the second one's have a gap further up; in one batch they are all at the foot.
     const gap = await footGap();
     const oldestDrawn = Math.min(...(await shownSeqs()));
-    expect(gap.count).toBeGreaterThanOrEqual(FLOOD_RECORDS - WINDOW_ROWS);
+    expect(gap.count).toBeGreaterThanOrEqual(FLOOD_RECORDS / FLOOD_PARTITIONS - BATCH_ROWS);
     expect(gap.count).toBe(oldestDrawn - 1);
     expect(gap.text).toContain(`${gap.count} older records`);
     olderThanWindow = gap.count;
     await shoot("kafka-consumer-older-preman-dark");
     await showOlder();
     expect(await firstSeq()).toBe(olderThanWindow);
+    olderPartition = (await shownRows())[0]?.partition ?? 0;
 
     await $("#kafka-newest").click();
     await expect($("#kafka-newest")).not.toBeExisting();
@@ -211,20 +216,21 @@ describe("a Kafka request made, paged, refused and asked about", () => {
   });
 
   it("givenAPartitionFilter_whenShowOlderIsPressed_thenOlderRowsOfThatPartitionShowWithoutAWrongCount", async () => {
-    await $("[data-lane='orders/1']").click();
-    await expect($("[data-lane='orders/1']")).toHaveAttribute("aria-pressed", "true");
+    const lane = `[data-lane='orders/${olderPartition}']`;
+    await $(lane).click();
+    await expect($(lane)).toHaveAttribute("aria-pressed", "true");
     await scrollList("top");
-    expect((await shownRows()).every((shown) => shown.partition === 1)).toBe(true);
+    expect((await shownRows()).every((shown) => shown.partition === olderPartition)).toBe(true);
     // Narrowed, the gap's count would cover every partition, so it says only that there are more.
     expect((await footGap()).text).toContain("Older records");
     await showOlder();
     await scrollList("top");
     const older = await shownRows();
     expect(older.length).toBeGreaterThan(0);
-    expect(older.every((shown) => shown.partition === 1 && shown.seq <= olderThanWindow)).toBe(true);
+    expect(older.every((shown) => shown.partition === olderPartition && shown.seq <= olderThanWindow)).toBe(true);
     await $("#kafka-newest").click();
-    await $("[data-lane='orders/1']").click();
-    await expect($("[data-lane='orders/1']")).toHaveAttribute("aria-pressed", "false");
+    await $(lane).click();
+    await expect($(lane)).toHaveAttribute("aria-pressed", "false");
   });
 
   it("givenABrokerThatWantsALogin_whenTheWrongPasswordIsSent_thenThePaneSaysTheLoginWasRefused", async () => {

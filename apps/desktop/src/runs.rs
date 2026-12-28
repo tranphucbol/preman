@@ -7,14 +7,14 @@
 //! in one line of `main.rs`.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use preman_api::PremanError;
 use preman_runner::{AbortSignal, BodyStore, KeptPort, KeptQuestion, RunEventSink, StreamMessage, StreamPort};
-use protocol::run::{FailureStage, ResponseFailure};
-use protocol::{CatalogNode, CatalogNodeKind, EngineError, EnginePush, RunArgs, RunEvent, SseFrame};
+use protocol::run::{FailureStage, ResponseFailure, frames_over};
+use protocol::{CatalogNode, CatalogNodeKind, CatalogProtocol, EngineError, EnginePush, RunArgs, RunEvent, SseFrame};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 
@@ -31,6 +31,8 @@ const UNSTARTED_TOTAL: u64 = 1;
 const FIRST_ITERATION: u64 = 0;
 /// How long a message sent by hand waits for its run to open the stream.
 const STREAM_OPEN_WAIT: Duration = Duration::from_secs(10);
+/// How long a stream held open by hand has to end by itself once the window left its workspace.
+pub const LET_GO_GRACE: Duration = Duration::from_secs(5);
 
 /// Runs a selection. Everything it reports goes through `run`; it returns the run's warnings, or
 /// the error that ended it — which the shell reports as `run-done`'s error, after synthesising the
@@ -68,6 +70,8 @@ struct State {
     inbox: Mutex<Inbox>,
     /// Woken when `inbox` leaves `Waiting`.
     inbox_moved: Condvar,
+    /// A person holds its stream open, or will: a WebSocket from Connect on, a gRPC stream once open.
+    by_hand: AtomicBool,
     /// Where the answer to the run's open question goes; a dropped one is a no.
     kept: Mutex<Option<oneshot::Sender<bool>>>,
     /// What a cancel aborts: a real run's in-flight request, its waits and its scripts.
@@ -130,7 +134,10 @@ impl State {
         pending.frames.extend(frames);
         pending.dropped += dropped;
         pending.byte_length = byte_length;
-        let excess = pending.frames.len().saturating_sub(FRAME_BATCH_MAX);
+        let excess = frames_over(
+            pending.frames.iter().rev().map(|frame| frame.data.len()),
+            FRAME_BATCH_MAX,
+        );
         if excess > 0 {
             pending.frames.drain(..excess);
             pending.dropped += u64::try_from(excess).unwrap_or(u64::MAX);
@@ -256,6 +263,7 @@ struct Port(Arc<State>);
 
 impl StreamPort for Port {
     fn opened(&self, inbox: UnboundedSender<StreamMessage>) {
+        self.0.by_hand.store(true, Ordering::SeqCst);
         let mut held = lock(&self.0.inbox);
         // Ended before the stream opened: the sender is dropped here, which half-closes it.
         if matches!(*held, Inbox::Waiting) {
@@ -386,6 +394,9 @@ impl Runs {
     /// Starts `args` on its own thread and answers its id before the first event leaves.
     pub fn start(self: &Arc<Self>, args: RunArgs, node: Option<CatalogNode>) -> String {
         let run_id = format!("{RUN_ID_PREFIX}{}", self.next.fetch_add(1, Ordering::SeqCst));
+        let socket = node
+            .as_ref()
+            .is_some_and(|node| node.protocol == Some(CatalogProtocol::WebSocket));
         let state = Arc::new(State {
             run_id: run_id.clone(),
             gate: Mutex::new(Gate::default()),
@@ -395,6 +406,7 @@ impl Runs {
                 Inbox::Closed
             }),
             inbox_moved: Condvar::new(),
+            by_hand: AtomicBool::new(args.interactive && socket),
             kept: Mutex::new(None),
             signal: AbortSignal::new(),
             wake: Condvar::new(),
@@ -446,11 +458,16 @@ impl Runs {
 impl Runs {
     /// Sends `message` into `run_id`'s open stream and waits for the runner to check and queue
     /// it: a message that does not parse or encode fails here and the stream stays open.
-    pub fn send(&self, run_id: &str, message: String) -> Result<(), EngineError> {
+    pub fn send(&self, run_id: &str, message: String, format: Option<String>) -> Result<(), EngineError> {
         let (done, answer) = std::sync::mpsc::channel();
-        let sent = self
-            .inbox(run_id)
-            .is_some_and(|inbox| inbox.send(StreamMessage { text: message, done }).is_ok());
+        let sent = self.inbox(run_id).is_some_and(|inbox| {
+            let message = StreamMessage {
+                text: message,
+                format,
+                done,
+            };
+            inbox.send(message).is_ok()
+        });
         if !sent {
             return Err(no_open_stream(run_id));
         }
@@ -469,6 +486,25 @@ impl Runs {
         } else {
             Err(no_open_stream(run_id))
         }
+    }
+
+    /// Ends every stream a person holds open: the window left the workspace, so nobody sees them or
+    /// can end them. Each closes as by hand, and one the server still keeps open after `grace` is
+    /// cancelled. Every other run goes on to its end.
+    pub fn let_go(self: &Arc<Self>, grace: Duration) {
+        let held: Vec<Arc<State>> = lock(&self.active).values().cloned().collect();
+        for state in &held {
+            state.close_inbox();
+        }
+        let runs = Arc::clone(self);
+        std::thread::spawn(move || {
+            std::thread::sleep(grace);
+            for state in held {
+                if state.by_hand.load(Ordering::SeqCst) {
+                    runs.cancel(&state.run_id);
+                }
+            }
+        });
     }
 
     /// Answers the question `run_id` waits on: [`EnginePush::SqlKept`].
@@ -508,7 +544,7 @@ fn no_open_stream(run_id: &str) -> EngineError {
 mod tests {
     use std::sync::mpsc;
 
-    use protocol::run::EXIT_OK;
+    use protocol::run::{EXIT_OK, STREAM_MAX_BYTES};
 
     use super::*;
 
@@ -574,6 +610,7 @@ mod tests {
                     event: String::new(),
                     data: seq.to_string(),
                     id: String::new(),
+                    base64: false,
                 })
                 .collect(),
             dropped: 0,
@@ -665,6 +702,7 @@ mod tests {
                 total: 600,
                 duration_ms: 1.0,
                 cut_short: None,
+                close: None,
             });
             Ok(Vec::new())
         });
@@ -765,16 +803,92 @@ mod tests {
     }
 
     #[test]
+    fn given_frames_with_more_text_than_a_batch_takes_when_emitted_then_the_oldest_are_dropped_and_counted() {
+        let (runs, receiver) = runs(|run| {
+            let mut event = frames(run, "n", 1, 3);
+            if let RunEvent::ResponseFrames { frames, .. } = &mut event {
+                for frame in frames {
+                    frame.data = "x".repeat(STREAM_MAX_BYTES / 2);
+                }
+            }
+            run.emit(event);
+            Ok(Vec::new())
+        });
+        runs.start(RunArgs::new("n"), None);
+        let seen = until_done(&receiver);
+        let EnginePush::RunEvent {
+            event: RunEvent::ResponseFrames { frames, dropped, .. },
+        } = &seen[0]
+        else {
+            panic!("not frames");
+        };
+        assert_eq!(frames.iter().map(|frame| frame.seq).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(*dropped, 1);
+    }
+
+    #[test]
+    fn given_a_stream_held_by_hand_when_the_window_leaves_then_it_closes_as_by_hand() {
+        let (open, opened) = mpsc::channel::<()>();
+        let open = Mutex::new(open);
+        let (runs, receiver) = runs(move |run| {
+            let (inbox, mut typed) = tokio::sync::mpsc::unbounded_channel();
+            run.streams().expect("a port").opened(inbox);
+            let _ = lock(&open).send(());
+            while typed.blocking_recv().is_some() {}
+            Ok(vec!["closed".to_owned()])
+        });
+        let mut args = RunArgs::new("n");
+        args.interactive = true;
+        runs.start(args, None);
+        opened.recv_timeout(Duration::from_secs(5)).expect("the stream opens");
+
+        runs.let_go(LET_GO_GRACE);
+
+        let seen = until_done(&receiver);
+        assert!(matches!(&seen[0], EnginePush::RunDone { warnings, cancelled: false, .. } if warnings == &["closed"]));
+    }
+
+    #[test]
+    fn given_a_stream_its_server_keeps_open_when_the_window_leaves_then_only_that_run_is_cancelled() {
+        let (runs, receiver) = runs(|run| {
+            if run.args().node_id == "stream" {
+                let (inbox, _typed) = tokio::sync::mpsc::unbounded_channel();
+                run.streams().expect("a port").opened(inbox);
+                run.wait(Duration::from_secs(10));
+                return Ok(Vec::new());
+            }
+            let whole = run.wait(Duration::from_millis(500));
+            Ok(vec![format!("whole {whole}")])
+        });
+        for node_id in ["stream", "request"] {
+            let mut args = RunArgs::new(node_id);
+            args.interactive = true;
+            runs.start(args, None);
+        }
+        // Both have started once the first one's stream is there to be sent to.
+        let _ = runs.inbox("run-1");
+
+        runs.let_go(Duration::from_millis(50));
+
+        let first = until_done(&receiver);
+        let second = until_done(&receiver);
+        assert!(matches!(&first[0], EnginePush::RunDone { run_id, cancelled: true, .. } if run_id == "run-1"));
+        assert!(
+            matches!(&second[0], EnginePush::RunDone { warnings, cancelled: false, .. } if warnings == &["whole true"])
+        );
+    }
+
+    #[test]
     fn given_an_interactive_run_when_messages_are_sent_and_it_is_closed_then_each_was_checked() {
         let (runs, receiver) = runs(echo_inbox);
         let mut args = RunArgs::new("a");
         args.interactive = true;
         let run_id = runs.start(args, None);
 
-        assert_eq!(runs.send(&run_id, "one".to_owned()), Ok(()));
-        let refused = runs.send(&run_id, "bad".to_owned()).unwrap_err();
+        assert_eq!(runs.send(&run_id, "one".to_owned(), None), Ok(()));
+        let refused = runs.send(&run_id, "bad".to_owned(), None).unwrap_err();
         assert_eq!(refused.message, "bad message");
-        assert_eq!(runs.send(&run_id, "two".to_owned()), Ok(()));
+        assert_eq!(runs.send(&run_id, "two".to_owned(), None), Ok(()));
         assert_eq!(runs.close(&run_id), Ok(()));
 
         let seen = until_done(&receiver);
@@ -783,7 +897,7 @@ mod tests {
             "{seen:?}"
         );
         let gone = format!("run {run_id} has no open stream");
-        assert_eq!(runs.send(&run_id, "three".to_owned()).unwrap_err().message, gone);
+        assert_eq!(runs.send(&run_id, "three".to_owned(), None).unwrap_err().message, gone);
         assert_eq!(runs.close(&run_id).unwrap_err().message, gone);
     }
 
@@ -794,7 +908,7 @@ mod tests {
             Ok(Vec::new())
         });
         let run_id = runs.start(RunArgs::new("a"), None);
-        let refused = runs.send(&run_id, "one".to_owned()).unwrap_err();
+        let refused = runs.send(&run_id, "one".to_owned(), None).unwrap_err();
         assert_eq!(refused.message, format!("run {run_id} has no open stream"));
         until_done(&receiver);
     }

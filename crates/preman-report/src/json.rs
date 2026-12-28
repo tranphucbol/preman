@@ -2,7 +2,9 @@
 
 use preman_protobuf::json::parse;
 use preman_protobuf::jsval::js_number;
-use preman_runner::outcome::{KafkaRunOutcome, KafkaWritten, RedisRunOutcome, SqlRunOutcome};
+use preman_runner::outcome::{
+    KafkaRunOutcome, KafkaWritten, RedisRunOutcome, SqlRunOutcome, WebSocketRunOutcome,
+};
 use preman_runner::{GroupRunItem, GroupRunOutcome, GrpcRunOutcome, HttpRunOutcome, RunOutcome};
 use preman_scripts::tests::{TestSummary, count_tests};
 use preman_workspace::files::ScriptOrigin;
@@ -81,6 +83,11 @@ fn common(outcome: &RunOutcome) -> Map<String, Value> {
         RunOutcome::Redis(redis) => {
             json!({ "connection": redis.connection, "url": redis.url })
         }
+        RunOutcome::WebSocket(socket) => json!({
+            "origin": socket.target.origin,
+            "tls": socket.target.tls,
+            "source": socket.target.source,
+        }),
     };
     let console: Vec<Value> = report
         .console_lines
@@ -216,6 +223,59 @@ fn redis_fields(outcome: &RedisRunOutcome, out: &mut Map<String, Value>) {
     );
 }
 
+/// A WebSocket run: the handshake, then its messages and how the connection ended (record 152).
+fn websocket_fields(outcome: &WebSocketRunOutcome, out: &mut Map<String, Value>) {
+    let handshake = &outcome.handshake;
+    out.insert("url".into(), handshake.url.clone().into());
+    out.insert("finalUrl".into(), handshake.final_url.clone().into());
+    out.insert(
+        "request_headers".into(),
+        string_map(&handshake.request_headers),
+    );
+    out.insert("ok".into(), outcome.failure.is_none().into());
+    out.insert(
+        "failure".into(),
+        outcome.failure.as_ref().map_or(
+            Value::Null,
+            |failure| json!({ "message": failure.message, "details": failure.details }),
+        ),
+    );
+    out.insert(
+        "status".into(),
+        json!({ "code": handshake.status_code, "name": handshake.status_message, "message": handshake.message }),
+    );
+    out.insert("durationMs".into(), duration(outcome.duration_ms));
+    out.insert(
+        "webSocketProtocol".into(),
+        optional(outcome.protocol.as_deref()),
+    );
+    let messages = outcome
+        .kept
+        .iter()
+        .map(|message| {
+            json!({ "data": message.data, "type": message.kind(), "timestamp": js_number(message.at) })
+        })
+        .collect();
+    out.insert("messages".into(), Value::Array(messages));
+    out.insert("sent".into(), outcome.sent.into());
+    out.insert("received".into(), outcome.received.into());
+    out.insert("leftOut".into(), outcome.left_out.into());
+    out.insert(
+        "close".into(),
+        outcome.close.as_ref().map_or(
+            Value::Null,
+            |close| json!({ "code": close.code, "reason": close.reason, "endedBy": close.ended_by }),
+        ),
+    );
+    out.insert("responseHeaders".into(), string_map(&handshake.headers));
+    // Only a server that refused has a body: once the connection opens there are messages.
+    if outcome.close.is_none() && !handshake.body.is_empty() {
+        let body =
+            parse_body(&handshake.body).unwrap_or_else(|| Value::String(handshake.body.clone()));
+        out.insert("response".into(), body);
+    }
+}
+
 fn kafka_fields(outcome: &KafkaRunOutcome, out: &mut Map<String, Value>) {
     out.insert("ok".into(), outcome.failure.is_none().into());
     out.insert(
@@ -304,6 +364,7 @@ pub fn to_json_report(outcome: &RunOutcome) -> Value {
         RunOutcome::Kafka(kafka) => kafka_fields(kafka, &mut out),
         RunOutcome::Sql(sql) => sql_fields(sql, &mut out),
         RunOutcome::Redis(redis) => redis_fields(redis, &mut out),
+        RunOutcome::WebSocket(socket) => websocket_fields(socket, &mut out),
     }
     Value::Object(out)
 }

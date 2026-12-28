@@ -14,8 +14,9 @@ use dioxus::prelude::*;
 use futures_channel::oneshot;
 use protocol::flow::{KindDescriptor, PacketId};
 use protocol::{
-    EngineCall, EngineError, EnginePush, FieldEdit, Intent, MethodChoice, MutateOp, MutateResult, NodeDocument,
-    RequestDraft, RequestKind, RunEvent, SchemaDescription, SnapshotEnvironment,
+    CatalogProtocol, EditedMessage, EngineCall, EngineError, EnginePush, FieldEdit, Intent, MessageEdit, MethodChoice,
+    MutateOp, MutateResult, NodeDocument, RequestDraft, RequestKind, RunEvent, SavedMessageList, SchemaDescription,
+    SnapshotEnvironment,
 };
 use serde_json::Value;
 
@@ -27,9 +28,10 @@ use crate::model::command::draft_of;
 use crate::model::destination::Destination;
 use crate::model::flow::packet::Kept;
 use crate::model::flow::run::Runs as FlowRuns;
+use crate::model::messages::{Composer, is_message_file};
 use crate::model::order::plan_duplicate;
-use crate::model::request::{edit, field, lacks_method, node_lacks_method, read_text, steps};
-use crate::model::runs::Runs;
+use crate::model::request::{edit, field, is_websocket, lacks_method, node_lacks_method, read_text, steps};
+use crate::model::runs::{Connection, Runs};
 use crate::workspace::WorkspaceStore;
 
 /// When the last response body reached the page, for the e2e budget on opening one.
@@ -149,6 +151,10 @@ pub struct Failure {
     /// is off screen (record 097).
     pub request: Option<String>,
 }
+
+const DRAFT_BEFORE_MESSAGES: &str = "This request shows an agent's draft, so its messages were left as they are.";
+const DRAFT_FIRST_HINT: &str = "Save or discard the draft first.";
+const DRAFT_BEFORE_MOVE: &str = "shows an agent's draft and has an unsaved message, so nothing was renamed or moved.";
 
 /// A banner a later success of the same kind takes down: a proto that failed to load and was
 /// then fixed should not go on saying it failed.
@@ -525,7 +531,8 @@ impl SessionStore {
                 }
                 None => None,
             };
-            if draft.is_none() && !commit_and_save(self, workspace, &node_id).await {
+            // A message is sent as it shows, so its own file need not be written first.
+            if draft.is_none() && !commit_document(self, workspace, &node_id).await {
                 self.runs.write().drop_send(&node_id);
                 return;
             }
@@ -596,14 +603,74 @@ impl SessionStore {
             let Some(data) = workspace.tabs.peek().get(&node_id).and_then(|tab| tab.data()) else {
                 return;
             };
-            let message = read_text(&data, field::MESSAGE);
-            match bridge::engine::<Value>(EngineCall::StreamSend { run_id, message }).await {
+            let (message, format) = if is_websocket(&data) {
+                let Some(shown) = workspace.tabs.peek().get(&node_id).map(|tab| tab.messages.shown()) else {
+                    return;
+                };
+                (shown.content, Some(shown.content_type))
+            } else {
+                (read_text(&data, field::MESSAGE), None)
+            };
+            match bridge::engine::<Value>(EngineCall::StreamSend {
+                run_id,
+                message,
+                format,
+            })
+            .await
+            {
                 Ok(_) => self.settle(FailureSource::StreamMessage),
                 Err(error) => {
                     let mut failure = Failure::from(error);
                     failure.source = Some(FailureSource::StreamMessage);
                     self.fail_on(&node_id, failure);
                 }
+            }
+        });
+    }
+
+    /// Cmd+Enter: connects a WebSocket that is not connected, and sends its message once it is.
+    pub fn send_shown(self, workspace: WorkspaceStore, node_id: &str) {
+        let websocket = workspace
+            .tree
+            .peek()
+            .get(node_id)
+            .is_some_and(|node| node.protocol == Some(CatalogProtocol::WebSocket));
+        let connection = self.runs.peek().connection_for(node_id);
+        match connection {
+            Connection::Open(run_id) if websocket => self.stream_send(workspace, node_id, &run_id),
+            Connection::Starting | Connection::Connecting(_) | Connection::Ending(_) if websocket => {}
+            _ => self.send_from_editor(workspace, node_id),
+        }
+    }
+
+    /// An agent's draft reaches the collection only when the reader saves it (record 100), and a
+    /// change to the messages would write it along. True when `node_id` shows one, which it says.
+    pub fn refuses_message_edit(self, workspace: WorkspaceStore, node_id: &str) -> bool {
+        let drafted = workspace.draft(node_id).is_some();
+        if drafted {
+            self.fail_on(
+                node_id,
+                Failure {
+                    message: DRAFT_BEFORE_MESSAGES.to_owned(),
+                    details: vec![DRAFT_FIRST_HINT.to_owned()],
+                    source: None,
+                    request: None,
+                },
+            );
+        }
+        drafted
+    }
+
+    /// One change to a WebSocket request's saved messages. The engine writes the request too, so
+    /// what is unsaved in it goes first, as before a Send.
+    pub fn edit_message(self, workspace: WorkspaceStore, node_id: &str, edit: MessageEdit) {
+        if self.refuses_message_edit(workspace, node_id) {
+            return;
+        }
+        let node_id = node_id.to_owned();
+        spawn_forever(async move {
+            if commit_document(self, workspace, &node_id).await {
+                write_message(self, workspace, &node_id, None, edit).await;
             }
         });
     }
@@ -625,6 +692,53 @@ impl SessionStore {
         spawn_forever(async move {
             self.mutated(op).await;
         });
+    }
+
+    /// A rename or a move of a request or a group. An open request with an unsaved message goes
+    /// along, and its connection with it.
+    pub fn relocate(self, workspace: WorkspaceStore, ops: Vec<MutateOp>) {
+        let from = ops.iter().find_map(|op| match op {
+            MutateOp::Rename { target_id, .. } | MutateOp::Move { target_id, .. } => Some(target_id.clone()),
+            _ => None,
+        });
+        spawn_forever(async move {
+            editor::flush();
+            dom::sleep(0).await;
+            let held = from.as_deref().and_then(|from| {
+                let tabs = workspace.tabs.peek();
+                let tab = tabs.held_by_draft(from, |id| workspace.draft(id).is_some())?;
+                Some(tab.title.clone())
+            });
+            if let Some(title) = held {
+                self.fail(Failure {
+                    message: format!("{title} {DRAFT_BEFORE_MOVE}"),
+                    details: vec![DRAFT_FIRST_HINT.to_owned()],
+                    source: None,
+                    request: None,
+                });
+                return;
+            }
+            match (from, apply(ops).await) {
+                (Some(from), Ok(Some(to))) => {
+                    // What was typed meanwhile is still under the old id.
+                    editor::flush();
+                    dom::sleep(0).await;
+                    self.follow_messages(workspace, &from, &to);
+                }
+                (_, Ok(_)) => {}
+                (_, Err(error)) => self.fail(error),
+            }
+        });
+    }
+
+    fn follow_messages(mut self, workspace: WorkspaceStore, from: &str, to: &str) {
+        let mut moved = workspace.tabs.peek().moved_with_messages(from, to);
+        // An agent's draft that came meanwhile is kept under the old id, and its tab with it.
+        moved.retain(|pair| workspace.draft(&pair.from).is_none());
+        for pair in &moved {
+            self.runs.write().rekey(&pair.from, &pair.to);
+        }
+        workspace.moved(&moved);
     }
 
     /// One mutation, its refusal on the failure banner; whether it was carried out.
@@ -862,7 +976,11 @@ impl SessionStore {
     pub fn save_draft(self, workspace: WorkspaceStore, node_id: &str) {
         let node_id = node_id.to_owned();
         spawn_forever(async move {
-            let open = workspace.tabs.peek().get(&node_id).is_some_and(|tab| tab.dirty());
+            let open = workspace
+                .tabs
+                .peek()
+                .get(&node_id)
+                .is_some_and(|tab| tab.document_dirty());
             if open {
                 commit_and_save(self, workspace, &node_id).await;
                 return;
@@ -900,7 +1018,8 @@ impl SessionStore {
             if item.is_new() {
                 workspace.close(&node_id);
             } else if tabs.peek().get(&node_id).is_some() {
-                tabs.write().discard(&node_id);
+                // The document alone: a message typed here is the reader's, not the draft's.
+                tabs.write().saved(&node_id, None);
                 load(workspace, node_id);
             }
         });
@@ -912,9 +1031,17 @@ impl SessionStore {
 /// only fail, and its error would paint over the banner written for exactly this.
 fn external_change(workspace: WorkspaceStore, node_ids: &[String]) {
     let mut tabs = workspace.tabs;
+    // A message file is no node. Which request it belongs to is the engine's to say, so each open
+    // one reads its folder again.
+    if node_ids.iter().any(|id| is_message_file(id)) {
+        let open = tabs.peek().message_readers(None);
+        for node_id in open {
+            load_messages(workspace, node_id);
+        }
+    }
     for node_id in node_ids {
         let dirty = match tabs.peek().get(node_id) {
-            Some(tab) => tab.dirty(),
+            Some(tab) => tab.document_dirty(),
             None => continue,
         };
         if workspace.tree.peek().get(node_id).is_none() {
@@ -927,11 +1054,13 @@ fn external_change(workspace: WorkspaceStore, node_ids: &[String]) {
     }
 }
 
-/// The conflict banner's Take theirs: drop the draft and read what is on disk.
+/// The conflict banner's Take theirs: drop what changed on disk and read it there.
 pub fn take_theirs(workspace: WorkspaceStore, node_id: &str) {
     let mut tabs = workspace.tabs;
-    tabs.write().discard(node_id);
-    load(workspace, node_id.to_owned());
+    let document = tabs.write().take_theirs(node_id);
+    if document {
+        load(workspace, node_id.to_owned());
+    }
 }
 
 /// `openNode`: select it, open its tab, and read it when the tab is new.
@@ -953,7 +1082,15 @@ pub(crate) fn load(workspace: WorkspaceStore, node_id: String) {
         match answer {
             Ok(document) => {
                 let mut tabs = tabs.write();
+                // A YAML draft that moved with its request was typed over the text of before.
+                let behind = tabs.get(&node_id).is_some_and(|tab| {
+                    tab.text.as_ref().is_some_and(|draft| *draft != document.text)
+                        && tab.saved.as_ref().is_some_and(|was| was.text != document.text)
+                });
                 tabs.loaded(document);
+                if behind {
+                    tabs.conflict(&node_id);
+                }
                 // An agent's draft shows over the file as unsaved work: Save writes it, the file
                 // stays as it was until then (record 100).
                 if let Some(item) = workspace.draft(&node_id)
@@ -962,10 +1099,134 @@ pub(crate) fn load(workspace: WorkspaceStore, node_id: String) {
                     tabs.set_text(&node_id, item.text.clone());
                     tabs.mark_agent(&node_id, crate::agent_window::draft_author(&item), false, true);
                 }
+                drop(tabs);
+                load_messages(workspace, node_id);
             }
             Err(error) => tabs.write().failed(&node_id, error),
         }
     });
+}
+
+/// A WebSocket request's saved messages, read beside it. Any other tab has none to read.
+fn load_messages(workspace: WorkspaceStore, node_id: String) {
+    let websocket = workspace
+        .tabs
+        .peek()
+        .get(&node_id)
+        .and_then(|tab| tab.data())
+        .is_some_and(|data| is_websocket(&data));
+    if !websocket {
+        return;
+    }
+    spawn_forever(async move {
+        let mut tabs = workspace.tabs;
+        loop {
+            let Some(reading) = tabs.write().update_messages(&node_id, Composer::reading) else {
+                return;
+            };
+            let list = bridge::engine::<SavedMessageList>(EngineCall::Messages {
+                node_id: node_id.clone(),
+            })
+            .await
+            .unwrap_or_else(|error| SavedMessageList {
+                messages: Vec::new(),
+                problems: vec![error.message],
+            });
+            // What was typed a moment ago is unsaved text too, or the answer would take its place.
+            editor::flush();
+            dom::sleep(0).await;
+            let again = tabs
+                .write()
+                .update_messages(&node_id, |composer| composer.answered(reading, list));
+            if again != Some(true) {
+                return;
+            }
+        }
+    });
+}
+
+/// Writes one message and shows what was written. `draft` is the unsaved message `edit` saves, by
+/// its file; the outer `None` is an edit that saves no draft.
+async fn write_message(
+    session: SessionStore,
+    workspace: WorkspaceStore,
+    node_id: &str,
+    draft: Option<Option<String>>,
+    edit: MessageEdit,
+) -> bool {
+    let answer = bridge::engine::<EditedMessage>(EngineCall::EditMessage {
+        node_id: node_id.to_owned(),
+        edit: edit.clone(),
+    })
+    .await;
+    let edited = match answer {
+        Ok(edited) => edited,
+        Err(error) => {
+            session.fail_on(node_id, error);
+            return false;
+        }
+    };
+    // What was typed while the engine wrote is still in the editor, which may go with this answer.
+    editor::flush();
+    dom::sleep(0).await;
+    let mut tabs = workspace.tabs;
+    let mut tabs = tabs.write();
+    tabs.loaded(edited.document);
+    tabs.update_messages(node_id, |composer| match (edit, edited.message) {
+        (MessageEdit::Rename { file, .. }, Some(message)) => composer.renamed(&file, message),
+        (MessageEdit::Delete { file }, _) => composer.deleted(Some(&file)),
+        (
+            MessageEdit::Save {
+                content_type, content, ..
+            }
+            | MessageEdit::Create {
+                content_type, content, ..
+            },
+            Some(message),
+        ) => match draft {
+            Some(file) => composer.written(file.as_deref(), &content_type, &content, message),
+            None => composer.added(message),
+        },
+        (_, None) => {}
+    });
+    let others = tabs.message_readers(Some(node_id));
+    drop(tabs);
+    for other in others {
+        load_messages(workspace, other);
+    }
+    true
+}
+
+/// Save's second half: each unsaved message into its own file, and a new one into a new file.
+async fn save_messages(session: SessionStore, workspace: WorkspaceStore, node_id: &str) -> bool {
+    let composer = || workspace.tabs.peek().get(node_id).map(|tab| tab.messages.clone());
+    let unsaved = composer().map(|composer| composer.unsaved()).unwrap_or_default();
+    for file in unsaved.into_iter().map(|draft| draft.file) {
+        // As it reads now: it may have been typed on while the one before it was written.
+        let Some((draft, saved)) = composer().and_then(|composer| {
+            let draft = composer.unsaved_of(file.as_deref())?;
+            let saved = composer.is_saved(&draft);
+            Some((draft, saved))
+        }) else {
+            continue;
+        };
+        let edit = match draft.file.clone().filter(|_| saved) {
+            Some(file) => MessageEdit::Save {
+                file,
+                content_type: draft.content_type,
+                content: draft.content,
+            },
+            None => MessageEdit::Create {
+                name: draft.name,
+                content_type: draft.content_type,
+                content: draft.content,
+            },
+        };
+        if !write_message(session, workspace, node_id, Some(draft.file), edit).await {
+            return false;
+        }
+    }
+    true
 }
 
 /// Parses each tab's YAML draft the form panes cannot show yet, so a draft typed on the YAML tab
@@ -1016,13 +1277,18 @@ fn lacks_method_to_send(workspace: WorkspaceStore, node_id: &str) -> bool {
     }
 }
 
+/// Everything the tab holds unsaved: the document, then a WebSocket request's messages.
+pub(crate) async fn commit_and_save(session: SessionStore, workspace: WorkspaceStore, node_id: &str) -> bool {
+    commit_document(session, workspace, node_id).await && save_messages(session, workspace, node_id).await
+}
+
 /// The focused editor commits first, so what is written includes the last keystroke. Its commit
 /// reaches the tab from a task, so one turn of the event loop passes before the tab is read.
 ///
 /// The real engine answers with the file as re-read, the new baseline. The stub writes no files
 /// (ADR-030) and answers nothing, so the baseline is then the draft as projected, which is what
 /// the engine's re-read would return. `false` when the engine refused: the draft stays.
-pub(crate) async fn commit_and_save(session: SessionStore, workspace: WorkspaceStore, node_id: &str) -> bool {
+async fn commit_document(session: SessionStore, workspace: WorkspaceStore, node_id: &str) -> bool {
     editor::flush();
     dom::sleep(0).await;
     let Some(tab) = workspace.tabs.peek().get(node_id).cloned() else {
@@ -1035,7 +1301,7 @@ pub(crate) async fn commit_and_save(session: SessionStore, workspace: WorkspaceS
         }
         return crate::connections::save(session, workspace, node_id).await;
     }
-    if !tab.dirty() {
+    if !tab.document_dirty() {
         return true;
     }
     let projected = tab.saved.as_ref().map(|saved| NodeDocument {
@@ -1053,6 +1319,8 @@ pub(crate) async fn commit_and_save(session: SessionStore, workspace: WorkspaceS
     match written {
         Ok(document) => {
             tabs.write().saved(node_id, document.or(projected));
+            // The file may name another folder of messages now.
+            load_messages(workspace, node_id.to_owned());
             true
         }
         Err(error) => {

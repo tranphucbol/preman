@@ -89,6 +89,8 @@ mod token_box;
 mod update;
 mod variables_pane;
 mod virtual_rows;
+mod websocket_editor;
+mod websocket_view;
 mod window_bar;
 mod workspace;
 

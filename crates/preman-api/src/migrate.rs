@@ -7,7 +7,7 @@
 
 use indexmap::IndexMap;
 use preman_errors::{Exit, PremanError};
-use preman_postman::convert::{SkippedItem, plan_workspace};
+use preman_postman::convert::{MessagesLeft, SkippedItem, plan_workspace};
 use preman_postman::fetch::{fetch_cloud_workspace, fetch_workspace_list};
 use preman_postman::model::CloudWorkspace;
 use preman_postman::progress::{
@@ -36,6 +36,12 @@ pub struct MigrationOutcome {
     pub counts: IndexMap<String, usize>,
     #[serde(serialize_with = "skipped_items")]
     pub skipped: Vec<SkippedItem>,
+    /// The WebSocket requests whose saved messages stay in Postman.
+    #[serde(
+        serialize_with = "messages_left",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub messages_left: Vec<MessagesLeft>,
     /// Every path the plan holds, relative and posix.
     pub files: Vec<String>,
 }
@@ -79,6 +85,23 @@ fn skipped_items<S: Serializer>(
             let mut item = s.serialize_struct("SkippedItem", 2)?;
             item.serialize_field("path", &self.0.path)?;
             item.serialize_field("kind", &self.0.kind)?;
+            item.end()
+        }
+    }
+    serializer.collect_seq(items.iter().map(Item))
+}
+
+/// `count` is `null` when Postman did not say how many there are.
+fn messages_left<S: Serializer>(
+    items: &[MessagesLeft],
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    struct Item<'a>(&'a MessagesLeft);
+    impl Serialize for Item<'_> {
+        fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+            let mut item = s.serialize_struct("MessagesLeft", 2)?;
+            item.serialize_field("path", &self.0.path)?;
+            item.serialize_field("count", &self.0.count)?;
             item.end()
         }
     }
@@ -206,6 +229,7 @@ async fn migrate_with(
         dry_run: args.dry_run,
         counts: plan.counts.into_iter().collect(),
         skipped: plan.skipped,
+        messages_left: plan.messages_left,
         files: plan
             .files
             .into_iter()

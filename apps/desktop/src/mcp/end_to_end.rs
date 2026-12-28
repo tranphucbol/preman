@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-use protocol::history::{FlowRunQuery, FlowRunRow, HistoryAgent, HistoryVia};
+use protocol::history::{FlowRunQuery, FlowRunRow, HistoryAgent, HistoryEntry, HistoryQuery, HistoryRow, HistoryVia};
 use protocol::mcp::{MCP_CLIENT_HEADER, McpActivity, McpOutcome, McpSettings, McpState, McpUiAnswer, McpUiRequest};
 use serde_json::{Value, json};
 
@@ -24,7 +24,9 @@ pub(super) struct Fixture {
     changed: Mutex<Vec<String>>,
     activity: Mutex<Vec<McpActivity>>,
     attributed: Mutex<Vec<(String, HistoryAgent)>>,
-    flow_run_rows: Mutex<Vec<FlowRunRow>>,
+    pub(super) flow_run_rows: Mutex<Vec<FlowRunRow>>,
+    /// What the history holds, each entry with its body.
+    pub(super) history: Mutex<Vec<(HistoryEntry, String)>>,
     /// The unsaved text the window's tabs hold; without one there is no window.
     pub(super) tab_text: Mutex<Option<String>>,
 }
@@ -73,9 +75,40 @@ impl Backend for Arc<Fixture> {
         Ok(rows)
     }
 
+    fn history(&self, _query: &HistoryQuery) -> Result<Vec<HistoryRow>, String> {
+        let kept = self.history.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(kept.iter().map(|(entry, _)| entry.row.clone()).collect())
+    }
+
+    fn history_entry(&self, id: i64) -> Result<Option<HistoryEntry>, String> {
+        let kept = self.history.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(kept
+            .iter()
+            .find(|(entry, _)| entry.row.id == id)
+            .map(|(entry, _)| entry.clone()))
+    }
+
+    fn history_body(&self, id: i64, _length: u64) -> Option<String> {
+        let kept = self.history.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.iter()
+            .find(|(entry, _)| entry.row.id == id)
+            .map(|(_, body)| body.clone())
+    }
+
     fn window(&self, request: McpUiRequest) -> Option<McpUiAnswer> {
-        let text = self.tab_text.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
-        matches!(request, McpUiRequest::Read { .. }).then(|| McpUiAnswer::Done {
+        let mut held = self.tab_text.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut text = held.clone()?;
+        match request {
+            McpUiRequest::Read { .. } | McpUiRequest::Open { .. } => {}
+            McpUiRequest::Edit { edits, .. } => {
+                for edit in edits {
+                    text = text.replacen(&edit.old_text, &edit.new_text, 1);
+                }
+                *held = Some(text.clone());
+            }
+            _ => return None,
+        }
+        Some(McpUiAnswer::Done {
             data: json!({ "dirty": true, "text": text }),
         })
     }
@@ -108,6 +141,17 @@ impl Backend for Arc<Fixture> {
     }
 }
 
+impl Fixture {
+    /// The text of each draft an agent left.
+    pub(super) fn drafts(&self) -> Vec<String> {
+        self.scratch
+            .list(&self.root)
+            .into_iter()
+            .map(|item| item.text)
+            .collect()
+    }
+}
+
 pub(super) struct Serving {
     _dir: tempfile::TempDir,
     _profile: tempfile::TempDir,
@@ -126,7 +170,7 @@ pub(super) fn http_fixture() -> (tempfile::TempDir, String) {
     fixture_named("http-ws")
 }
 
-fn fixture_named(name: &str) -> (tempfile::TempDir, String) {
+pub(super) fn fixture_named(name: &str) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures")
@@ -147,6 +191,7 @@ pub(super) fn serving_in(allow_edit: bool, (dir, root): (tempfile::TempDir, Stri
         activity: Mutex::new(Vec::new()),
         attributed: Mutex::new(Vec::new()),
         flow_run_rows: Mutex::new(Vec::new()),
+        history: Mutex::new(Vec::new()),
         tab_text: Mutex::new(None),
     });
     let mcp = Mcp::new(Box::new(Arc::clone(&fixture)), TOKEN.to_owned());
@@ -212,9 +257,12 @@ impl Serving {
 
     /// A tool's answer: its text parsed, and whether it was an error.
     pub(super) fn tool(&self, name: &str, arguments: Value) -> (Value, bool) {
-        let answer = self.rpc("tools/call", json!({ "name": name, "arguments": arguments }));
+        let call = json!({ "name": name, "arguments": arguments });
+        let answer = self.rpc("tools/call", call.clone());
         let result = &answer["result"];
         let text = result["content"][0]["text"].as_str().unwrap_or_default();
+        // `--nocapture` then shows what an agent reads.
+        println!("agent: {call}\n{text}\n");
         let value = serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()));
         (value, result["isError"].as_bool().unwrap_or(false))
     }
@@ -945,7 +993,7 @@ fn given_runs_allowed_when_tools_are_listed_then_the_flow_tools_are_there() {
 }
 
 /// Sends one raw HTTP/1.1 call and answers its status line.
-fn send(address: &str, raw: &str) -> String {
+pub(super) fn send(address: &str, raw: &str) -> String {
     use std::io::{Read, Write};
     let mut stream = std::net::TcpStream::connect(address).unwrap();
     stream.write_all(raw.as_bytes()).unwrap();

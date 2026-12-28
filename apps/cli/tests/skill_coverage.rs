@@ -26,7 +26,7 @@ const LEFT_OUT: [(&str, &str); 3] = [
 ];
 
 /// The page of the skill that covers each page of the guide, or why none does.
-const GUIDE: [(&str, Result<&str, &str>); 16] = [
+const GUIDE: [(&str, Result<&str, &str>); 17] = [
     ("cli", Ok("running")),
     ("connections", Ok("connections")),
     ("desktop", Err("for a person at the window")),
@@ -43,6 +43,7 @@ const GUIDE: [(&str, Result<&str, &str>); 16] = [
     ("redis", Ok("redis")),
     ("skill", Err("how to install the skill itself")),
     ("sql", Ok("sql")),
+    ("websocket", Ok("websocket")),
 ];
 
 /// The words after `  preman ` on a usage line, up to the first that is not a plain word.

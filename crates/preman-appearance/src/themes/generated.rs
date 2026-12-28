@@ -39,6 +39,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#ffb900"), // method-kafka
             B("#b8d86b"), // method-sql
             B("#ec7fc0"), // method-redis
+            B("#00e6c7"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -135,6 +136,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#973c00"), // method-kafka
             B("#4a5c00"), // method-sql
             B("#b01e6b"), // method-redis
+            B("#0a4a45"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -231,6 +233,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#bdaa2a"), // method-kafka
             B("#bed768"), // method-sql
             B("#ec7fc0"), // method-redis
+            B("#35a693"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -327,6 +330,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#765200"), // method-kafka
             B("#198000"), // method-sql
             B("#b01e6b"), // method-redis
+            B("#0a4a45"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -423,6 +427,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#f2a56b"), // method-kafka
             B("#b8d86b"), // method-sql
             B("#ec7fc0"), // method-redis
+            B("#43a687"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -519,6 +524,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#b1540f"), // method-kafka
             B("#5a7654"), // method-sql
             B("#b01e6b"), // method-redis
+            B("#0a4a45"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -615,6 +621,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#f2a56b"), // method-kafka
             B("#71c197"), // method-sql
             B("#da6f93"), // method-redis
+            B("#35a693"), // method-websocket
         ],
         brands: [
             B("#5585aa"), // brand-mysql
@@ -711,6 +718,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#745000"), // method-kafka
             B("#5f714c"), // method-sql
             B("#b01e6b"), // method-redis
+            B("#0a4a45"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -807,6 +815,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#ffcb1d"), // method-kafka
             B("#b8d86b"), // method-sql
             B("#ff79c6"), // method-redis
+            B("#35a693"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -903,6 +912,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#894300"), // method-kafka
             B("#717000"), // method-sql
             B("#8a6074"), // method-redis
+            B("#0a4a45"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -999,6 +1009,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#df6400"), // method-kafka
             B("#799300"), // method-sql
             B("#ec7fc0"), // method-redis
+            B("#35a693"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -1095,6 +1106,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#764b44"), // method-kafka
             B("#607300"), // method-sql
             B("#b01e6b"), // method-redis
+            B("#005037"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -1191,6 +1203,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#ac7b3d"), // method-kafka
             B("#ce9b47"), // method-sql
             B("#ec7fc0"), // method-redis
+            B("#35a693"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -1287,6 +1300,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#9b3910"), // method-kafka
             B("#8e6900"), // method-sql
             B("#b81941"), // method-redis
+            B("#0a4a45"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -1383,6 +1397,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#f2a56b"), // method-kafka
             B("#c0a55a"), // method-sql
             B("#e382d0"), // method-redis
+            B("#00ad95"), // method-websocket
         ],
         brands: [
             B("#5f8cad"), // brand-mysql
@@ -1479,6 +1494,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#915824"), // method-kafka
             B("#455900"), // method-sql
             B("#b82e68"), // method-redis
+            B("#0a4a45"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -1575,6 +1591,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#cf8e6d"), // method-kafka
             B("#b8d86b"), // method-sql
             B("#ec7fc0"), // method-redis
+            B("#00b39b"), // method-websocket
         ],
         brands: [
             B("#4c7fa5"), // brand-mysql
@@ -1671,6 +1688,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#825000"), // method-kafka
             B("#6c7600"), // method-sql
             B("#b01e6b"), // method-redis
+            B("#0a4a45"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -1767,6 +1785,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#ff9b88"), // method-kafka
             B("#acc91f"), // method-sql
             B("#ec7fc0"), // method-redis
+            B("#35a693"), // method-websocket
         ],
         brands: [
             B("#4c7fa4"), // brand-mysql
@@ -1863,6 +1882,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#a11800"), // method-kafka
             B("#2e5c24"), // method-sql
             B("#b01e6b"), // method-redis
+            B("#0a4a45"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -1959,6 +1979,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#f2a56b"), // method-kafka
             B("#b8d86b"), // method-sql
             B("#ec7fc0"), // method-redis
+            B("#35a693"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -2055,6 +2076,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#b15511"), // method-kafka
             B("#5b7912"), // method-sql
             B("#b01e6b"), // method-redis
+            B("#00524e"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -2151,6 +2173,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#f2a56b"), // method-kafka
             B("#b8d86b"), // method-sql
             B("#ec7fc0"), // method-redis
+            B("#2aa59f"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -2247,6 +2270,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#b15511"), // method-kafka
             B("#517b09"), // method-sql
             B("#b01e6b"), // method-redis
+            B("#0f4d4a"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -2343,6 +2367,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#d1a963"), // method-kafka
             B("#9ece6a"), // method-sql
             B("#dd65ba"), // method-redis
+            B("#35a693"), // method-websocket
         ],
         brands: [
             B("#4d7fa5"), // brand-mysql
@@ -2439,6 +2464,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#6f5400"), // method-kafka
             B("#467666"), // method-sql
             B("#bc3a83"), // method-redis
+            B("#0a4a45"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -2535,6 +2561,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#f78c6c"), // method-kafka
             B("#ffd64f"), // method-sql
             B("#ec7fc0"), // method-redis
+            B("#35a693"), // method-websocket
         ],
         brands: [
             B("#4c7ea5"), // brand-mysql
@@ -2631,6 +2658,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#7f6944"), // method-kafka
             B("#5d7500"), // method-sql
             B("#853880"), // method-redis
+            B("#0a4a45"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -2727,6 +2755,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#eac196"), // method-kafka
             B("#c3c54f"), // method-sql
             B("#ec7fc0"), // method-redis
+            B("#35a693"), // method-websocket
         ],
         brands: [
             B("#4c7fa5"), // brand-mysql
@@ -2823,6 +2852,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#9b5600"), // method-kafka
             B("#557011"), // method-sql
             B("#b01e6b"), // method-redis
+            B("#004e2e"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -2919,6 +2949,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#e89c62"), // method-kafka
             B("#adcb21"), // method-sql
             B("#ec7fc0"), // method-redis
+            B("#35a693"), // method-websocket
         ],
         brands: [
             B("#4c7fa5"), // brand-mysql
@@ -3015,6 +3046,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#726f00"), // method-kafka
             B("#147d00"), // method-sql
             B("#b01e6b"), // method-redis
+            B("#0a4a45"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -3111,6 +3143,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#bba055"), // method-kafka
             B("#6acb82"), // method-sql
             B("#ec7fc0"), // method-redis
+            B("#00b990"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -3207,6 +3240,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#9f3e00"), // method-kafka
             B("#43796f"), // method-sql
             B("#a81b5b"), // method-redis
+            B("#0a4a45"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -3303,6 +3337,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#f2a56b"), // method-kafka
             B("#49ab64"), // method-sql
             B("#db589e"), // method-redis
+            B("#53baa8"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -3399,6 +3434,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#ad5109"), // method-kafka
             B("#396200"), // method-sql
             B("#a41558"), // method-redis
+            B("#0a4a45"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -3495,6 +3531,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#ff8b58"), // method-kafka
             B("#a8bd95"), // method-sql
             B("#e183c4"), // method-redis
+            B("#35a693"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -3591,6 +3628,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#704200"), // method-kafka
             B("#007000"), // method-sql
             B("#a9247e"), // method-redis
+            B("#0a4a45"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -3687,6 +3725,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#ffa694"), // method-kafka
             B("#afce61"), // method-sql
             B("#ec7fc0"), // method-redis
+            B("#d8ffff"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -3783,6 +3822,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#896e00"), // method-kafka
             B("#527d0d"), // method-sql
             B("#b01e6b"), // method-redis
+            B("#276839"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -3879,6 +3919,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#ff8772"), // method-kafka
             B("#b8d86b"), // method-sql
             B("#ec7fc0"), // method-redis
+            B("#8a8358"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql
@@ -3975,6 +4016,7 @@ pub static GENERATED: [Theme; 42] = [
             B("#a25a00"), // method-kafka
             B("#5e7500"), // method-sql
             B("#b01e6b"), // method-redis
+            B("#0a4a45"), // method-websocket
         ],
         brands: [
             B("#4479a1"), // brand-mysql

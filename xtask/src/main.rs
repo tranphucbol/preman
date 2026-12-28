@@ -62,6 +62,7 @@ const KAFKA_FAKE_BIN: &str = "preman-kafka-fake";
 const REDIS_FAKE_BIN: &str = "preman-redis-fake";
 const MYSQL_FAKE_BIN: &str = "preman-mysql-fake";
 const GRPC_FAKE_BIN: &str = "preman-grpc-fake";
+const WEBSOCKET_FAKE_BIN: &str = "preman-websocket-fake";
 /// The desktop portal `specs/follow-portal.e2e.ts` runs the app against (record 140).
 const PORTAL_FAKE_EXAMPLE: &str = "fake_portal";
 const CLI_BIN: &str = "preman";
@@ -565,11 +566,12 @@ fn e2e_build(cargo_args: &[&str]) -> Result {
         .args(cargo_args))?;
     // The Kafka specs' broker (record 124); always a debug build, where tests/e2e/kafka.ts looks.
     run(cargo().args(["build", "-p", KAFKA_FAKE_BIN]))?;
-    // The Redis specs' server (record 138), the MySQL specs' one (record 149) and the gRPC streaming
-    // specs' one, built beside it.
+    // The Redis specs' server (record 138), the MySQL specs' one (record 149), the gRPC streaming
+    // specs' one and the WebSocket specs' one (record 152), built beside it.
     run(cargo().args(["build", "-p", REDIS_FAKE_BIN]))?;
     run(cargo().args(["build", "-p", MYSQL_FAKE_BIN]))?;
     run(cargo().args(["build", "-p", GRPC_FAKE_BIN]))?;
+    run(cargo().args(["build", "-p", WEBSOCKET_FAKE_BIN]))?;
     if !cfg!(target_os = "linux") {
         return Ok(());
     }

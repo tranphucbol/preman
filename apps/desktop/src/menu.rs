@@ -50,8 +50,8 @@ fn file_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Submenu<R>> {
         .item(&open)
         .item(&item(CREATE_WORKSPACE, "Create New Workspace…")?)
         .item(&item(MIGRATE_POSTMAN, "Migrate from Postman…")?)
-        .item(&item(IMPORT_COMMAND, "Import from cURL or grpcurl…")?)
-        .item(&item(COPY_COMMAND, "Copy as cURL or grpcurl")?)
+        .item(&item(IMPORT_COMMAND, "Import from cURL, grpcurl or wscat…")?)
+        .item(&item(COPY_COMMAND, "Copy as cURL, grpcurl or wscat")?)
         .separator()
         .item(
             &MenuItemBuilder::with_id("close-tab", "Close Tab")

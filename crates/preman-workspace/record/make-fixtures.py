@@ -107,7 +107,7 @@ auth:
 put(coll + "Zeta/nested/Plain.request.yaml", """$kind: http-request
 url: https://example.test/plain
 """)
-put(coll + "Zeta/nested/Other.request.yaml", """$kind: websocket-request
+put(coll + "Zeta/nested/Other.request.yaml", """$kind: socket.io-request
 name: Sock
 order: 3
 """)
@@ -295,7 +295,7 @@ body:
   content: [{key: k, value: [1]}]
 auth: {credentials: 3}
 """)
-put(req + "other.request.yaml", "$kind: websocket-request\nname: Sock\n")
+put(req + "other.request.yaml", "$kind: socket.io-request\nname: Sock\n")
 put(req + "kind-number.request.yaml", "$kind: 5\nname: five\n")
 put(req + "kind-list.request.yaml", "$kind: [a, [b, null]]\n")
 put(req + "kind-map.request.yaml", "$kind: {a: 1}\n")

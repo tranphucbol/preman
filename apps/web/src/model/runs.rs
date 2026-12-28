@@ -9,17 +9,19 @@
 
 use crate::model::kafka::{CANCELLED_REASON, KafkaRead};
 use crate::model::response::{ConsoleRow, DURATION_KEY, NO_TESTS, Stamped, TestTotals, add_test, merge_console};
-use protocol::run::ExitCode;
+use protocol::run::{ExitCode, frames_over};
 use protocol::{
     ConsoleLine, EngineError, ResponseBody, ResponseFailure, ResponseHead, RunEvent, SentRequest, SideRequestRecord,
-    SseFrame, Status, TestResult,
+    SseFrame, Status, StreamClose, TestResult,
 };
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// A script in a loop must not be able to exhaust the heap.
 pub const CONSOLE_MAX_LINES: usize = 5000;
 /// Frames of a stream kept to be shown, dropped from the front: a reader watches a stream's end,
 /// and every byte is still reachable through the body handle. `StreamState::total` says how many.
+/// Fewer when their text would pass `STREAM_MAX_BYTES`.
 pub const STREAM_MAX_FRAMES: usize = 1000;
 /// Iterations are zero-based on the wire; a run has entered one the moment it starts.
 const SINGLE_ITERATION: u32 = 1;
@@ -34,11 +36,25 @@ pub enum RequestStatus {
     Done,
 }
 
+/// A WebSocket request's connection, with the run it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Connection {
+    Idle,
+    /// Connect was pressed and its run has not begun, so there is no run to stop yet.
+    Starting,
+    Connecting(String),
+    /// Takes messages by hand.
+    Open(String),
+    /// Closing, or a run that sends its own messages: there is nothing to do but stop it.
+    Ending(String),
+}
+
 /// A `text/event-stream` response, as much of it as is worth keeping.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StreamState {
     /// The most recent frames, oldest first; at most `STREAM_MAX_FRAMES`.
-    pub frames: Vec<SseFrame>,
+    /// Shared, since every paint takes the list and a frame can be megabytes.
+    pub frames: Vec<Rc<SseFrame>>,
     /// Every frame the stream dispatched, including those no longer in `frames`.
     pub total: u64,
     /// Raw bytes read off the wire so far.
@@ -47,16 +63,33 @@ pub struct StreamState {
     pub open: bool,
     /// Why it stopped early; `None` for a stream the server closed itself.
     pub cut_short: Option<String>,
+    /// When it opened, in epoch ms.
+    pub opened_at: Option<f64>,
+    /// How a WebSocket's connection ended, and when.
+    pub close: Option<(StreamClose, f64)>,
+}
+
+impl StreamState {
+    /// Whether the frames kept follow one another, so that every one let go came before them. A burst
+    /// leaves a hole: the shell drops from the front of a batch, behind what is already here.
+    pub fn unbroken(&self) -> bool {
+        match (self.frames.first(), self.frames.last()) {
+            (Some(first), Some(last)) => last.seq.saturating_sub(first.seq) + 1 == self.frames.len() as u64,
+            _ => true,
+        }
+    }
 }
 
 /// What a stream looks like before its first frame: known to exist, known to be empty.
-fn empty_stream() -> StreamState {
+fn empty_stream(now: f64) -> StreamState {
     StreamState {
         frames: Vec::new(),
         total: NO_FRAMES,
         byte_length: NO_FRAMES,
         open: true,
         cut_short: None,
+        opened_at: Some(now),
+        close: None,
     }
 }
 
@@ -295,7 +328,7 @@ impl Runs {
                 // Opened by the head, not the first frame: "connected, nothing yet" is the wait
                 // the pane narrates.
                 if *streaming && item.stream.is_none() {
-                    item.stream = Some(empty_stream());
+                    item.stream = Some(empty_stream(now));
                 }
             }
             RunEvent::ResponseFrames {
@@ -304,11 +337,13 @@ impl Runs {
                 byte_length,
                 ..
             } => {
-                let stream = item.stream.get_or_insert_with(empty_stream);
+                let stream = item.stream.get_or_insert_with(|| empty_stream(now));
                 // Concatenate then trim: the window is over the stream, not the batch, and the
                 // dropped frames existed so they count.
-                stream.frames.extend(frames.iter().cloned());
-                keep_last(&mut stream.frames, STREAM_MAX_FRAMES);
+                stream.frames.extend(frames.iter().cloned().map(Rc::new));
+                let sizes = stream.frames.iter().rev().map(|frame| frame.data.len());
+                let over = frames_over(sizes, STREAM_MAX_FRAMES);
+                stream.frames.drain(..over);
                 stream.total += frames.len() as u64 + dropped;
                 stream.byte_length = *byte_length;
             }
@@ -316,13 +351,15 @@ impl Runs {
                 total,
                 duration_ms,
                 cut_short,
+                close,
                 ..
             } => {
-                let stream = item.stream.get_or_insert_with(empty_stream);
+                let stream = item.stream.get_or_insert_with(|| empty_stream(now));
                 // Taken rather than accumulated: core counted every frame it dispatched.
                 stream.total = *total;
                 stream.open = false;
                 stream.cut_short = cut_short.clone();
+                stream.close = close.clone().map(|close| (close, now));
                 // The head went out before the exchange had a duration; this is it, late.
                 if let Some(head) = item.head.as_mut() {
                     let timings = &mut head.timings.0;
@@ -397,6 +434,10 @@ impl Runs {
         run.error = error.cloned();
         self.open_streams.remove(run_id);
         let items = run.items.clone();
+        // A run that ended before it reached a request leaves its click behind, and Connect waiting.
+        if items.is_empty() && self.pending_sends.len() == 1 {
+            self.drop_all_sends();
+        }
         // Nothing may be left spinning, nor its clock counting up; a cancelled stream never gets
         // its `stream-end`, so it is closed here.
         for key in items {
@@ -452,6 +493,23 @@ impl Runs {
         self.running_for(node_id)
             .filter(|run| self.open_streams.contains(&run.run_id))
             .map(|run| run.run_id.as_str())
+    }
+
+    /// Where the WebSocket of `node_id` stands, which decides what its bar's button does.
+    pub fn connection_for(&self, node_id: &str) -> Connection {
+        let Some(run) = self.running_for(node_id) else {
+            return if self.pending_sends.contains_key(node_id) {
+                Connection::Starting
+            } else {
+                Connection::Idle
+            };
+        };
+        let run_id = run.run_id.clone();
+        match &run.stream {
+            None => Connection::Connecting(run_id),
+            Some(stream) if stream.open && self.open_streams.contains(&run_id) => Connection::Open(run_id),
+            Some(_) => Connection::Ending(run_id),
+        }
     }
 
     /// End streaming: the run goes on to its end, but takes no more messages.
@@ -531,6 +589,15 @@ impl Runs {
         self.active_run_id.as_deref().and_then(|id| self.run(id))
     }
 
+    /// The request has another id now. What it ran, an open connection included, shows under it.
+    pub fn rekey(&mut self, from: &str, to: &str) {
+        for (_, item) in &mut self.requests {
+            if item.node_id == from {
+                item.node_id = to.to_owned();
+            }
+        }
+    }
+
     /// `useLatestRunFor`: the most recent run of a node, which a request tab's own pane shows.
     pub fn latest_for(&self, node_id: &str) -> Option<&RequestRun> {
         self.requests
@@ -592,7 +659,7 @@ impl Runs {
 mod tests {
     use super::*;
     use crate::model::response::{test_totals, waited_ms};
-    use protocol::run::{EXIT_OK, EXIT_TEST, EXIT_TRANSPORT};
+    use protocol::run::{EXIT_OK, EXIT_TEST, EXIT_TRANSPORT, STREAM_MAX_BYTES};
     use protocol::{ConsoleLevel, EnginePush, FailureStage, ScriptLevel, ScriptOrigin, Status, TestStatus, Timings};
 
     const RUN_ID: &str = "run-1";
@@ -1309,6 +1376,7 @@ mod tests {
             event: String::new(),
             data: data.to_owned(),
             id: String::new(),
+            base64: false,
         }
     }
 
@@ -1329,6 +1397,7 @@ mod tests {
             total,
             duration_ms: DURATION_MS,
             cut_short: cut_short.map(str::to_owned),
+            close: None,
         }
     }
 
@@ -1494,6 +1563,52 @@ mod tests {
             stream.and_then(|s| s.frames.last().map(|f| f.data.clone())),
             Some(format!("frame {overflow}"))
         );
+    }
+
+    #[test]
+    fn given_frames_with_more_text_than_the_window_takes_when_applied_then_the_newest_that_fit_are_kept() {
+        let mut runs = open_stream();
+        let half = "x".repeat(STREAM_MAX_BYTES / 2);
+        for seq in 1..=3 {
+            runs.apply(&frames(vec![frame(seq, &half)], SOME_BYTES, NOTHING_DROPPED), NOW);
+        }
+        let kept = |runs: &Runs| {
+            let stream = current_stream(runs).stream.clone().unwrap();
+            let seqs: Vec<u64> = stream.frames.iter().map(|frame| frame.seq).collect();
+            (seqs, stream.total)
+        };
+        assert_eq!(kept(&runs), (vec![2, 3], 3));
+
+        let larger = "x".repeat(STREAM_MAX_BYTES + 1);
+        runs.apply(&frames(vec![frame(4, &larger)], SOME_BYTES, NOTHING_DROPPED), NOW);
+        assert_eq!(kept(&runs), (vec![4], 4));
+    }
+
+    #[test]
+    fn given_a_burst_the_shell_cut_when_applied_then_the_frames_are_known_to_have_a_hole() {
+        let mut runs = open_stream();
+        runs.apply(&frames(vec![frame(3, "three"), frame(4, "four")], SOME_BYTES, 2), NOW);
+        assert!(current_stream(&runs).stream.as_ref().unwrap().unbroken());
+        runs.apply(&frames(vec![frame(9, "nine")], SOME_BYTES, 4), NOW);
+        assert!(!current_stream(&runs).stream.as_ref().unwrap().unbroken());
+    }
+
+    #[test]
+    fn given_connect_pressed_when_its_run_has_not_begun_then_the_request_is_starting_and_not_idle() {
+        let mut runs = Runs::default();
+        assert_eq!(runs.connection_for(PING_ID), Connection::Idle);
+        runs.mark_send(PING_ID, NOW);
+        assert_eq!(runs.connection_for(PING_ID), Connection::Starting);
+        single(&mut runs);
+        assert_eq!(runs.connection_for(PING_ID), Connection::Connecting(RUN_ID.to_owned()));
+    }
+
+    #[test]
+    fn given_a_run_that_ends_before_its_request_when_finished_then_connect_works_again() {
+        let mut runs = Runs::default();
+        runs.mark_send(PING_ID, NOW);
+        runs.finish(RUN_ID, &[], false, None, NOW);
+        assert_eq!(runs.connection_for(PING_ID), Connection::Idle);
     }
 
     #[test]

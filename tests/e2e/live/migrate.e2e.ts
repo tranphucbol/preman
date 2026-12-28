@@ -24,9 +24,16 @@ const MIGRATE_MENU = "migrate-postman";
 const NOT_RUNNING = "Postman Desktop does not appear to be running";
 const ROW_SELECTOR = "[role=treeitem]";
 const MENU_RETRY_MS = 500;
-const SKIPPED = "Adapter/Legacy/Legacy Socket";
+const WITHOUT_MESSAGES = "Adapter/Legacy/Legacy Socket";
 // postman.fetch.test.ts asserts the same counts from the TypeScript migration.
-const COUNT_LINES = ["2 collections", "1 folder", "1 environment", "1 gRPC request", "2 HTTP requests"];
+const COUNT_LINES = [
+  "2 collections",
+  "1 folder",
+  "1 environment",
+  "1 gRPC request",
+  "2 HTTP requests",
+  "1 WebSocket request",
+];
 const RATE_LIMITED_READS = 2;
 /** The window's buttons over what dims the page (window_bar.rs). */
 const STRIP = ".window-strip";
@@ -134,7 +141,8 @@ describe("migrating a Postman workspace from the window", () => {
     await expect(browser.$("#migrate-report")).toHaveText(expect.stringContaining(target));
     await expect(browser.$("#migrate-report")).toHaveText(expect.stringContaining("Work"));
     expect(await browser.$$("#migrate-counts li").map((item) => item.getText())).toEqual(COUNT_LINES);
-    await expect(browser.$("#migrate-skipped")).toHaveText(expect.stringContaining(SKIPPED));
+    await expect(browser.$("#migrate-messages-left")).toHaveText(expect.stringContaining(WITHOUT_MESSAGES));
+    await expect(browser.$("#migrate-skipped")).not.toExist();
     expect(existsSync(join(target, ".postman", "resources.yaml"))).toBe(true);
     expect(readdirSync(join(target, "postman", "collections"))).toContain("gRpc - Exchange");
     expect(existsSync(join(target, "postman", "environments", "staging.environment.yaml"))).toBe(true);

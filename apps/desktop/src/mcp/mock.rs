@@ -13,10 +13,9 @@ use axum::http::request::Parts;
 use preman_mock_js::SHARED_SESSION;
 use preman_mock_js::scenario::SCENARIO_HEADER;
 use protocol::EngineCall;
-use protocol::history::{MASK, is_secret};
 use protocol::mock::{
-    BodyEncoding, CapturedCall, CapturedHeader, CodeMock, CodeMockList, CodeMockState, CodeMockStatus,
-    MOCK_JOURNAL_PATH, MockStateValue, MockStatus,
+    BodyEncoding, CapturedCall, CodeMock, CodeMockList, CodeMockState, CodeMockStatus, MOCK_JOURNAL_PATH,
+    MockStateValue, MockStatus,
 };
 use rmcp::handler::server::common::Extension;
 use rmcp::handler::server::wrapper::Parameters;
@@ -26,7 +25,8 @@ use rmcp::{ErrorData, tool, tool_router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::runs::{BODY_TEXT_BYTES, clip};
+use super::known::Known;
+use super::runs::BODY_TEXT_BYTES;
 use super::tools::{Called, Refusal, Server, engine, workspace};
 
 pub(super) const MOCK_RUN_TOOLS: [&str; 3] = ["start_mock", "stop_mock", "clear_mock_state"];
@@ -240,8 +240,9 @@ impl Server {
                 }
                 None => engine(shared, &root, EngineCall::MockCall { call_id: args.id })?,
             };
+            shared.runs.known.learn(&call);
             let call: CapturedCall = serde_json::from_value(call).map_err(unreadable)?;
-            serde_json::to_value(shown(call)).map_err(unreadable)
+            serde_json::to_value(shown(&shared.runs.known, call)).map_err(unreadable)
         })
         .await
     }
@@ -343,7 +344,7 @@ impl Server {
                 },
             )?;
             let values: Vec<MockStateValue> = serde_json::from_value(values).map_err(unreadable)?;
-            Ok(json!({ "values": values.iter().map(state_row).collect::<Vec<_>>() }))
+            Ok(json!({ "values": values.iter().map(|value| state_row(&shared.runs.known, value)).collect::<Vec<_>>() }))
         })
         .await
     }
@@ -476,9 +477,9 @@ fn code_mock_row(mock: &CodeMock) -> Value {
 }
 
 /// One kept value, its JSON parsed back so an agent reads a value and not a string of one.
-fn state_row(value: &MockStateValue) -> Value {
+fn state_row(known: &Known, value: &MockStateValue) -> Value {
     let shown = if value.value.len() > STATE_VALUE_SHOWN {
-        json!({ "cut": true, "text": clip(&value.value, STATE_VALUE_SHOWN).0 })
+        json!({ "cut": true, "text": known.clip(&value.value, STATE_VALUE_SHOWN).0 })
     } else {
         serde_json::from_str(&value.value).unwrap_or_else(|_| json!(value.value))
     };
@@ -541,38 +542,32 @@ fn listed(calls: &[CapturedCall], since: Option<u64>, limit: usize) -> Vec<Value
         .collect()
 }
 
-/// The call with its secrets masked and its bodies cut to what an answer carries.
-fn shown(mut call: CapturedCall) -> CapturedCall {
-    mask(&mut call.headers);
-    cut(&mut call.body, call.body_encoding, &mut call.clipped);
+/// The call with its bodies cut to what an answer carries.
+fn shown(known: &Known, mut call: CapturedCall) -> CapturedCall {
+    cut(known, &mut call.body, call.body_encoding, &mut call.clipped);
     if let Some(response) = call.response.as_mut() {
-        mask(&mut response.headers);
-        cut(&mut response.body, response.body_encoding, &mut response.clipped);
+        cut(known, &mut response.body, response.body_encoding, &mut response.clipped);
     }
     call
 }
 
-fn mask(headers: &mut [CapturedHeader]) {
-    for header in headers.iter_mut().filter(|header| is_secret(&header.key)) {
-        header.value = MASK.to_owned();
-    }
-}
-
-fn cut(body: &mut String, encoding: BodyEncoding, clipped: &mut bool) {
+fn cut(known: &Known, body: &mut String, encoding: BodyEncoding, clipped: &mut bool) {
     // Base64 is cut on its own alphabet, so a cut binary body still decodes to a prefix.
     let limit = match encoding {
         BodyEncoding::Text => BODY_TEXT_BYTES,
         BodyEncoding::Base64 => BODY_TEXT_BYTES / 4 * 4,
     };
-    let (kept, was_cut) = clip(body, limit);
+    let (kept, was_cut) = known.clip(body, limit);
     if was_cut {
-        *body = kept.to_owned();
+        *body = kept;
         *clipped = true;
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use protocol::mock::CapturedHeader;
+
     use super::*;
     use protocol::mock::AnswerKind;
 
@@ -624,10 +619,12 @@ mod tests {
 
     #[test]
     fn given_a_call_with_a_secret_and_a_long_body_when_shown_then_masked_and_cut() {
-        let shown = shown(call(1));
+        let shown = shown(&Known::default(), call(1));
+        let mut answer = json!(shown);
+        super::super::secrets::mask_answer(&Known::default(), &mut answer);
 
-        assert_eq!(shown.headers[0].value, MASK);
-        assert_eq!(shown.headers[1].value, "application/json");
+        assert_eq!(answer["headers"][0]["value"], protocol::history::MASK);
+        assert_eq!(answer["headers"][1]["value"], "application/json");
         assert_eq!(shown.body.len(), BODY_TEXT_BYTES);
         assert!(shown.clipped);
     }

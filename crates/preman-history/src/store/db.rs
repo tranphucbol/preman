@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use preman_runner::wire::{
     BodyWindow, ConsoleLine, ExitCode, ResponseFailure, ResponseHead, SentRequest, SseFrame,
-    Status, TestResult,
+    Status, StreamClose, TestResult,
 };
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior, params,
@@ -107,6 +107,8 @@ pub struct Detail {
     pub head: Option<ResponseHead>,
     pub body: Option<HistoryBody>,
     pub frames: Vec<SseFrame>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub close: Option<StreamClose>,
     pub response_failure: Option<ResponseFailure>,
     pub tests: Vec<TestResult>,
     pub console: Vec<ConsoleLine>,
@@ -600,6 +602,7 @@ pub fn entry(connection: &Connection, id: i64) -> rusqlite::Result<Option<Histor
                     head: detail.head,
                     body: detail.body,
                     frames: detail.frames,
+                    close: detail.close,
                     response_failure: detail.response_failure,
                     tests: detail.tests,
                     console: detail.console,

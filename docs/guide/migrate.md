@@ -12,8 +12,9 @@ preman migrate --workspace "Payment Core" --out ./payment-core
 Migrated 2 collections, 1 folder, 1 environment into ./payment-core
   1 gRPC request
   2 HTTP requests
-  1 skipped (websocket-request)
-      Adapter/Legacy/Legacy Socket
+  1 WebSocket request
+  saved messages stay in Postman
+      Adapter/Legacy/Legacy Socket: Postman did not list them
 ```
 
 **Postman Desktop must be running and signed in.** `preman` borrows that window's own session, so
@@ -47,12 +48,23 @@ Where Postman recorded the path to the `.proto` it was built from, the migration
 exactly as recorded and lists it in `.postman/resources.yaml`, so on the machine that authored
 the request it runs against the live file, which is the better source anyway. Where it did not, or
 where the file is not on this machine, the request is still written and says which `.proto` it wants
-when you run it. Request kinds `preman` cannot run, websockets among them, are skipped and named one
+when you run it. Request kinds the migration does not convert, Socket.IO among them, are skipped and named one
 line each, so it is clear what stayed behind.
 
 When gRPC requests were migrated, the report ends with the way to a `.proto`: try one with
 `preman run <request> --proto <file> [--import-path <dir>]`, keep it by picking the method in the
 app, and compile what is declared with `preman protos --check`.
+
+## WebSocket requests come without their messages
+
+A WebSocket request is written with its url, headers, auth and scripts. **Its saved messages stay in
+Postman**: how the cloud hands them out has not been seen, so none is guessed at. The report names every
+such request, with the number of messages when Postman says one. Add the messages you need in the
+request's tab, then tick the ones a run sends
+([Talking to a WebSocket](websocket.md)).
+
+A WebSocket request that does not have the shape of a request file is skipped and named, and does not stop
+the rest.
 
 ## In the app
 

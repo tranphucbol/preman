@@ -13,12 +13,62 @@ pub struct HttpTarget {
     pub source: String,
 }
 
+/// Which schemes a url may have: HTTP's, or a WebSocket's, which starts as an HTTP request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Schemes {
+    #[default]
+    Http,
+    /// `ws` and `wss`. `http` and `https` are taken as those two, as Postman does.
+    WebSocket,
+}
+
+impl Schemes {
+    fn default_prefix(self) -> &'static str {
+        match self {
+            Schemes::Http => "http://",
+            Schemes::WebSocket => "ws://",
+        }
+    }
+
+    fn named(self, tls: bool) -> &'static str {
+        match (self, tls) {
+            (Schemes::Http, false) => "http",
+            (Schemes::Http, true) => "https",
+            (Schemes::WebSocket, false) => "ws",
+            (Schemes::WebSocket, true) => "wss",
+        }
+    }
+
+    /// Gives `url` the scheme of this family it stands for; false when it stands for none.
+    pub(crate) fn adopt(self, url: &mut Url) -> bool {
+        let tls = match (self, url.scheme()) {
+            (_, "http") | (Schemes::WebSocket, "ws") => false,
+            (_, "https") | (Schemes::WebSocket, "wss") => true,
+            _ => return false,
+        };
+        url.set_scheme(self.named(tls)).is_ok()
+    }
+
+    pub(crate) fn unsupported(self, message: String) -> PremanError {
+        PremanError::new(message).with_details([match self {
+            Schemes::Http => "only http and https are supported",
+            Schemes::WebSocket => "only ws, wss, http and https are supported",
+        }])
+    }
+}
+
+/// Whether a url of either family is reached over TLS.
+pub(crate) fn uses_tls(url: &Url) -> bool {
+    matches!(url.scheme(), "https" | "wss")
+}
+
 /// `ResolveHttpUrlOptions`.
 #[derive(Debug, Clone, Default)]
 pub struct ResolveHttpUrlOptions {
     pub raw_url: String,
     pub override_url: Option<String>,
     pub tls_override: Option<bool>,
+    pub schemes: Schemes,
 }
 
 /// `ResolvedHttpUrl`.
@@ -29,10 +79,8 @@ pub struct ResolvedHttpUrl {
     pub warnings: Vec<String>,
 }
 
-const DEFAULT_SCHEME: &str = "http://";
 const OVERRIDE_SOURCE: &str = "--url";
 const REQUEST_SOURCE: &str = "request url";
-const HTTP_SCHEMES: [&str; 2] = ["http", "https"];
 
 /// `/^[a-z][a-z0-9+.-]*:\/\//i`, answering the length of the match.
 fn scheme_prefix(text: &str) -> Option<usize> {
@@ -56,7 +104,16 @@ pub fn path_portion(raw_url: &str) -> String {
     }
 }
 
-fn missing_origin(raw_url: &str) -> PremanError {
+fn missing_origin(raw_url: &str, schemes: Schemes) -> PremanError {
+    if schemes == Schemes::WebSocket {
+        return PremanError::new(format!(
+            "could not determine a WebSocket server from \"{raw_url}\""
+        ))
+        .with_details([
+            "the url has no scheme or host after interpolation",
+            "set the variable the url starts with in the environment, or pass --url <origin>",
+        ]);
+    }
     PremanError::new(format!(
         "could not determine an HTTP origin from \"{raw_url}\""
     ))
@@ -75,23 +132,22 @@ pub fn search(url: &Url) -> String {
 }
 
 /// `parseAbsolute`.
-fn parse_absolute(raw: &str, label: &str) -> Result<Url, PremanError> {
+fn parse_absolute(raw: &str, label: &str, schemes: Schemes) -> Result<Url, PremanError> {
     let text = if scheme_prefix(raw).is_some() {
         raw.to_string()
     } else {
-        format!("{DEFAULT_SCHEME}{raw}")
+        format!("{}{raw}", schemes.default_prefix())
     };
-    let url = Url::parse(&text)
+    let mut url = Url::parse(&text)
         .map_err(|_| PremanError::new(format!("{label} \"{raw}\" is not a valid url")))?;
-    if !HTTP_SCHEMES.contains(&url.scheme()) {
-        return Err(PremanError::new(format!(
+    if !schemes.adopt(&mut url) {
+        return Err(schemes.unsupported(format!(
             "{label} \"{raw}\" uses an unsupported scheme {}:",
             url.scheme()
-        ))
-        .with_details(["only http and https are supported"]));
+        )));
     }
     if url.host_str().is_none_or(str::is_empty) {
-        return Err(missing_origin(raw));
+        return Err(missing_origin(raw, schemes));
     }
     Ok(url)
 }
@@ -107,7 +163,7 @@ pub fn resolve_http_url(options: &ResolveHttpUrlOptions) -> Result<ResolvedHttpU
         .unwrap_or("");
 
     let (mut url, source) = if !override_url.is_empty() {
-        let base = parse_absolute(override_url, OVERRIDE_SOURCE)?;
+        let base = parse_absolute(override_url, OVERRIDE_SOURCE, options.schemes)?;
         let base_search = search(&base);
         if base.path() != "/" || !base_search.is_empty() {
             warnings.push(format!(
@@ -125,19 +181,22 @@ pub fn resolve_http_url(options: &ResolveHttpUrlOptions) -> Result<ResolvedHttpU
         // A leading slash means the origin never resolved, so scheme-sniff first:
         // prefixing `http://` here would turn `/api/v1/login` into the host `api`.
         if raw.is_empty() || raw.starts_with('/') {
-            return Err(missing_origin(raw));
+            return Err(missing_origin(raw, options.schemes));
         }
-        (parse_absolute(raw, REQUEST_SOURCE)?, REQUEST_SOURCE)
+        (
+            parse_absolute(raw, REQUEST_SOURCE, options.schemes)?,
+            REQUEST_SOURCE,
+        )
     };
 
     if let Some(tls) = options.tls_override {
-        // http <-> https always succeeds between special schemes.
-        let _ = url.set_scheme(if tls { "https" } else { "http" });
+        // Always succeeds between special schemes.
+        let _ = url.set_scheme(options.schemes.named(tls));
     }
 
     let target = HttpTarget {
         origin: url.origin().ascii_serialization(),
-        tls: url.scheme() == "https",
+        tls: uses_tls(&url),
         source: source.to_string(),
     };
     Ok(ResolvedHttpUrl {

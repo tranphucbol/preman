@@ -83,13 +83,16 @@ crates/                          the engine; no crate here depends on preman-pro
   preman-redis/                  Redis requests: the url, one command's text, read or write, the RESP
                                  client (record 138)
   preman-redis-fake/             test support only: a Redis server in the test process
+  preman-websocket/              WebSocket: a message's formats, the handshake's headers and checks,
+                                 and the session that sends and reads until it ends (record 152)
+  preman-websocket-fake/         test support only: a WebSocket server whose path says how it behaves
   preman-mysql-fake/             test support only: a MySQL server that commits `CREATE`, `DROP` and
                                  `TRUNCATE` by itself, as the real ones do (record 149)
   preman-runner/                 run a selection end to end: scripts, interpolate, invoke, write back
   preman-report/                 the json, junit and xml reports of a finished run
   preman-api/                    what a front end calls: catalog, edits, mutations, inspect, lint,
                                  specs, select (the only ambiguity escape), watch, git, grep
-  preman-postman/, preman-import/  Postman cloud migration; pasted curl and grpcurl commands
+  preman-postman/, preman-import/  Postman cloud migration; pasted curl, grpcurl and wscat commands
   preman-skill/                  the skill for coding agents: skills/ embedded, where each agent looks,
                                  what is there now, install, update and remove (record 147)
   preman-appearance/             themes, density, fonts; palettes/ are vendored upstream (NOTICE)
@@ -130,7 +133,7 @@ tests/cases/                     the CLI's recorded cases; `replay.sh` replays a
 tests/e2e/                       the desktop's WebdriverIO suites: specs/ (sample engine), live/
                                  (real engine), perf/, media/; launch.ts starts one app per spec
 tests/fixtures/ws/               a real Postman workspace + .proto used by every suite
-tests/fixtures/http-ws/          the HTTP workspace; `Legacy Http` in `ws/` is a skipped websocket
+tests/fixtures/http-ws/          the HTTP workspace; `Legacy Http` in `ws/` is Socket.IO, so skipped
 tests/fixtures/ssl/              committed certificates; regenerate with `generate.sh`
 tests/support/big-workspace.ts   generates an N-request workspace in a temp dir; never committed
 skills/preman/                   the skill `preman skill install` writes, for people who use preman.

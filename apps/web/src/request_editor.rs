@@ -49,12 +49,12 @@ use crate::model::reflection::{
 use crate::model::request::{
     BodyType, HTTP_METHODS, Pair, PairList, ScriptSlot, edit, edit_grpc_authority, edit_grpc_tls, edit_pair_added,
     edit_pair_enabled, edit_pair_key, edit_pair_removed, edit_pair_value, edit_script, field, form_field,
-    has_descriptor, is_grpc, is_json_body, is_kafka, is_kafka_consumer, is_redis, is_sql, is_text_form, lacks_method,
-    read_body_type, read_grpc_url, read_method, read_pairs, read_scripts, read_settings, read_text, script_phase,
-    script_types, steps, uses_reflection, value_at,
+    has_descriptor, is_grpc, is_json_body, is_kafka, is_kafka_consumer, is_redis, is_sql, is_text_form, is_websocket,
+    lacks_method, read_body_type, read_grpc_url, read_method, read_pairs, read_scripts, read_settings, read_text,
+    script_phase, script_types, steps, uses_reflection, value_at,
 };
 use crate::model::suggest::ScriptContext;
-use crate::model::tabs::{BodyView, SubTab, SubTabEntry, resolve_sub_tab};
+use crate::model::tabs::{BodyView, SubTab, SubTabEntry, Tab, resolve_sub_tab};
 use crate::open_file::open_file;
 use crate::pair_preview::ParamsPreview;
 use crate::palette::{PaletteDialog, PaletteIds};
@@ -66,6 +66,7 @@ use crate::shell::AppearanceStore;
 use crate::shortcuts;
 use crate::sql_editor::{SQL_SUB_TABS, SqlQueryPane, SqlRequestBar, SqlSettings};
 use crate::token_box::{Anchor, ClickedToken, TokenBox};
+use crate::websocket_editor::{WEBSOCKET_SUB_TABS, WebSocketMessagePane, WebSocketRequestBar, WebSocketSettings};
 use crate::workspace::WorkspaceStore;
 use crate::{dom, editor};
 
@@ -73,6 +74,8 @@ const LOADING: &str = "Loading.";
 const CHANGED_ON_DISK: &str = "This file changed on disk while you were editing it.";
 const DELETED_ON_DISK: &str = "This file was deleted while you were editing it.";
 const ORPHANED_MESSAGE: &str = "This file is gone from disk. Saving will write it back.";
+const ORPHANED_WITH_A_MESSAGE: &str =
+    "This request is gone from disk, so its unsaved message cannot be saved. Copy the text to keep it.";
 const NOTHING_LOADED: &str = "Nothing loaded.";
 const URL_PLACEHOLDER: &str = "{{base_url}}/path";
 /// The names the fixtures and the docs use, so the empty field shows the form the parser reads.
@@ -201,6 +204,9 @@ fn script_label(r#type: &str) -> &str {
         "afterProduce" => "After produce",
         "beforeConsume" => "Before consume",
         "afterConsume" => "After consume",
+        "beforeRequest" => "Before connect",
+        "onMessage" => "On message",
+        "afterResponse" => "After close",
         other => other,
     }
 }
@@ -219,7 +225,7 @@ fn set_text(workspace: WorkspaceStore, node_id: &str, path: &[&str], value: Stri
 }
 
 /// `commit`: a field that did not change is not an edit, and must not dirty the tab.
-fn commit(workspace: WorkspaceStore, node_id: &str, path: &[&str], current: &str, next: String) {
+pub(crate) fn commit(workspace: WorkspaceStore, node_id: &str, path: &[&str], current: &str, next: String) {
     if next != current {
         set_text(workspace, node_id, path, next);
     }
@@ -262,9 +268,11 @@ pub fn RequestEditor(node_id: String) -> Element {
     let sql = is_sql(&data);
     let named_connection = kafka && on_connection(&data);
     let redis = is_redis(&data);
+    let websocket = is_websocket(&data);
     let entries: &[SubTabEntry] = match (grpc, kafka, consumer) {
         _ if sql => &SQL_SUB_TABS,
         _ if redis => &REDIS_SUB_TABS,
+        _ if websocket => &WEBSOCKET_SUB_TABS,
         (true, ..) => &GRPC_SUB_TABS,
         (_, true, true) => &KAFKA_CONSUMER_SUB_TABS,
         (_, true, false) => &KAFKA_PRODUCER_SUB_TABS,
@@ -318,6 +326,9 @@ pub fn RequestEditor(node_id: String) -> Element {
         SubTab::Headers => rsx! { HeadersPane { node_id: node_id.clone(), data: data.clone() } },
         SubTab::Body if sql => rsx! { SqlQueryPane { node_id: node_id.clone(), data: data.clone() } },
         SubTab::Body if redis => rsx! { RedisCommandPane { node_id: node_id.clone(), data: data.clone() } },
+        SubTab::Body if websocket => rsx! {
+            WebSocketMessagePane { node_id: node_id.clone(), messages: tab.messages.clone() }
+        },
         SubTab::Body if consumer => rsx! { KafkaReadPane { node_id: node_id.clone(), data: data.clone() } },
         SubTab::Body if kafka => rsx! { KafkaMessagePane { node_id: node_id.clone(), data: data.clone() } },
         SubTab::Body if grpc => rsx! {
@@ -347,13 +358,15 @@ pub fn RequestEditor(node_id: String) -> Element {
             // The two cells of the beside view (record 142): whatever is added goes in one of them.
             div { id: "request-head", class: "col-span-full row-start-1 flex shrink-0 flex-col",
                 DocumentChrome { node_id: node_id.clone() }
-                DocumentBanners { node_id: node_id.clone(), conflicted: tab.conflicted, orphaned: tab.orphaned.then(|| tab.saved.as_ref().map(|saved| saved.file.clone()).unwrap_or_default()) }
+                DocumentBanners { node_id: node_id.clone(), conflicted: tab.in_conflict(), orphaned: orphaned(&tab) }
                 if kafka {
                     KafkaRequestBar { node_id: node_id.clone(), data: data.clone(), dirty }
                 } else if sql {
                     SqlRequestBar { node_id: node_id.clone(), data: data.clone(), dirty }
                 } else if redis {
                     RedisRequestBar { node_id: node_id.clone(), data: data.clone(), dirty }
+                } else if websocket {
+                    WebSocketRequestBar { node_id: node_id.clone(), data: data.clone(), dirty }
                 } else {
                     RequestBar { node_id: node_id.clone(), data: data.clone(), dirty }
                 }
@@ -476,7 +489,7 @@ pub fn GroupEditor(node_id: String, collection: bool) -> Element {
             "data-node": "{node_id}",
             "data-dirty": "{dirty}",
             DocumentChrome { node_id: node_id.clone() }
-            DocumentBanners { node_id: node_id.clone(), conflicted: tab.conflicted, orphaned: tab.orphaned.then(|| tab.saved.as_ref().map(|saved| saved.file.clone()).unwrap_or_default()) }
+            DocumentBanners { node_id: node_id.clone(), conflicted: tab.in_conflict(), orphaned: orphaned(&tab) }
             // Save hangs on the sub-tab row: a group has no target to address, so there is no bar.
             div {
                 role: "tablist",
@@ -529,12 +542,24 @@ pub(crate) fn load_failure(message: &str, details: &[String]) -> Element {
     }
 }
 
+/// What to say over a tab whose file is gone, and that file. Saving writes the request back only when
+/// something in the request itself is unsaved.
+fn orphaned(tab: &Tab) -> Option<(&'static str, String)> {
+    let message = if tab.messages.dirty() && !tab.document_dirty() {
+        ORPHANED_WITH_A_MESSAGE
+    } else {
+        ORPHANED_MESSAGE
+    };
+    let file = || tab.saved.as_ref().map(|saved| saved.file.clone()).unwrap_or_default();
+    tab.orphaned.then(|| (message, file()))
+}
+
 /// `DocumentChrome`'s two banners, each in its own presence as there: the file changed under
-/// unsaved work, and the file gone. `orphaned` carries the file the banner names. A third says
+/// unsaved work, and the file gone. `orphaned` is that banner's words and the file it names. A third says
 /// what failed on this request (a save, a send, its protos), here rather than in the corner
 /// (record 097).
 #[component]
-pub(crate) fn DocumentBanners(node_id: String, conflicted: bool, orphaned: Option<String>) -> Element {
+pub(crate) fn DocumentBanners(node_id: String, conflicted: bool, orphaned: Option<(&'static str, String)>) -> Element {
     let session = use_context::<SessionStore>();
     let mut failure = session.failure;
     let still_there = orphaned.is_some();
@@ -556,9 +581,9 @@ pub(crate) fn DocumentBanners(node_id: String, conflicted: bool, orphaned: Optio
         }
         BannerPresence {
             shown: orphaned,
-            render: move |file: String| rsx! {
+            render: move |(message, file): (&'static str, String)| rsx! {
                 div { id: "orphan-banner", class: "contents",
-                    Banner { tone: BannerTone::Danger, message: ORPHANED_MESSAGE.to_owned(), detail: file }
+                    Banner { tone: BannerTone::Danger, message: message.to_owned(), detail: file }
                 }
             },
         }
@@ -2061,13 +2086,15 @@ fn ScriptsPane(node_id: String, data: Value, phase: Option<String>, unsaved: Vec
     let editing = active.clone();
     let editor_node = node_id.clone();
     let phase = script_phase(&active.r#type);
-    // The island knows the members of an HTTP and a gRPC script; a Kafka, SQL or Redis one is
+    // The island knows the members of an HTTP and a gRPC script; a Kafka, SQL, Redis or WebSocket one is
     // offered them all.
-    let script = Some(if is_kafka(&data) || is_sql(&data) || is_redis(&data) {
-        ScriptContext { protocol: None, phase }
-    } else {
-        ScriptContext::new(is_grpc(&data), phase)
-    });
+    let script = Some(
+        if is_kafka(&data) || is_sql(&data) || is_redis(&data) || is_websocket(&data) {
+            ScriptContext { protocol: None, phase }
+        } else {
+            ScriptContext::new(is_grpc(&data), phase)
+        },
+    );
     rsx! {
         div { class: "flex min-h-0 flex-1",
             div {
@@ -2215,9 +2242,11 @@ fn SettingsPane(node_id: String, data: Value) -> Element {
                 SqlSettings { node_id: node_id.clone(), data: data.clone() }
             } else if redis {
                 RedisSettings { node_id: node_id.clone(), data: data.clone() }
+            } else if is_websocket(&data) {
+                WebSocketSettings { node_id: node_id.clone(), data: data.clone() }
             } else {
             div {
-                p { class: "mb-1 text-2xs font-medium tracking-wide text-ink-faint uppercase", "Settings" }
+                p { class: "mb-1 text-xs font-medium text-ink", "Settings" }
                 if settings.is_empty() {
                     p { class: "text-2xs text-ink-faint", "{NO_SETTINGS}" }
                 } else {
@@ -2281,6 +2310,7 @@ fn YamlPane(node_id: String, text: String) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::tabs::Tabs;
 
     #[test]
     fn sub_tabs_are_the_ones_electron_lists() {
@@ -2291,6 +2321,22 @@ mod tests {
         );
         let grpc: Vec<&str> = GRPC_SUB_TABS.iter().map(|entry| entry.label).collect();
         assert_eq!(grpc, ["Metadata", "Message", "Scripts", "Settings", "YAML"]);
+    }
+
+    #[test]
+    fn given_a_request_gone_from_disk_when_only_its_message_is_unsaved_then_the_banner_promises_no_save() {
+        let mut tabs = Tabs::default();
+        tabs.open(&crate::model::tests::request("a", "p", 1.0, 1));
+        let said = |tabs: &Tabs| tabs.get("a").and_then(orphaned).map(|(message, _)| message);
+        assert_eq!(said(&tabs), None);
+        tabs.orphan("a");
+        assert_eq!(said(&tabs), Some(ORPHANED_MESSAGE));
+        tabs.update_messages("a", |composer| {
+            composer.write(None, |draft| draft.content = "hi".to_owned());
+        });
+        assert_eq!(said(&tabs), Some(ORPHANED_WITH_A_MESSAGE));
+        tabs.set_text("a", "url: mine".to_owned());
+        assert_eq!(said(&tabs), Some(ORPHANED_MESSAGE));
     }
 
     #[test]

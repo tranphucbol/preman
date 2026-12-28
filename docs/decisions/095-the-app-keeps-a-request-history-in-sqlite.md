@@ -1,6 +1,6 @@
 # 095: The app keeps a history of what it sent, the user's and the agents', in one SQLite file
 
-Status: Accepted
+Status: Accepted, amended by 153
 
 ## Decision
 

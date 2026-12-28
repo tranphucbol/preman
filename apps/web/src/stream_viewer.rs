@@ -4,6 +4,7 @@
 //! Virtualized by `VirtualRows`, keyed by the frame's sequence.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use dioxus::prelude::*;
 use protocol::SseFrame;
@@ -16,10 +17,12 @@ use crate::model::runs::StreamState;
 use crate::model::stream::{
     frame_count_label, frame_detail_lines, frame_pretty, frame_summary, frame_time, is_sent, message_count_label,
 };
+use crate::model::websocket::{base64_len, decode_base64, hex};
 use crate::shell::AppearanceStore;
 use crate::virtual_rows::VirtualRows;
+use crate::websocket_view::BinaryDetail;
 
-const ARROW_SIZE: u32 = 12;
+pub(crate) const ARROW_SIZE: u32 = 12;
 const WAITING_HINT: &str = "Waiting for the first event…";
 const EMPTY_HINT: &str = "The stream closed without sending an event.";
 const OPEN_LABEL: &str = "Streaming";
@@ -29,14 +32,18 @@ const GRPC_WAITING_HINT: &str = "Waiting for the first message…";
 const GRPC_EMPTY_HINT: &str = "The stream ended without a message.";
 const GRPC_CLOSED_LABEL: &str = "Stream ended";
 const GRPC_CONTENT_TYPE: &str = "application/grpc";
-const TIME_COLUMN: &str = "w-[6.5rem]";
+pub(crate) const TIME_COLUMN: &str = "w-[6.5rem]";
+/// As wide as `connected`, so the messages start in one column whichever way they went.
+pub(crate) const DIRECTION_COLUMN: &str = "w-[9ch]";
+/// Base64 digits of a binary message its row decodes: 48 bytes, more than fit beside the clock.
+const BINARY_PREVIEW: usize = 64;
 
 /// `grpc`: the frames are a gRPC call's messages, each `sent` or `received`, rather than events.
 #[component]
 pub fn StreamViewer(stream: StreamState, content_type: Option<String>, #[props(default)] grpc: bool) -> Element {
     let mut expanded = use_signal(HashSet::<String>::new);
     // Newest first: the store appends in wire order, reversing is this pane's business.
-    let rows: Vec<SseFrame> = stream.frames.iter().rev().cloned().collect();
+    let rows: Vec<Rc<SseFrame>> = stream.frames.iter().rev().cloned().collect();
     let keys: Vec<String> = rows.iter().map(|frame| frame.seq.to_string()).collect();
     let shown = stream.frames.len() as u64;
     let content_type =
@@ -47,9 +54,9 @@ pub fn StreamViewer(stream: StreamState, content_type: Option<String>, #[props(d
         (false, false) => ("text-ink-faint", CLOSED_LABEL),
     };
     let count = if grpc {
-        message_count_label(shown, stream.total)
+        message_count_label(shown, stream.total, stream.unbroken())
     } else {
-        frame_count_label(shown, stream.total)
+        frame_count_label(shown, stream.total, stream.unbroken())
     };
     let hint = match (stream.open, grpc) {
         (true, true) => GRPC_WAITING_HINT,
@@ -68,7 +75,7 @@ pub fn StreamViewer(stream: StreamState, content_type: Option<String>, #[props(d
                 open: expanded.read().contains(&key),
                 frame,
                 offset,
-                grpc,
+                talk: grpc,
                 on_toggle: move |seq: u64| {
                     let key = seq.to_string();
                     let mut open = expanded.write();
@@ -101,15 +108,22 @@ pub fn StreamViewer(stream: StreamState, content_type: Option<String>, #[props(d
     }
 }
 
+/// `talk`: the frame is a message, sent or received, rather than an event.
 #[component]
-fn FrameRow(frame: SseFrame, open: bool, offset: i32, grpc: bool, on_toggle: EventHandler<u64>) -> Element {
+pub(crate) fn FrameRow(
+    frame: Rc<SseFrame>,
+    open: bool,
+    offset: i32,
+    talk: bool,
+    on_toggle: EventHandler<u64>,
+) -> Element {
     let seq = frame.seq;
     let caret = format!(
         "shrink-0 transition-transform duration-(--duration-glyph) ease-out text-glyph{}",
         if open { " rotate-90" } else { "" }
     );
     // What this side sent recedes: the reader wrote it, and the replies are what they are reading.
-    let sent = grpc && is_sent(&frame.event);
+    let sent = talk && is_sent(&frame.event);
     let (arrow, arrow_class, event_class, summary_class) = if sent {
         (
             icons::OUTBOUND,
@@ -133,15 +147,24 @@ fn FrameRow(frame: SseFrame, open: bool, offset: i32, grpc: bool, on_toggle: Eve
                 onclick: move |_| on_toggle.call(seq),
                 {glyph(arrow, ARROW_SIZE, arrow_class)}
                 if !frame.event.is_empty() {
-                    span { class: event_class, "{frame.event}" }
+                    span { class: if talk { format!("{event_class} {DIRECTION_COLUMN}") } else { event_class.to_owned() }, "{frame.event}" }
                 }
-                span { class: summary_class, "{frame_summary(&frame.data)}" }
+                if frame.base64 {
+                    span { class: summary_class,
+                        span { class: "mr-3 text-ink-dim", "binary {format_bytes(base64_len(&frame.data) as u64)}" }
+                        "{hex(&decode_base64(frame.data.get(..BINARY_PREVIEW).unwrap_or(&frame.data)))}"
+                    }
+                } else {
+                    span { class: summary_class, "{frame_summary(&frame.data)}" }
+                }
                 span { class: "shrink-0 text-right font-mono text-2xs text-ink-faint {TIME_COLUMN}",
                     "{frame_time(frame.at, offset)}"
                 }
                 {glyph(icons::CARET_RIGHT, CARET_SIZE, &caret)}
             }
-            if open {
+            if open && frame.base64 {
+                BinaryDetail { frame: frame.clone() }
+            } else if open {
                 FrameDetail { frame: frame.clone() }
             }
         }
@@ -149,7 +172,7 @@ fn FrameRow(frame: SseFrame, open: bool, offset: i32, grpc: bool, on_toggle: Eve
 }
 
 #[component]
-fn FrameDetail(frame: SseFrame) -> Element {
+fn FrameDetail(frame: Rc<SseFrame>) -> Element {
     let store = use_context::<AppearanceStore>();
     let variant = use_memo(move || store.variant());
     let pretty = frame_pretty(&frame.data);

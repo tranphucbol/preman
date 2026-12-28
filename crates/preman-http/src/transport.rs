@@ -35,6 +35,7 @@ const HANG_UP_MESSAGE: &str = "socket hang up";
 const TLS_DISCONNECT_MESSAGE: &str =
     "Client network socket disconnected before secure TLS connection was established";
 const HTTPS_SCHEME: &str = "https";
+const SWITCHING_PROTOCOLS: u16 = 101;
 /// `--max-http-header-size`'s default: the most of a response head Node will buffer.
 const MAX_HEAD_BYTES: usize = 16 * 1024;
 const READ_CHUNK: usize = 16 * 1024;
@@ -156,6 +157,8 @@ pub struct Hop<'a> {
     pub tls: &'a TlsCertOptions,
     /// Where a socket is taken from and parked again; `None` dials for every hop.
     pub pool: Option<&'a ConnectionPool>,
+    /// The request asks for another protocol: a `101` hands over the connection.
+    pub upgrade: bool,
 }
 
 pub struct RawResponse {
@@ -167,6 +170,15 @@ pub struct RawResponse {
     pub buffer: Vec<u8>,
     /// Why a stream stopped before the server closed it.
     pub cut_short: Option<String>,
+    /// The connection of a [`Hop::upgrade`] the server answered with `101`.
+    pub upgraded: Option<Upgraded>,
+}
+
+/// A connection that no longer speaks HTTP. It belongs to the runtime that opened it.
+pub struct Upgraded {
+    pub io: Box<dyn Io>,
+    /// What came with the head: the first bytes of the new protocol.
+    pub leftover: Vec<u8>,
 }
 
 /// The clock and the off switch one hop runs under.
@@ -720,7 +732,13 @@ async fn exchange_head(
         }
     }
     let socket = dial(hop.url).await?;
-    let io: Box<dyn Io> = if hop.url.scheme() == HTTPS_SCHEME {
+    // Only an upgrade reaches a `wss` url; an HTTP request redirected to one is not a WebSocket.
+    let tls = if hop.upgrade {
+        super::target::uses_tls(hop.url)
+    } else {
+        hop.url.scheme() == HTTPS_SCHEME
+    };
+    let io: Box<dyn Io> = if tls {
         handshake(socket, hop.url, hop.tls).await?
     } else {
         Box::new(socket)
@@ -745,7 +763,7 @@ async fn exchange_on(
         if let Some((head, used)) = parse_head(&buffer).map_err(|f| (f, false))? {
             buffer.drain(..used);
             // 1xx heads are informational; `101` is final but has no body Node would read.
-            if (100..200).contains(&head.status) && head.status != 101 {
+            if (100..200).contains(&head.status) && head.status != SWITCHING_PROTOCOLS {
                 continue;
             }
             return Ok((io, head, buffer));
@@ -780,6 +798,18 @@ pub async fn send<'s, 'd>(
         _ => Vec::new(),
     };
     let location = first_value(&headers, "location").map(str::to_owned);
+    if hop.upgrade && head.status == SWITCHING_PROTOCOLS {
+        return Ok(RawResponse {
+            status: head.status,
+            status_message: head.reason,
+            headers,
+            set_cookies,
+            location,
+            buffer: Vec::new(),
+            cut_short: None,
+            upgraded: Some(Upgraded { io, leftover }),
+        });
+    }
     let mut live = match stream {
         Some(sink) if streamable(head.status, &headers) => {
             // The exchange budget covered a body that was going to end; this one is not.
@@ -813,7 +843,8 @@ pub async fn send<'s, 'd>(
                 }
             }
             if complete {
-                reusable = head.persistent && head.status != 101 && !asks_close(hop);
+                reusable =
+                    head.persistent && head.status != SWITCHING_PROTOCOLS && !asks_close(hop);
                 break;
             }
         }
@@ -856,6 +887,7 @@ pub async fn send<'s, 'd>(
         location,
         buffer: body,
         cut_short,
+        upgraded: None,
     })
 }
 

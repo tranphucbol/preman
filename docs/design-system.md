@@ -365,7 +365,8 @@ Phosphor has no mark per protocol, so `HTTP_REQUEST` (a request out, a response 
 Phosphor's grid: 256 units, a 16-unit stroke with round ends, one filled path. A new kind glyph is
 drawn the same way and checked at 16px beside its Phosphor neighbours. `REDIS_REQUEST` is the one
 product's mark among them, scaled to the same grid: that kind reaches one product, and the mark
-wears the verb's colour like the others. The tint is the kind's method
+wears the verb's colour like the others. `WEBSOCKET_REQUEST` is Phosphor's `chat`, because
+`GRPC_REQUEST` is a plug already and the two tints are close. The tint is the kind's method
 token: HTTP takes `GET`'s, since a new HTTP request starts as one. The sidebar's **New request**
 submenu, the `+` form's Type and a flow's request card all read it, so a kind looks the same
 wherever it is picked or shown.
@@ -381,8 +382,9 @@ and three copies of the map is how one of them ends up a shade off.
 `--color-method-kafka` is the seventh verb, Kafka's `PRODUCE` and `CONSUME`. It lives in
 `VERB_TOKENS`, not `COLOR_TOKENS`, because the six there are frozen against the TypeScript
 generator; `generate.rs` picks it after the six without moving them — the palette's orange when it
-stands apart, else the nearest colour that does. `--color-method-sql` and `--color-method-redis`, a
-rose, are picked after it in the same way, and the audit holds all nine pairwise distinct.
+stands apart, else the nearest colour that does. `--color-method-sql`,
+`--color-method-redis`, a rose, and `--color-method-websocket`, a teal, are picked after it in the same
+way, and the audit holds all ten pairwise distinct.
 
 The five `--color-brand-*` tokens are the databases a SQL request reaches: MySQL, MariaDB, TiDB,
 Postgres and SQLite, in `BRAND_TOKENS` (record 133). A logo is drawn in its product's colour, so

@@ -72,7 +72,7 @@ const PLAIN_MECHANISM: SaslMechanism = SaslMechanism::Plain;
 const WRITTEN_CODE: i64 = 0;
 const PRODUCER_MODE: &str = "producer";
 /// The largest integer a YAML number (a JS double) holds exactly.
-pub(crate) const MAX_SAFE_MS: f64 = 9_007_199_254_740_991.0;
+const MAX_SAFE_MS: f64 = 9_007_199_254_740_991.0;
 const SUBJECT_CACHE_PREFIX: &str = "subject:";
 const ID_CACHE_PREFIX: &str = "id:";
 const CONSUMER_MODE: &str = "consumer";

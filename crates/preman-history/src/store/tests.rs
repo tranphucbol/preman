@@ -175,6 +175,72 @@ fn given_a_run_when_its_request_ends_then_one_entry_keeps_what_was_sent_and_what
 }
 
 #[test]
+fn given_a_websocket_run_when_its_request_ends_then_the_entry_keeps_the_messages_and_the_close() {
+    let (_dir, _fake, history) = opened(HistorySettings::default());
+    let (run_id, node_id) = ("run-1".to_owned(), "updates".to_owned());
+    let close = StreamClose {
+        code: 1008,
+        reason: "no access".to_owned(),
+        ended_by: "server".to_owned(),
+    };
+    for event in [
+        RunEvent::RequestStart {
+            run_id: run_id.clone(),
+            node_id: node_id.clone(),
+            name: "Updates".to_owned(),
+            iteration: 0,
+        },
+        RunEvent::RequestSent {
+            run_id: run_id.clone(),
+            node_id: node_id.clone(),
+            target: "ws://api.test/updates".to_owned(),
+            sent: SentRequest::WebSocket {
+                url: "ws://api.test/updates".to_owned(),
+                headers: Vec::new(),
+            },
+        },
+        RunEvent::ResponseFrames {
+            run_id: run_id.clone(),
+            node_id: node_id.clone(),
+            frames: vec![SseFrame {
+                seq: 1,
+                at: 1.0,
+                event: "received".to_owned(),
+                data: "hello".to_owned(),
+                id: String::new(),
+                base64: false,
+            }],
+            byte_length: 5,
+            dropped: 0,
+        },
+        RunEvent::StreamEnd {
+            run_id: run_id.clone(),
+            node_id: node_id.clone(),
+            total: 1,
+            duration_ms: 12.0,
+            cut_short: None,
+            close: Some(close.clone()),
+        },
+        RunEvent::RequestEnd {
+            run_id: run_id.clone(),
+            node_id,
+            exit_code: preman_runner::wire::EXIT_BUSINESS,
+            return_code: None,
+        },
+    ] {
+        push(&history, event);
+    }
+
+    history.flush();
+
+    let rows = history.list(&query()).unwrap();
+    let entry = history.entry(rows[0].id).unwrap().unwrap();
+
+    assert_eq!(entry.close, Some(close));
+    assert_eq!(entry.frames[0].data, "hello");
+}
+
+#[test]
 fn given_a_body_the_event_carried_only_the_start_of_when_recorded_then_it_is_read_whole_from_the_engine()
  {
     let (_dir, fake, history) = opened(HistorySettings::default());

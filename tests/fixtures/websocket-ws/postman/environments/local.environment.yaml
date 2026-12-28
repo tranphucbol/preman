@@ -1,0 +1,6 @@
+name: local
+values:
+  - key: wsUrl
+    value: ws://localhost:8765
+  - key: orderId
+    value: "1001"

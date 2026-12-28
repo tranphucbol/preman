@@ -11,10 +11,10 @@ preman protos                       list the declared .proto files and the links
 preman protos --check               compile each declared .proto and list its methods
 preman protos link <name> <dir>     point a shared link at a checkout on this machine
 preman protos unlink [<name>]       name protos in this workspace relative again, not via a link
-preman import [curl|grpcurl] [--into <collection>]
-                                    turn a pasted curl or grpcurl into a request
+preman import [curl|grpcurl|wscat] [--into <collection>]
+                                    turn a pasted curl, grpcurl or wscat into a request
 preman import [--into <collection>] -- <pasted command>
-preman copy <collection/request>    print that request as a curl or grpcurl command
+preman copy <collection/request>    print that request as a curl, grpcurl or wscat command
 preman migrate --list               list the Postman cloud workspaces in reach
 preman migrate --workspace <id|name> --out <dir>
 preman open [<dir>]                 open the workspace in the desktop app (macOS)
@@ -65,7 +65,7 @@ preman --version                    print the version
 | `--repoint`                      | `protos link` only: move a link that already points elsewhere                                           |
 | `--check`                        | `protos` only: compile each declared proto; exit `1` if any fails                                       |
 | `--into <group>`                 | `import` only: the collection or folder to write into; optional with one collection                     |
-| `--format <name>`                | `import` only: `curl` or `grpcurl`, when the paste does not say                                         |
+| `--format <name>`                | `import` only: `curl`, `grpcurl` or `wscat`, when the paste does not say                                |
 | `--dry-run`                      | `import` and `migrate` only: print what would be written, write nothing                                 |
 | `--name <name>`                  | `import` only: name the request instead of taking the proposed one                                      |
 | `--from <path>`                  | `import` only: read the pasted command from a file instead of the fence                                 |
@@ -98,7 +98,8 @@ line break in a name or another value with one line to itself is printed as `\n`
 Characters that only change how text reads, such as the right-to-left override U+202E or a zero-width
 space, are printed as they are. A name or a body that holds one can look different from what it is.
 
-A body, a copied command and a JUnit report are written exactly as they came when standard output is a
+The messages of a WebSocket are printed that way everywhere. Any other body, a copied command and a JUnit
+report are written exactly as they came when standard output is a
 pipe or a file. Showing such a file with `cat` can still move the terminal.
 
 ## In CI
@@ -192,7 +193,7 @@ example, and a field's path what is below it. For the fields of a `.flow` file's
 `preman flow kinds --json`.
 
 ```sh
-preman schema                          # http, grpc, kafka, sql, redis, collection, example, …
+preman schema                          # http, grpc, kafka, sql, redis, websocket, collection, example, …
 preman schema kafka                    # every field of a Kafka request; kafka-request works too
 preman schema http body.graphql        # one field and those below it
 preman schema connections kafka.sasl   # a connection's fields start with its kind
@@ -202,7 +203,7 @@ preman schema http | grep -i header    # each field is one line
 
 The fields come from the code that reads the files, so they are those of the version you have. A field
 that preman only keeps says so. A key that is not listed is kept too and stops no run; `preman lint` warns about
-one in a Redis request or among a mock's conditions.
+one in a Redis request, under `preman` in a WebSocket request, or among a mock's conditions.
 
 `--json` prints a JSON Schema (draft-07) instead. An editor that reads schemas can then complete and check the
 files as you type. `request` is every kind of request in one, because an editor picks a schema by the file's name:
@@ -254,11 +255,13 @@ preman does not write this setting. After an update of preman, print the schema 
   MariaDB and TiDB [keep at once](sql.md#what-a-rollback-does-not-undo), is refused without it. See [Querying a database](sql.md)
 - [Redis requests](redis.md), one command each, on a [saved connection](connections.md#redis). A request with
   `mutationsEnabled` may change data, and there is no rollback: `--commit` does not apply
+- [WebSocket requests](websocket.md): the saved messages a request names are sent, and what comes back is read until a
+  limit, silence or the server ends it
 - Collections and folders in Postman order
 - Repeated collection runs with JSON or CSV iteration data
 - Postman environments, globals, collection variables, and the
   [dynamic variable set](../reference.md#variables)
-- Pre-request, post-response, and gRPC `onMessage` scripts, which run once per received message
+- Pre-request, post-response, and `onMessage` scripts, which run once per message a gRPC call or a WebSocket receives
 - Collection- and folder-level scripts and authentication, inherited by descendant requests
 - `bearer`, `basic`, and `apikey` authentication for both HTTP and gRPC
 - `pm.test`, `pm.expect`, cookies, `pm.sendRequest`, mutable `pm.request`, and sandbox `require()`
@@ -267,7 +270,7 @@ preman does not write this setting. After an update of preman, print the schema 
 - Environment writeback and JSON output for CI
 - JUnit reports for GitLab, Jenkins, and other CI test-report consumers
 
-Request kinds other than gRPC, HTTP, Kafka, SQL and Redis are not supported. Unsupported items in a
+Request kinds other than gRPC, HTTP, Kafka, SQL, Redis and WebSocket are not supported. Unsupported items in a
 collection run are reported instead of being executed.
 
 See [the reference](../reference.md) for selection rules, variable precedence, protocol behavior,

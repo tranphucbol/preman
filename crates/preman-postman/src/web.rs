@@ -114,6 +114,7 @@ pub async fn fetch(
             body,
             tls,
             pool,
+            upgrade: false,
         };
         let limits = Limits {
             deadline: Instant::now() + UNDICI_TIMEOUT,

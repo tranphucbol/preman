@@ -216,6 +216,7 @@ pub fn promote(hosts: &Hosts, root: &str, item: &ScratchItem) -> Result<(), Engi
     })?;
     let kind = match node.protocol {
         Some(CatalogProtocol::Grpc) => RequestKind::GrpcRequest,
+        Some(CatalogProtocol::WebSocket) => RequestKind::WebSocketRequest,
         _ => RequestKind::HttpRequest,
     };
     let created = engine(

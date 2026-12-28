@@ -14,6 +14,8 @@ const ONE_EVENT: u64 = 1;
 const NOTHING_HIDDEN: u64 = 0;
 const CONTENT_TYPE: &str = "content-type";
 const ONE_SPACE: &str = " ";
+/// More characters than a row can show, so a message of megabytes costs a row no more than a line.
+const SUMMARY_CHARS: usize = 1_000;
 /// The two shapes worth pretty-printing; a bare number parses but no indentation improves it.
 const JSON_OPENERS: [char; 2] = ['{', '['];
 const NEWLINE: &str = "\n";
@@ -58,9 +60,9 @@ pub fn frame_time(at: f64, offset_minutes: i32) -> String {
 /// One line of a frame for the collapsed row: every run of whitespace becomes one space, so the
 /// row is one line by construction and a virtualized list can estimate its size.
 pub fn frame_summary(data: &str) -> String {
-    let mut out = String::with_capacity(data.len());
+    let mut out = String::with_capacity(data.len().min(SUMMARY_CHARS));
     let mut in_space = false;
-    for character in data.chars() {
+    for character in data.chars().take(SUMMARY_CHARS) {
         if is_js_whitespace(character) {
             if !in_space {
                 out.push_str(ONE_SPACE);
@@ -89,7 +91,7 @@ pub fn frame_pretty(data: &str) -> Option<String> {
         .map(|value| stringify_pretty(&value))
 }
 
-/// How many frames the list is not showing; always the oldest, the end a reader is not watching.
+/// How many frames the list is not showing.
 pub fn hidden_frames(shown: u64, total: u64) -> u64 {
     total.saturating_sub(shown)
 }
@@ -105,20 +107,23 @@ pub fn message_tally(total: u64) -> String {
 }
 
 /// What the frame list says about itself, naming the hidden part rather than implying it.
-pub fn frame_count_label(shown: u64, total: u64) -> String {
-    count_label(frame_tally(total), hidden_frames(shown, total))
+/// `unbroken`: the hidden ones all came first, which is said only when it is so.
+pub fn frame_count_label(shown: u64, total: u64, unbroken: bool) -> String {
+    count_label(frame_tally(total), hidden_frames(shown, total), unbroken)
 }
 
-/// `frame_count_label` for a gRPC stream, whose frames are messages.
-pub fn message_count_label(shown: u64, total: u64) -> String {
-    count_label(message_tally(total), hidden_frames(shown, total))
+/// `frame_count_label` for a gRPC stream or a WebSocket, whose frames are messages.
+pub fn message_count_label(shown: u64, total: u64, unbroken: bool) -> String {
+    count_label(message_tally(total), hidden_frames(shown, total), unbroken)
 }
 
-fn count_label(tally: String, hidden: u64) -> String {
+fn count_label(tally: String, hidden: u64, unbroken: bool) -> String {
     if hidden == NOTHING_HIDDEN {
         tally
-    } else {
+    } else if unbroken {
         format!("{tally} · first {hidden} not kept")
+    } else {
+        format!("{tally} · {hidden} not kept")
     }
 }
 
@@ -211,6 +216,7 @@ mod tests {
     fn given_multiline_data_when_summarised_then_it_is_one_line() {
         assert_eq!(frame_summary("{\n  \"a\": 1,\n  \"b\": 2\n}"), r#"{ "a": 1, "b": 2 }"#);
         assert_eq!(frame_summary("  a\u{a0}\u{2028}b \t"), "a b");
+        assert_eq!(frame_summary(&"x".repeat(SUMMARY_CHARS * 2)).len(), SUMMARY_CHARS);
     }
 
     #[test]
@@ -240,15 +246,19 @@ mod tests {
     #[test]
     fn given_a_window_smaller_than_the_stream_when_labelled_then_the_gap_is_stated() {
         assert_eq!(hidden_frames(1000, 1240), 240);
-        assert_eq!(frame_count_label(1000, 1240), "1240 events · first 240 not kept");
-        assert_eq!(frame_count_label(12, 12), "12 events");
+        assert_eq!(frame_count_label(1000, 1240, true), "1240 events · first 240 not kept");
+        assert_eq!(frame_count_label(1000, 1240, false), "1240 events · 240 not kept");
+        assert_eq!(frame_count_label(12, 12, true), "12 events");
     }
 
     #[test]
     fn given_a_grpc_stream_when_labelled_then_its_frames_are_messages() {
-        assert_eq!(message_count_label(1, 1), "1 message");
-        assert_eq!(message_count_label(5, 5), "5 messages");
-        assert_eq!(message_count_label(1000, 1003), "1003 messages · first 3 not kept");
+        assert_eq!(message_count_label(1, 1, true), "1 message");
+        assert_eq!(message_count_label(5, 5, true), "5 messages");
+        assert_eq!(
+            message_count_label(1000, 1003, true),
+            "1003 messages · first 3 not kept"
+        );
         assert!(is_sent("sent"));
         assert!(!is_sent("received"));
     }

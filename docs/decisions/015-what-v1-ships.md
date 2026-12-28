@@ -1,6 +1,6 @@
 # 015: What v1 ships
 
-Status: Accepted
+Status: Accepted, amended by 152 (WebSockets are in)
 
 ## Decision
 

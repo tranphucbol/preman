@@ -1,0 +1,10 @@
+$kind: websocket-message
+name: Subscribe
+contentType: json
+content: |-
+  {
+    // {{nobodySetThis}} is in a comment, so it is not looked up
+    "action": "subscribe",
+    "orderId": "{{orderId}}"
+  }
+order: 1000

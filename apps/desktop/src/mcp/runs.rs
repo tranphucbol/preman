@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::known::Known;
 use protocol::flow::{FlowEnvelope, FlowEvent, StopReason};
 use protocol::{EngineError, EnginePush, RunEvent};
 use serde_json::{Map, Value, json};
@@ -26,6 +27,8 @@ pub const BODY_TEXT_BYTES: usize = 32 * 1024;
 
 #[derive(Default)]
 pub struct Collector {
+    /// The credentials these runs sent and received.
+    pub known: Known,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -94,17 +97,27 @@ impl Collector {
         let strays = std::mem::take(&mut state.strays);
         for (from, push) in strays {
             if from == root && push_run_id(&push) == Some(run_id) {
-                run.take(push);
+                run.take(push, &self.known);
             } else {
                 state.strays.push((from, push));
             }
         }
         if state.runs.len() == KEPT_RUNS {
-            state.runs.pop_front();
+            // One still going is needed to stop it.
+            let oldest = state.runs.iter().position(|run| run.done.is_some()).unwrap_or(0);
+            state.runs.remove(oldest);
         }
         state.runs.push_back(run);
         drop(state);
         self.changed.notify_all();
+    }
+
+    /// Whether an agent started the run and it is remembered.
+    pub fn knows(&self, root: &str, run_id: &str) -> bool {
+        self.lock()
+            .runs
+            .iter()
+            .any(|run| run.root == root && run.run_id == run_id)
     }
 
     /// Every push from every engine host passes here; only run pushes are looked at.
@@ -118,7 +131,7 @@ impl Collector {
             .iter_mut()
             .find(|run| run.root == root && run.run_id == run_id)
         {
-            run.take(push.clone());
+            run.take(push.clone(), &self.known);
         } else if state.pending > 0 && state.strays.len() < KEPT_STRAYS {
             state.strays.push((root.to_owned(), push.clone()));
         } else {
@@ -149,7 +162,18 @@ impl Collector {
 }
 
 impl Collected {
-    fn take(&mut self, push: EnginePush) {
+    fn take(&mut self, push: EnginePush, known: &Known) {
+        match &push {
+            EnginePush::RunEvent { event } => learn(known, event),
+            EnginePush::FlowEvent { events } => {
+                for envelope in events {
+                    if let FlowEvent::Request { event, .. } = &envelope.event {
+                        learn(known, event);
+                    }
+                }
+            }
+            _ => {}
+        }
         match push {
             EnginePush::RunEvent { event } if self.events.len() < KEPT_EVENTS => self.events.push(event),
             EnginePush::RunEvent { .. } => self.dropped += 1,
@@ -196,8 +220,8 @@ impl Collected {
 
     /// What an agent reads: one entry per request sent, in order, and how the run ended. Bodies
     /// are cut to [`BODY_TEXT_BYTES`]; the handle reads the rest.
-    pub fn summary(&self) -> Value {
-        self.summary_titled(&super::flows::Titles::new())
+    pub fn summary(&self, known: &Known) -> Value {
+        self.summary_titled(&super::flows::Titles::new(), known)
     }
 
     /// The flow run's file, `postman/flows/<name>.flow`, when this is a flow run.
@@ -209,9 +233,9 @@ impl Collected {
     }
 
     /// [`Self::summary`], a flow run's nodes named by `titles`.
-    pub fn summary_titled(&self, titles: &super::flows::Titles) -> Value {
+    pub fn summary_titled(&self, titles: &super::flows::Titles, known: &Known) -> Value {
         if !self.flow.is_empty() {
-            let mut summary = super::flows::summary(&self.flow, &[], titles);
+            let mut summary = super::flows::summary(&self.flow, &[], titles, known);
             summary["done"] = json!(self.done.is_some());
             if let Some(error) = self.done.as_ref().and_then(|done| done.error.as_ref()) {
                 summary["error"] = json!(error);
@@ -245,7 +269,9 @@ impl Collected {
             let Some(entry) = requests.last_mut() else {
                 continue;
             };
-            describe(entry, event);
+            // A long run may have pushed out what this request sent, and its body is cut below.
+            learn(known, event);
+            describe(entry, event, known);
         }
         let mut summary = Map::new();
         summary.insert("runId".into(), json!(self.run_id));
@@ -275,7 +301,17 @@ impl Collected {
     }
 }
 
-fn describe(entry: &mut Map<String, Value>, event: &RunEvent) {
+/// Keeps the credentials of what was sent and of what came back.
+fn learn(known: &Known, event: &RunEvent) {
+    match event {
+        RunEvent::RequestSent { sent, .. } => known.learn(&json!({ "sent": sent })),
+        RunEvent::ResponseHead { head, .. } => known.learn(&json!({ "headers": head.headers })),
+        RunEvent::SideRequest { summary, .. } => known.learn(&json!({ "sent": summary })),
+        _ => {}
+    }
+}
+
+fn describe(entry: &mut Map<String, Value>, event: &RunEvent, known: &Known) {
     match event {
         RunEvent::RequestSent { sent, .. } => {
             entry.insert("sent".into(), json!(sent));
@@ -286,7 +322,7 @@ fn describe(entry: &mut Map<String, Value>, event: &RunEvent) {
             entry.insert("timings".into(), json!(head.timings));
         }
         RunEvent::ResponseBody { body, .. } => {
-            let (text, cut) = clip(&body.preview, BODY_TEXT_BYTES);
+            let (text, cut) = known.clip(&body.preview, BODY_TEXT_BYTES);
             let mut value = json!({
                 "handle": body.handle,
                 "byteLength": body.byte_length,
@@ -304,7 +340,8 @@ fn describe(entry: &mut Map<String, Value>, event: &RunEvent) {
                 list.extend(frames.iter().map(|frame| json!(frame)));
             }
             if *dropped > 0 {
-                entry.insert("droppedFrames".into(), json!(dropped));
+                let before = entry.get("droppedFrames").and_then(Value::as_u64).unwrap_or(0);
+                entry.insert("droppedFrames".into(), json!(before + dropped));
             }
         }
         // The kept records come whole in the response body; a batch only moves the counts.
@@ -323,9 +360,12 @@ fn describe(entry: &mut Map<String, Value>, event: &RunEvent) {
             );
         }
         RunEvent::KafkaReadStart { .. } => {}
-        RunEvent::StreamEnd { cut_short, .. } => {
+        RunEvent::StreamEnd { cut_short, close, .. } => {
             if let Some(reason) = cut_short {
                 entry.insert("cutShort".into(), json!(reason));
+            }
+            if let Some(close) = close {
+                entry.insert("close".into(), json!(close));
             }
         }
         RunEvent::ResponseFailure { failure, .. } => {
@@ -350,18 +390,6 @@ fn push(entry: &mut Map<String, Value>, key: &str, value: Value) {
     if let Value::Array(list) = entry.entry(key).or_insert_with(|| Value::Array(Vec::new())) {
         list.push(value);
     }
-}
-
-/// `text` cut to at most `limit` bytes on a character boundary, and whether it was cut.
-pub(super) fn clip(text: &str, limit: usize) -> (&str, bool) {
-    if text.len() <= limit {
-        return (text, false);
-    }
-    let mut end = limit;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (&text[..end], true)
 }
 
 fn push_run_id(push: &EnginePush) -> Option<&str> {
@@ -449,7 +477,8 @@ mod tests {
 
     #[test]
     fn given_a_multibyte_text_when_clipped_then_it_cuts_on_a_boundary() {
-        assert_eq!(clip("aé", 2), ("a", true));
-        assert_eq!(clip("ab", 2), ("ab", false));
+        let known = Known::default();
+        assert_eq!(known.clip("aé", 2), ("a".to_owned(), true));
+        assert_eq!(known.clip("ab", 2), ("ab".to_owned(), false));
     }
 }

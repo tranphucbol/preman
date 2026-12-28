@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use preman_api::PremanError;
 use preman_api::migrate::{MigrateArgs, MigrationOutcome, list_cloud_workspaces, migrate_cloud_workspace};
 use preman_postman::progress::{MigrationProgress, MigrationReporter};
-use protocol::{CloudWorkspace, CloudWorkspaceList, MigrateOutcome, MigrateResult, SkippedItem};
+use protocol::{CloudWorkspace, CloudWorkspaceList, MessagesLeft, MigrateOutcome, MigrateResult, SkippedItem};
 
 /// `migrateProgress`: one push per step, unthrottled as Electron sends it.
 pub const PROGRESS_EVENT: &str = "migrate-progress";
@@ -141,6 +141,14 @@ fn outcome(done: MigrationOutcome) -> MigrateOutcome {
             .map(|item| SkippedItem {
                 path: item.path,
                 kind: item.kind,
+            })
+            .collect(),
+        messages_left: done
+            .messages_left
+            .into_iter()
+            .map(|left| MessagesLeft {
+                path: left.path,
+                count: left.count.map(|count| count as u64),
             })
             .collect(),
     }

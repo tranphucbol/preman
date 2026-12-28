@@ -88,6 +88,8 @@ its next call.
   waits up to `wait_seconds` (60 by default) and answers each request's status, headers, timings,
   tests, console and the first 32 KiB of its body. `read_body` pages through the rest by the body's
   handle; `wait_run` picks up a run that was still going.
+- `run` answers the messages of a gRPC stream or a [WebSocket](websocket.md) as `frames`, sent and received, and how a
+  WebSocket closed as `close`. The agent sends the messages the request lists, and no others.
 - `run`, `send_tab` and `run_flow` run a [SQL request](sql.md) read-only: a statement that changes
   data is refused, even when the request allows writes.
 - Over MCP a [Redis request](redis.md) is always read-only, whatever its settings say.
@@ -95,7 +97,8 @@ its next call.
   the app's [History](history.md).
 - `list_history` lists what was sent in a workspace, newest first, by the user and by agents, and
   filters by `request`, `text`, `source` (`all`, `you`, `agents`) and `outcome` (`any`, `ok`,
-  `failed`); `read_history` reads one entry whole, with its body's first 32 KiB.
+  `failed`); `read_history` reads one entry whole, with its body's first 32 KiB, a stream's first 500 messages
+  and a WebSocket's close.
 - `list_flows` lists the workspace's flows (`postman/flows/*.flow`, and those in its folders) with
   their inputs, scenarios, problems and last run. `list_flow_kinds` describes the block kinds
   preman understands, including their ports and fields. `read_flow` returns the exact JSON file and
@@ -111,7 +114,8 @@ its next call.
 - `list_flow_runs` lists kept run rows, newest first; `flow` filters to one flow, and `limit` is 20
   by default and at most 200. `run_flow` runs one, named by its id, its file name or a unique name,
   with `inputs`, `scenario`, `environment` and `timeout_seconds`, and waits like `run`; it answers
-  the stop explanation and every firing. `cancel_run` stops it. `read_flow_run` reads a kept run
+  the stop explanation and every firing. `cancel_run` stops it, or any other run an agent started. A run
+  or a connection you started is refused: only you end it. `read_flow_run` reads a kept run
   back by its run id, its number in [History](history.md) or `last`: the stop explanation, each
   firing and its outcome, the misses of each listening node grouped by reason, and a preview of
   every packet. A long run answers its first and last firings and packets, with `truncated` saying
@@ -122,7 +126,7 @@ its next call.
   `mock_status` answer the state, the listener's URL, its journal's URL and how many calls it kept.
   `list_mock_calls` lists the calls the mock received since it last started, the newest 50 unless `limit` (at most 1000)
   says otherwise, or the first after `since`, an id; `read_mock_call` reads one by `id` with its
-  answer, credential-looking headers masked and each body cut at 32 KiB like `read_body`.
+  answer, each body cut at 32 KiB like `read_body`.
 - The same tools reach a [code mock](mock.md#code-mocks) under `postman/mocks` when `mock` names
   one, by the name `list_mocks` gives, its folder's name or its title. `list_mocks` lists the
   example mock and each code mock with its scenarios, its `// @endpoint` lines, its state and
@@ -153,6 +157,33 @@ its next call.
 - `get_variables`, `read_history`, `run_flow`, `wait_run` and `read_flow_run` hide the values of
   keys that look like credentials (`token`, `secret`, `password`, …), in a flow's inputs and in
   its packets' previews. That is a guess from the name; a run still sends the real values.
+- **A credential in a header or a url is hidden in every answer**, when its name looks like one:
+  `Authorization: ••••••`, `?access_token=••••••&page=2`, the password in `https://user:••••••@host` and a user with no
+  password in a web url. That covers what was sent and what came back, gRPC metadata and `Set-Cookie` among it. In a url,
+  `sig` and names that end in `signature` count too. The name stays, so an agent sees that one was sent. A value that is
+  only a `{{variable}}` stays readable. The window, `preman run` and the stored history show what was sent.
+- While the app is open, a credential in the url or the headers of a request an agent ran is also hidden where it comes
+  back under another name, in a body, a console line or a failed test, when it has at least 8 characters.
+- An agent that writes a request leaves such a line as it is and the value is kept. A text that puts `••••••` anywhere
+  else, or under another name, or that would make the value readable, is refused. So is one that changes a list with a
+  name that has two values in the request, in that list or in another such as the url's parameters, and one for a tab with
+  unsaved changes; `edit_tab` is the way there. A command from `as_command` with `••••••` in it does not run as it is.
+- **Not hidden.** This is a guess, not a wall:
+  - an agent that may run scripts can print a credential in another form, and can send one to another host;
+  - names the guess does not know, such as `code`, `key` or `jwt`, and secrets in a url's path;
+  - a field of a body, such as `"token"`, that preman did not send as a credential;
+  - under another name: a token in a redirect's `Location` that the last page repeats, a header given to `pm.sendRequest`
+    that a console line repeats, a console line of a request that stopped before it was sent, and an agent's flow run
+    that is read after the app was restarted;
+  - that a value is the right one, to an agent that already has the whole of it;
+  - in a request file, a row that is commented out, a value used by a YAML alias, and a secret written into a script;
+  - a token beside a password (`https://TOKEN:x@host`), the rest of a value after a space in a url without quotes, and
+    a password with an unescaped `/`, `#` or quote;
+  - after about 36 later requests that each send a token and cookies of their own, an old token in a body that is read
+    again by its handle;
+  - a credential that was sent and comes back in a field named `key`;
+  - a number as a header's value in JSON, and part of a value where preman cuts a packet's or a Kafka record's preview.
+- `import_request` with a url that has a login needs a `name`.
 
 ## What is protected, and what is not
 

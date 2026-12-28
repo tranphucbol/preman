@@ -1,4 +1,4 @@
-//! The command aside: the active request as the curl or grpcurl line that does the same thing.
+//! The command aside: the active request as the curl, grpcurl or wscat line that does the same thing.
 //! Port of `panes/CommandPane.tsx`.
 //!
 //! The engine plans the command (`plan-command`, core's `copySelection`) from the tab's draft and

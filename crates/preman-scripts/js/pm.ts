@@ -587,10 +587,42 @@ export function create(host) {
     return response;
   };
 
+  // A WebSocket answers with its messages (record 152): `json()` is their data as one list, what the
+  // response body shows. A server that refused the handshake answers as over HTTP.
+  const makeWebSocketResponse = (info) => {
+    const { expect, makeHeaderList, makeMessageList } = loadChai();
+    const received = (info.messages ?? []).map((m) => ({ ...m, timestamp: new Date(m.timestamp) }));
+    const text = () => info.body ?? JSON.stringify(received.map((m) => m.data));
+    const response = {
+      code: info.code,
+      status: info.codeName,
+      message: info.message,
+      responseTime: info.durationMs,
+      responseSize: Buffer.byteLength(text()),
+      headers: makeHeaderList(info.headers),
+      messages: makeMessageList(received),
+      text,
+      json: () => {
+        try {
+          return JSON.parse(text());
+        } catch (cause) {
+          throw new Error(`response body is not valid JSON: ${messageOf(cause)}`);
+        }
+      },
+    };
+    if (info.close !== undefined) response.close = { ...info.close };
+    Object.defineProperty(response, "to", { get: () => expect(response).to, enumerable: false });
+    return response;
+  };
+
   const responseFacade = (info) => {
     if (info.protocol === "http") return { response: makeHttpResponse(info) };
     if (info.protocol === "sql") return { response: makeSqlResponse(info) };
     if (info.protocol === "redis") return { response: makeRedisResponse(info) };
+    if (info.protocol === "websocket") {
+      const response = makeWebSocketResponse(info);
+      return { response, message: response.messages.idx(0) };
+    }
     if (info.protocol === "kafka") {
       const response = makeKafkaResponse(info);
       return { response, message: response.messages.idx(0) };

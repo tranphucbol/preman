@@ -29,6 +29,7 @@ pub mod history;
 mod import;
 mod intent;
 pub mod mcp;
+mod message;
 pub mod mock;
 pub mod run;
 #[cfg(feature = "sample")]
@@ -50,15 +51,16 @@ pub use engine::{
 };
 pub use grep::{FieldStep, GrepMatch, GrepResult, MatchPlace};
 pub use import::{
-    CloudWorkspace, CloudWorkspaceList, DroppedFlag, ImportPlan, MigrateOutcome, MigrateResult, MigrationProgress,
-    SkippedItem,
+    CloudWorkspace, CloudWorkspaceList, DroppedFlag, ImportPlan, ImportedMessage, MessagesLeft, MigrateOutcome,
+    MigrateResult, MigrationProgress, SkippedItem,
 };
 pub use intent::Intent;
+pub use message::{EditedMessage, MessageEdit, SavedMessage, SavedMessageList};
 pub use run::{
     ConsoleLevel, ConsoleLine, ExitCode, FailureLocation, FailureStage, HeaderPairs, KafkaHeaderRow, KafkaMessageRow,
     KafkaPartitionCount, KafkaPreview, KafkaRows, KafkaTopic, ResponseBody, ResponseFailure, ResponseHead,
     RunAcknowledgement, RunArgs, RunEvent, ScriptLevel, ScriptOrigin, SentRequest, SideRequestRecord, SseFrame, Status,
-    TestResult, TestStatus, Timings,
+    StreamClose, TestResult, TestStatus, Timings,
 };
 pub use specs::{
     CommandFormat, CommandPlan, DeclaredSpec, ImportRoot, IncludeDir, LinkAction, LinkOverride, LinkOverrides,
@@ -113,7 +115,9 @@ pub enum CatalogProtocol {
     Kafka,
     Sql,
     Redis,
-    /// A request kind preman does not run, such as a websocket; listed so the tree is complete.
+    #[serde(rename = "websocket")]
+    WebSocket,
+    /// A request kind preman does not run, such as Socket.IO; listed so the tree is complete.
     Unsupported,
 }
 
@@ -135,7 +139,7 @@ pub struct CatalogNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<CatalogProtocol>,
     /// The HTTP method, the gRPC method's last segment, a Kafka request's `PRODUCE` or
-    /// `CONSUME`, `SQL`, or `REDIS`.
+    /// `CONSUME`, `SQL`, `REDIS`, or `WS`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     /// The declared `auth.type`, trimmed and lowercased; absent when the file declares none.
@@ -194,6 +198,8 @@ pub enum RequestKind {
     KafkaConsumer,
     SqlRequest,
     RedisRequest,
+    #[serde(rename = "websocket-request")]
+    WebSocketRequest,
 }
 
 /// What a tab holds: a catalog node or an environment.
@@ -592,6 +598,21 @@ mod tests {
     }
 
     #[test]
+    fn given_an_edit_of_a_saved_message_when_serialized_then_its_operation_is_named() {
+        let call = EngineCall::EditMessage {
+            node_id: "a".to_owned(),
+            edit: MessageEdit::Save {
+                file: "m".to_owned(),
+                content_type: "hex".to_owned(),
+                content: "0a".to_owned(),
+            },
+        };
+        let text = r#"{"kind":"edit-message","nodeId":"a","edit":{"op":"save","file":"m","contentType":"hex","content":"0a"}}"#;
+        assert_eq!(serde_json::to_string(&call).unwrap(), text);
+        assert_eq!(serde_json::from_str::<EngineCall>(text).unwrap(), call);
+    }
+
+    #[test]
     fn given_engine_requests_when_serialized_then_they_match_the_typescript_shape() {
         let read = EngineRequest {
             id: 7,
@@ -678,10 +699,20 @@ mod tests {
         let send = EngineCall::StreamSend {
             run_id: "run-3".to_owned(),
             message: "{}".to_owned(),
+            format: None,
         };
         assert_eq!(
             serde_json::to_string(&send).unwrap(),
             r#"{"kind":"stream-send","runId":"run-3","message":"{}"}"#
+        );
+        let hex = EngineCall::StreamSend {
+            run_id: "run-3".to_owned(),
+            message: "0a".to_owned(),
+            format: Some("hex".to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_string(&hex).unwrap(),
+            r#"{"kind":"stream-send","runId":"run-3","message":"0a","format":"hex"}"#
         );
         let close = EngineCall::StreamClose {
             run_id: "run-3".to_owned(),
@@ -689,6 +720,10 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&close).unwrap(),
             r#"{"kind":"stream-close","runId":"run-3"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&EngineCall::LetGo).unwrap(),
+            r#"{"kind":"let-go"}"#
         );
         let mut args = RunArgs::new("a");
         assert_eq!(serde_json::to_string(&args).unwrap(), r#"{"nodeId":"a"}"#);

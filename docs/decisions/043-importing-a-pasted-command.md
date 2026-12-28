@@ -1,6 +1,7 @@
 # 043: Importing a pasted command, behind a fence
 
 Status: Accepted, amended by 129 (a grpcurl paste with no `-proto` imports as a reflected request)
+and 152 (a `wscat` paste imports as a WebSocket request)
 
 ## Decision
 

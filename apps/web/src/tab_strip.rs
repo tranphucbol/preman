@@ -6,15 +6,19 @@
 
 use std::rc::Rc;
 
+use dioxus::core::spawn_forever;
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use protocol::DocumentKind;
 
 use crate::brand::SqlMarkGlyph;
 use crate::dom;
+use crate::editor;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::menu::{ContextMenu, Entry};
-use crate::method::{GRPC_LABEL, KAFKA_CLASS, REDIS_CLASS, REDIS_LABEL, UNSUPPORTED_LABEL, Verb, verb};
+use crate::method::{
+    GRPC_LABEL, KAFKA_CLASS, REDIS_CLASS, REDIS_LABEL, UNSUPPORTED_LABEL, Verb, WEBSOCKET_CLASS, WEBSOCKET_LABEL, verb,
+};
 use crate::model::tabs::Tab;
 use crate::popover::{Align, Anchor};
 use crate::session::{Ask, SessionStore};
@@ -48,18 +52,25 @@ struct Drag {
 }
 
 /// Closes a clean tab, and asks first for a dirty one: `closeTabOrAsk`.
-pub fn close_or_ask(store: WorkspaceStore, mut confirm: Signal<Option<String>>, id: &str) {
-    let dirty = store
-        .tabs
-        .peek()
-        .tabs
-        .iter()
-        .any(|tab| tab.node_id == id && tab.dirty());
+pub fn close_or_ask(store: WorkspaceStore, confirm: Signal<Option<String>>, id: &str) {
+    let id = id.to_owned();
+    spawn_forever(async move {
+        close_unless_dirty(store, confirm, id).await;
+    });
+}
+
+/// `true` once the tab is closed. The shortcut leaves the focus in the editor, so what was typed a
+/// moment ago is taken from it before the tab is read.
+async fn close_unless_dirty(store: WorkspaceStore, mut confirm: Signal<Option<String>>, id: String) -> bool {
+    editor::flush();
+    dom::sleep(0).await;
+    let dirty = store.tabs.peek().get(&id).is_some_and(|tab| tab.dirty());
     if dirty {
-        confirm.set(Some(id.to_owned()));
+        confirm.set(Some(id));
     } else {
-        store.close(id);
+        store.close(&id);
     }
+    !dirty
 }
 
 /// The menu of one tab, opened by a right-click or the menu key on it.
@@ -191,11 +202,13 @@ fn perform_tab(
             store.reveal_node(id);
         }
         TabAction::Close => {
-            close_or_ask(store, confirm, id);
-            // A dirty tab is still open behind its question, which holds the focus.
-            if store.tabs.peek().find(id).is_none() {
-                focus_active();
-            }
+            let id = id.to_owned();
+            spawn_forever(async move {
+                // A dirty tab is still open behind its question, which holds the focus.
+                if close_unless_dirty(store, confirm, id).await {
+                    focus_active();
+                }
+            });
         }
         TabAction::CloseOthers => close_many(store, session, Some(id.to_owned())),
         TabAction::CloseAll => close_many(store, session, None),
@@ -474,6 +487,9 @@ fn label(tab: &Tab, node: Option<&protocol::CatalogNode>) -> Element {
             Verb::Kafka { label } => rsx! { span { class: "shrink-0 font-mono text-2xs {KAFKA_CLASS}", "{label}" } },
             Verb::Sql => rsx! { SqlMarkGlyph { node_id: node.id.clone(), class: "shrink-0" } },
             Verb::Redis => rsx! { span { class: "shrink-0 font-mono text-2xs {REDIS_CLASS}", "{REDIS_LABEL}" } },
+            Verb::WebSocket => {
+                rsx! { span { class: "shrink-0 font-mono text-2xs {WEBSOCKET_CLASS}", "{WEBSOCKET_LABEL}" } }
+            }
             Verb::Http { label, class } => {
                 rsx! { span { class: "shrink-0 font-mono text-2xs uppercase {class}", "{label}" } }
             }

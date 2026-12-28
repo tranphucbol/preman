@@ -38,6 +38,7 @@ pub static PREMAN_DARK: Theme = Theme {
         B("#f2a56b"), // method-kafka
         B("#b8d86b"), // method-sql
         B("#ec7fc0"), // method-redis
+        B("#35a693"), // method-websocket
     ],
     brands: [
         B("#4479a1"), // brand-mysql
