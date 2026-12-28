@@ -7,8 +7,7 @@ use preman_errors::PremanError;
 use preman_workspace::collections::{RequestEntry, entry_at};
 use preman_workspace::discover::require_workspace;
 use preman_workspace::messages::{
-    MESSAGE_SUFFIX, MESSAGES_KEY, MessageEntry, SavedMessages, messages_of, read_messages,
-    write_message,
+    MESSAGE_SUFFIX, MESSAGES_KEY, MessageEntry, SavedMessages, read_messages, write_message,
 };
 use preman_workspace::path;
 use preman_workspace::paths::{resolve_collision, sanitise_segment};
@@ -149,8 +148,10 @@ pub fn edit_message(
         }
     };
     let named = path::basename(&now);
-    let after = messages_of(Path::new(root), &entry, folder_of(&document))?;
+    // The file is written, so a neighbour that does not read must not make this a failure.
+    let after = read_messages(Path::new(root), &entry, folder_of(&document))?;
     Ok(after
+        .messages
         .into_iter()
         .find(|message| path::basename(&message.file) == named))
 }

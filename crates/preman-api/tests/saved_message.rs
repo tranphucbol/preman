@@ -153,3 +153,27 @@ fn given_a_request_not_saved_yet_when_asked_for_its_messages_then_it_has_none() 
             .is_empty()
     );
 }
+
+#[test]
+fn given_a_neighbour_that_does_not_read_when_a_message_is_saved_or_renamed_then_it_is_done() {
+    let clone = clone_of(FIXTURE);
+    std::fs::write(message(&clone, "Broken"), "name: [").unwrap();
+    let save = MessageEdit::Save {
+        file: id("Subscribe"),
+        content_type: "text".into(),
+        content: "hello".into(),
+    };
+    let rename = MessageEdit::Rename {
+        file: id("Subscribe"),
+        name: "Join".into(),
+    };
+
+    let saved = edit_message(&clone.root, &request(&clone), &save).unwrap();
+    let renamed = edit_message(&clone.root, &request(&clone), &rename).unwrap();
+
+    assert_eq!(saved.map(|m| m.content), Some("hello".to_owned()));
+    assert_eq!(
+        renamed.map(|m| (m.name, m.file, m.content)),
+        Some(("Join".to_owned(), id("Join"), "hello".to_owned()))
+    );
+}
