@@ -45,7 +45,7 @@ pub fn byte_count(format: &str, content: &str) -> Option<usize> {
     let digits: Vec<char> = content.chars().filter(|c| !c.is_whitespace()).collect();
     match format {
         HEX => (digits.iter().all(char::is_ascii_hexdigit) && digits.len().is_multiple_of(HEX_DIGITS_A_BYTE))
-            .then(|| digits.len() / HEX_DIGITS_A_BYTE),
+            .then_some(digits.len() / HEX_DIGITS_A_BYTE),
         BASE64 => {
             let kept = digits.iter().rposition(|c| *c != BASE64_PAD).map_or(0, |at| at + 1);
             digits[..kept]

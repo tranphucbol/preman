@@ -848,7 +848,7 @@ pub fn ResponseFailure(
     let advice = refused.map_or_else(|| copy.hint.to_owned(), refused_hint);
     let message = answer
         .filter(|answer| refused.is_some() && !answer.trim().is_empty())
-        .unwrap_or_else(|| failure_text(&failure.message).into());
+        .unwrap_or_else(|| failure_text(&failure.message));
     let trailers = failure.trailers.len();
     let plural = if trailers == 1 { "trailer" } else { "trailers" };
     rsx! {
