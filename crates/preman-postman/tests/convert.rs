@@ -6,7 +6,7 @@ mod support;
 
 use bridge::source_from_js;
 use preman_errors::Exit;
-use preman_postman::convert::{FilePlan, SkippedItem, plan_workspace};
+use preman_postman::convert::{FilePlan, MessagesLeft, SkippedItem, plan_workspace};
 use preman_postman::progress::NoProgress;
 use preman_postman::write::apply_plan;
 use preman_workspace::environments::load_environment;
@@ -170,10 +170,52 @@ fn given_a_collection_name_with_a_slash_when_planned_then_it_becomes_one_safe_se
     assert_eq!(file_at(&plan, safe)["name"], "Refund / Core");
 }
 
+const SOCKET_FILE: &str = "postman/collections/Adapter/Legacy Socket.request.yaml";
+
+fn socket_plan(change: impl FnOnce(&mut Value)) -> FilePlan {
+    let mut detail = detail_of("item-websocket");
+    change(&mut detail);
+    let socket = leaf(WEBSOCKET_KIND, "Legacy Socket", detail);
+    plan(&source(vec![adapter(vec![socket])], vec![]))
+}
+
 #[test]
-fn given_a_websocket_item_when_planned_then_it_is_skipped_and_named() {
-    let socket = leaf(WEBSOCKET_KIND, "Legacy Socket", detail_of("item-websocket"));
-    let plan = plan(&source(vec![adapter(vec![socket])], vec![]));
+fn given_a_websocket_item_when_planned_then_it_is_a_request_whose_messages_stay_behind() {
+    let plan = socket_plan(|_| {});
+    assert_eq!(
+        file_at(&plan, SOCKET_FILE),
+        json!({
+            "$kind": WEBSOCKET_KIND,
+            "name": "Legacy Socket",
+            "url": "wss://adapter.example.test/stream",
+            "order": 0
+        })
+    );
+    assert!(plan.skipped.is_empty());
+    assert!(plan.counts.contains(&(WEBSOCKET_KIND.to_owned(), 1)));
+    // The cloud said nothing of messages, which is not that there are none.
+    assert_eq!(
+        plan.messages_left,
+        [MessagesLeft {
+            path: "Adapter/Legacy Socket".into(),
+            count: None
+        }]
+    );
+}
+
+#[test]
+fn given_the_messages_a_cloud_lists_when_planned_then_they_are_counted_and_not_in_the_file() {
+    let two = socket_plan(|detail| detail["messages"] = json!([{"id": "a"}, {"id": "b"}]));
+    assert_eq!(two.messages_left[0].count, Some(2));
+    assert!(file_at(&two, SOCKET_FILE).get("messages").is_none());
+
+    let none = socket_plan(|detail| detail["messages"] = json!([]));
+    assert!(none.messages_left.is_empty());
+}
+
+#[test]
+fn given_a_websocket_the_file_format_cannot_hold_when_planned_then_it_is_skipped_and_named() {
+    let plan = socket_plan(|detail| detail["url"] = json!({"raw": "wss://adapter.example.test"}));
     assert_eq!(
         plan.skipped,
         vec![SkippedItem {
@@ -181,8 +223,16 @@ fn given_a_websocket_item_when_planned_then_it_is_skipped_and_named() {
             kind: WEBSOCKET_KIND.into()
         }]
     );
-    assert!(!paths(&plan).contains(&"postman/collections/Adapter/Legacy Socket.request.yaml"));
-    assert!(plan.counts.iter().all(|(kind, _)| kind != WEBSOCKET_KIND));
+    assert!(!paths(&plan).contains(&SOCKET_FILE));
+    assert!(plan.messages_left.is_empty());
+}
+
+#[test]
+fn given_a_socket_io_item_when_planned_then_it_is_skipped_and_named() {
+    let socket = leaf("socket.io-request", "Chat", detail_of("item-websocket"));
+    let plan = plan(&source(vec![adapter(vec![socket])], vec![]));
+    assert_eq!(plan.skipped[0].path, "Adapter/Chat");
+    assert_eq!(plan.skipped[0].kind, "socket.io-request");
 }
 
 #[test]

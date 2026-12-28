@@ -324,7 +324,7 @@ fn migrate(target: &str) -> (Vec<MigrationProgress>, preman_postman::convert::Fi
 }
 
 #[test]
-fn given_a_workspace_id_when_migrated_then_the_workspace_is_on_disk_and_skipped_is_reported() {
+fn given_a_workspace_id_when_migrated_then_the_workspace_is_on_disk_and_what_stays_is_reported() {
     let temporary = TempDir::new("migrate");
     let (_, plan) = migrate(&temporary.join("work"));
     let count = |kind: &str| plan.counts.iter().find(|(k, _)| k == kind).map(|(_, n)| *n);
@@ -334,21 +334,21 @@ fn given_a_workspace_id_when_migrated_then_the_workspace_is_on_disk_and_skipped_
         ("environment", 1),
         ("grpc-request", 1),
         ("http-request", 2),
+        ("websocket-request", 1),
     ] {
         assert_eq!(count(kind), Some(expected), "{kind}");
     }
-    let skipped: Vec<_> = plan
-        .skipped
+    assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
+    let left: Vec<_> = plan
+        .messages_left
         .iter()
-        .map(|s| (s.path.as_str(), s.kind.as_str()))
+        .map(|left| (left.path.as_str(), left.count))
         .collect();
-    assert_eq!(
-        skipped,
-        vec![("Adapter/Legacy/Legacy Socket", "websocket-request")]
-    );
+    assert_eq!(left, [("Adapter/Legacy/Legacy Socket", None)]);
     for file in [
         ".postman/resources.yaml",
         "postman/collections/gRpc - Exchange/Exchange.request.yaml",
+        "postman/collections/Adapter/Legacy/Legacy Socket.request.yaml",
         "postman/environments/staging.environment.yaml",
     ] {
         assert!(temporary.0.join("work").join(file).exists(), "{file}");

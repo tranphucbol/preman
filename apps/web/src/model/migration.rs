@@ -19,12 +19,13 @@ const PHASE_MESSAGES: [(&str, &str); 6] = [
 ];
 
 /// What contains things first, then the things themselves.
-const KIND_LABELS: [(&str, &str, &str); 5] = [
+const KIND_LABELS: [(&str, &str, &str); 6] = [
     ("collection", "collection", "collections"),
     ("folder", "folder", "folders"),
     ("environment", "environment", "environments"),
     ("grpc-request", "gRPC request", "gRPC requests"),
     ("http-request", "HTTP request", "HTTP requests"),
+    ("websocket-request", "WebSocket request", "WebSocket requests"),
 ];
 
 /// `barScale`: the fill, floored to whole percents so it never claims more than was done.

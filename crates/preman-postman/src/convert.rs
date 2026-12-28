@@ -9,7 +9,7 @@ use preman_workspace::paths::{
     ORDER_STEP, POSTMAN_DIR, REQUEST_SUFFIX, RESOURCES_DIR, RESOURCES_FILE, resolve_collision_with,
     sanitise_segment,
 };
-use preman_workspace::schemas::{GROUP_DEFINITION, GRPC_REQUEST, HTTP_REQUEST};
+use preman_workspace::schemas::{GROUP_DEFINITION, GRPC_REQUEST, HTTP_REQUEST, WEBSOCKET_REQUEST};
 use preman_yaml::emit::stringify;
 use preman_yaml::value::{Map, Value};
 
@@ -23,7 +23,9 @@ const HTTP_KIND: &str = "http-request";
 const COLLECTION_KIND: &str = "collection";
 const FOLDER_KIND: &str = "folder";
 const ENVIRONMENT_KIND: &str = "environment";
-const WRITTEN_KINDS: [&str; 2] = [GRPC_KIND, HTTP_KIND];
+const WEBSOCKET_KIND: &str = "websocket-request";
+const WRITTEN_KINDS: [&str; 3] = [GRPC_KIND, HTTP_KIND, WEBSOCKET_KIND];
+const MESSAGES_KEY: &str = "messages";
 const GROUP_KINDS: [&str; 2] = [FOLDER_KIND, COLLECTION_KIND];
 
 pub const DROPPED_KEYS: [&str; 16] = [
@@ -82,6 +84,18 @@ pub const HTTP_KEY_ORDER: [&str; 11] = [
     "settings",
     "scripts",
 ];
+pub const WEBSOCKET_KEY_ORDER: [&str; 10] = [
+    KIND_KEY,
+    NAME_KEY,
+    "description",
+    "url",
+    "headers",
+    "queryParams",
+    "auth",
+    "settings",
+    "scripts",
+    "preman",
+];
 const DEFINITION_KEY_ORDER: [&str; 6] = [
     KIND_KEY,
     NAME_KEY,
@@ -106,12 +120,22 @@ pub struct SkippedItem {
     pub kind: String,
 }
 
+/// A WebSocket request whose saved messages stay in Postman: how its cloud hands them out is not
+/// known, so none is guessed at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessagesLeft {
+    pub path: String,
+    /// `None` when the cloud did not say whether there are any.
+    pub count: Option<usize>,
+}
+
 /// `FilePlan`: `counts` in the order each kind was first counted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FilePlan {
     pub files: Vec<PlannedFile>,
     pub skipped: Vec<SkippedItem>,
     pub counts: Vec<(String, usize)>,
+    pub messages_left: Vec<MessagesLeft>,
 }
 
 #[derive(Default)]
@@ -246,8 +270,17 @@ fn request_contents(
     order: f64,
 ) -> Result<(String, Option<String>), PremanError> {
     let grpc = item.kind == GRPC_KIND;
-    let schema = if grpc { &GRPC_REQUEST } else { &HTTP_REQUEST };
-    let parsed = parse_maybe(schema, item.detail.as_ref(), tree_path)?;
+    let (schema, order_keys) = match item.kind.as_str() {
+        GRPC_KIND => (&GRPC_REQUEST, &GRPC_KEY_ORDER[..]),
+        WEBSOCKET_KIND => (&WEBSOCKET_REQUEST, &WEBSOCKET_KEY_ORDER[..]),
+        _ => (&HTTP_REQUEST, &HTTP_KEY_ORDER[..]),
+    };
+    let detail = if item.kind == WEBSOCKET_KIND {
+        item.detail.as_ref().map(without_messages)
+    } else {
+        item.detail.clone()
+    };
+    let parsed = parse_maybe(schema, detail.as_ref(), tree_path)?;
     let proto = if grpc { proto_schema_of(&parsed) } else { None };
     let mut extra = vec![
         (KIND_KEY, Some(Value::Str(item.kind.clone()))),
@@ -262,11 +295,6 @@ fn request_contents(
         });
         extra.push((SCHEMA_KEY, schema));
     }
-    let order_keys: &[&str] = if grpc {
-        &GRPC_KEY_ORDER
-    } else {
-        &HTTP_KEY_ORDER
-    };
     let mut shaped = shape(&spread(&parsed, extra), order_keys, &[]);
     // A field the request schema does not model (a gRPC `description`) kept Postman's `null`
     // through the check; none of preman's own request fields means anything by one.
@@ -279,6 +307,24 @@ fn request_contents(
         with_order(shaped, order),
         proto.map(|(_, location)| location),
     ))
+}
+
+/// In a file `messages` names a folder; whatever the cloud has there is not that.
+fn without_messages(detail: &Value) -> Value {
+    let Some(map) = detail.as_map() else {
+        return detail.clone();
+    };
+    let mut kept = map.clone();
+    kept.remove(MESSAGES_KEY);
+    Value::Map(kept)
+}
+
+/// How many saved messages the cloud listed with `item`, when it did.
+fn messages_listed(item: &PostmanSourceItem) -> Option<usize> {
+    match item.detail.as_ref()?.get(MESSAGES_KEY)? {
+        Value::Seq(messages) => Some(messages.len()),
+        _ => None,
+    }
 }
 
 /// `definitionContents`: a collection's or folder's `.resources/definition.yaml`. Folders say
@@ -342,8 +388,30 @@ fn plan_items(
                 kind: item.kind.clone(),
             });
         } else {
-            let file = acc.claim(dir, &segment_for(&item.name, &tree_path)?, REQUEST_SUFFIX)?;
-            let (contents, spec) = request_contents(item, &tree_path, order)?;
+            let segment = segment_for(&item.name, &tree_path)?;
+            let (contents, spec) = match request_contents(item, &tree_path, order) {
+                Ok(written) => written,
+                // No WebSocket request of the real cloud has been seen. One that reads otherwise is
+                // skipped and named, as all of them were, and does not stop the rest.
+                Err(_) if item.kind == WEBSOCKET_KIND => {
+                    acc.plan.skipped.push(SkippedItem {
+                        path: tree_path,
+                        kind: item.kind.clone(),
+                    });
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let file = acc.claim(dir, &segment, REQUEST_SUFFIX)?;
+            if item.kind == WEBSOCKET_KIND {
+                let count = messages_listed(item);
+                if count != Some(0) {
+                    acc.plan.messages_left.push(MessagesLeft {
+                        path: tree_path,
+                        count,
+                    });
+                }
+            }
             acc.push(join_path(&[dir, &file]), contents);
             acc.specs.extend(spec);
             acc.count(&item.kind);

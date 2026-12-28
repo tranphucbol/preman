@@ -51,8 +51,8 @@ pub use engine::{
 };
 pub use grep::{FieldStep, GrepMatch, GrepResult, MatchPlace};
 pub use import::{
-    CloudWorkspace, CloudWorkspaceList, DroppedFlag, ImportPlan, MigrateOutcome, MigrateResult, MigrationProgress,
-    SkippedItem,
+    CloudWorkspace, CloudWorkspaceList, DroppedFlag, ImportPlan, MessagesLeft, MigrateOutcome, MigrateResult,
+    MigrationProgress, SkippedItem,
 };
 pub use intent::Intent;
 pub use message::{EditedMessage, MessageEdit, SavedMessage, SavedMessageList};

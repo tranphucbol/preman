@@ -3,7 +3,7 @@
 
 use preman_errors::{Exit, PremanError};
 use preman_yaml::check::Default::EmptyArray;
-use preman_yaml::check::Schema::{Array, Bool, Null, Num, Object, Str, Union};
+use preman_yaml::check::Schema::{Array, Bool, Null, Num, Object, Str, Union, Unknown};
 use preman_yaml::check::{Field, Presence, Schema, default, field, optional, safe_parse};
 use preman_yaml::value::{Map, Value};
 
@@ -170,6 +170,8 @@ pub static CLOUD_COLLECTION: Schema = Object(&[
 pub static ITEM_DETAIL: Schema = Object(&[
     field("name", Str),
     default("items", Array(&CLOUD_ITEM_STUB), EmptyArray),
+    // A WebSocket request's; only counted, as no real one has been seen.
+    optional("messages", Unknown),
 ]);
 
 /// `parseResponse(workspaceSchema, value, source)`: zod applies `dependencies`' `{}` default

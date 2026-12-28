@@ -79,6 +79,13 @@ pub struct SkippedItem {
     pub kind: String,
 }
 
+/// A WebSocket request whose saved messages stay in Postman; `count` when it said how many.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessagesLeft {
+    pub path: String,
+    pub count: Option<u64>,
+}
+
 /// What a migration wrote, narrowed to what the dialog reports.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -88,6 +95,8 @@ pub struct MigrateOutcome {
     /// Kind to count, in the order the migration counted them.
     pub counts: serde_json::Map<String, serde_json::Value>,
     pub skipped: Vec<SkippedItem>,
+    #[serde(default)]
+    pub messages_left: Vec<MessagesLeft>,
 }
 
 /// How far a running migration has got. `total` is absent for a phase whose size is unknown.
