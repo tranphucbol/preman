@@ -2,7 +2,7 @@
 
 ## Importing a pasted command
 
-**Copy as cURL** in a browser's devtools, or a `grpcurl` line from a runbook, becomes a request file:
+**Copy as cURL** in a browser's devtools, or a `grpcurl` or `wscat` line from a runbook, becomes a request file:
 
 ```sh
 pbpaste | preman import --into admin
@@ -57,8 +57,19 @@ too, and `-use-reflection` is dropped as already meant. `preman run <request> --
 it against a local `.proto` instead, without writing anything. See
 [Server reflection](protos.md#server-reflection).
 
-The desktop app does the same from the sidebar header's import button, **File ▸ Import from cURL or
-grpcurl…**, a group's context menu, or the command palette. The dialog pre-fills itself from the
+A `wscat` paste becomes a [WebSocket request](websocket.md). Each `-x` becomes a saved message, named
+**Message 1**, **Message 2** and so on, and the request sends all of them when it runs:
+
+```sh
+preman import --into orders -- wscat -c wss://api.example.test/live -s orders.v1 -x '{"action":"subscribe"}'
+```
+
+`-s` becomes the `Sec-WebSocket-Protocol` header, `--auth` basic auth, and `-n` turns the certificate check
+off. wscat waits two seconds after `-x`, or as long as `-w` says; preman's run ends by
+[its own rules](websocket.md#when-a-run-ends), so `-w` is reported and not kept.
+
+The desktop app does the same from the sidebar header's import button, **File ▸ Import from cURL, grpcurl
+or wscat…**, a group's context menu, or the command palette. The dialog pre-fills itself from the
 clipboard when it holds a command, and shows the exact document before anything is written.
 
 The [reference](../reference.md#import) lists what each flag becomes and why the rest are dropped.
@@ -66,7 +77,7 @@ The [reference](../reference.md#import) lists what each flag becomes and why the
 ## Copying a request as a command
 
 The other direction. `preman copy` prints one request as the command that would send it — `curl`
-for an HTTP request, `grpcurl` for a gRPC one, decided by the request's kind rather than by a flag:
+for an HTTP request, `grpcurl` for a gRPC one, `wscat` for a WebSocket, decided by the request's kind rather than by a flag:
 
 ```sh
 preman copy admin/Profile --env QC | pbcopy
@@ -106,8 +117,14 @@ script that would read the response messages is listed for what it is:
     onMessage                             not run; a command prints the response and runs no script on its messages
 ```
 
+A WebSocket request comes out as a `wscat` with its headers, its protocols and its certificate options.
+When it sends exactly one message and that is text, the message goes in `-x`. Several are left out and
+named, because wscat before 6.1 sends only the last `-x`; so is a `hex` or `base64` message, which wscat
+cannot send. wscat follows a redirect only with `-L`, which older versions do not know, so the list says
+to add it. SQL, Kafka and Redis requests have no such command.
+
 The app shows the same thing in a panel beside the request, opened with the **`</>`** button in the
-request bar, a request's context menu, **File ▸ Copy as cURL or grpcurl**, or the command palette.
+request bar, a request's context menu, **File ▸ Copy as cURL, grpcurl or wscat**, or the command palette.
 It follows your unsaved edits rather than what is on disk, so editing the url rewrites the command
 without saving first — a text box lands when you leave it, an editor when you pause. The clipboard
 is written when you press Copy and never on open.

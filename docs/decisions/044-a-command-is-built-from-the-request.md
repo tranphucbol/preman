@@ -1,6 +1,6 @@
 # 044: A command is built from the request, not from the send
 
-Status: Accepted
+Status: Accepted, amended by 152 (a WebSocket request copies as `wscat`)
 
 ## Decision
 

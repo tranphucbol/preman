@@ -55,6 +55,12 @@ order: 1000
 - Postman may drop `auth` and `scripts` from the request's own file when it saves it (`websocket-postman-drops`). Put them on
   the folder, as `websocket:beforeRequest`, `websocket:onMessage` and `websocket:afterResponse`.
 
+## From a wscat command
+
+`preman import --into Orders -- wscat -c wss://host/live -s orders.v1 -x '{"subscribe":"orders"}'` writes the request and
+one saved message for each `-x`, named `Message 1`, `Message 2`…, and lists them all in `send`. Rename them to what they do.
+A login or token in the command lands in the file: move it to a variable.
+
 ## When it stops
 
 At the first of `maxMessages` received (no default), `idleMs` of silence (2000), `maxDurationMs` (30000) or the server's

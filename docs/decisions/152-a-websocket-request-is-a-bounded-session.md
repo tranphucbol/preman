@@ -77,6 +77,15 @@ text, and lets the oldest go first; the newest stays at any size. The size is tw
 default, one sent and its answer, 10 MB each and a third longer in base64. The shell cuts its batch of at most 500
 messages in 32 ms by the same rule, so a fast burst keeps fewer. The rule is one function for WebSocket, gRPC and SSE.
 
+**`wscat` is its command line.** `curl` cannot hold a WebSocket conversation in a form people paste, and wscat is the
+client whose commands server docs show. Import turns every `-x` into a saved message, all of them sent; a message that
+cannot be written takes the request back, which would name one it does not have. Copy writes `-x` only for a
+single text message: before 6.1 wscat sends the last `-x` alone, and part of a conversation is another one.
+
+**A migration leaves saved messages in Postman, and says so.** No answer of the real cloud with a message in it has been
+seen, so how it hands them out is not guessed at. Each request is named, with the count when the cloud gave one. A
+request that does not read as a file is skipped and named, and does not stop the rest.
+
 **Extensions are refused, not ignored.** With `permessage-deflate` agreed, every frame would be one
 preman cannot read.
 

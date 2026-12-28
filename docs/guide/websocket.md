@@ -176,5 +176,5 @@ folder they are safe.
 ## What it does not do
 
 There is no compression, no proxy and no WebSocket over HTTP/2. Socket.IO is another protocol, and preman skips its
-requests. [`preman copy`](import-and-copy.md) has no command to print for a WebSocket request, and
-[`preman migrate`](migrate.md) does not bring them over yet.
+requests. [`preman copy`](import-and-copy.md) prints one as a `wscat` command and `preman import` reads
+one. [`preman migrate`](migrate.md) brings the requests over and leaves their saved messages in Postman.

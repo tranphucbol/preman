@@ -91,7 +91,7 @@ export const FEATURES: readonly Feature[] = [
     alt: "A comma deleted from a JSON body is underlined and named, and typing it back clears it",
   },
   {
-    title: "Paste a curl or grpcurl",
+    title: "Paste a curl, grpcurl or wscat",
     text: "A pasted command becomes a request file you can send straight away, and every flag that could not be kept is named.",
     page: "import-and-copy",
     file: "import.gif",

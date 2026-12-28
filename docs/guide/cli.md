@@ -11,10 +11,10 @@ preman protos                       list the declared .proto files and the links
 preman protos --check               compile each declared .proto and list its methods
 preman protos link <name> <dir>     point a shared link at a checkout on this machine
 preman protos unlink [<name>]       name protos in this workspace relative again, not via a link
-preman import [curl|grpcurl] [--into <collection>]
-                                    turn a pasted curl or grpcurl into a request
+preman import [curl|grpcurl|wscat] [--into <collection>]
+                                    turn a pasted curl, grpcurl or wscat into a request
 preman import [--into <collection>] -- <pasted command>
-preman copy <collection/request>    print that request as a curl or grpcurl command
+preman copy <collection/request>    print that request as a curl, grpcurl or wscat command
 preman migrate --list               list the Postman cloud workspaces in reach
 preman migrate --workspace <id|name> --out <dir>
 preman open [<dir>]                 open the workspace in the desktop app (macOS)
@@ -65,7 +65,7 @@ preman --version                    print the version
 | `--repoint`                      | `protos link` only: move a link that already points elsewhere                                           |
 | `--check`                        | `protos` only: compile each declared proto; exit `1` if any fails                                       |
 | `--into <group>`                 | `import` only: the collection or folder to write into; optional with one collection                     |
-| `--format <name>`                | `import` only: `curl` or `grpcurl`, when the paste does not say                                         |
+| `--format <name>`                | `import` only: `curl`, `grpcurl` or `wscat`, when the paste does not say                                |
 | `--dry-run`                      | `import` and `migrate` only: print what would be written, write nothing                                 |
 | `--name <name>`                  | `import` only: name the request instead of taking the proposed one                                      |
 | `--from <path>`                  | `import` only: read the pasted command from a file instead of the fence                                 |

@@ -25,8 +25,8 @@ preman protos [--check]
 preman protos link <name> <dir> [--repoint]
 preman protos unlink [<name>]
 preman lint [--strict]
-preman import [curl|grpcurl] [--into <group>] [--name <name>] [--from <path>] [--dry-run]
-preman import [curl|grpcurl] [--into <group>] -- <pasted command…>
+preman import [curl|grpcurl|wscat] [--into <group>] [--name <name>] [--from <path>] [--dry-run]
+preman import [curl|grpcurl|wscat] [--into <group>] -- <pasted command…>
 preman copy <collection/request>
 preman migrate --list
 preman migrate --workspace <id|name> --out <dir> [--dry-run]
@@ -104,7 +104,7 @@ Four belong to `import` alone:
 | `--into <group>`  | Which collection or folder receives the request. Required unless exactly one collection exists. |
 | `--name <name>`   | Name the request instead of taking the one proposed from the URL or method.                     |
 | `--from <path>`   | Read the pasted command from a file rather than from a fence or standard input.                 |
-| `--format <name>` | Force `curl` or `grpcurl` instead of reading the command word.                                  |
+| `--format <name>` | Force `curl`, `grpcurl` or `wscat` instead of reading the command word.                         |
 
 `--dry-run` and `--json` apply to `import` as well: the first prints the document and writes
 nothing, the second prints the plan, the chosen name, the destination, and the written path.
@@ -295,8 +295,8 @@ target the parent collection or folder.
 
 ## Import
 
-`preman import` turns one pasted `curl` or `grpcurl` command into a request file. The command word
-selects the parser; `--format`, or a `curl`/`grpcurl` word before the flags, overrides it.
+`preman import` turns one pasted `curl`, `grpcurl` or `wscat` command into a request file. The command word
+selects the parser; `--format`, or a `curl`/`grpcurl`/`wscat` word before the flags, overrides it.
 
 Where the text comes from, in order:
 
@@ -386,6 +386,33 @@ its schema each time it runs ([Server reflection](#server-reflection),
 
 `grpcurl list` and `grpcurl describe` are refused: neither is a request.
 
+### What a wscat becomes
+
+| wscat                    | Request                                                                                  |
+| ------------------------ | ---------------------------------------------------------------------------------------- |
+| `-c, --connect`          | `url`, as written; without a scheme it is `ws://`. Required                              |
+| `-H, --header`           | `headers`; of a name given twice, the last, as wscat sends it                            |
+| `-s, --subprotocol`      | the `Sec-WebSocket-Protocol` header, repeats joined with `, `                            |
+| `-o, --origin`, `--host` | the `Origin` and `Host` headers                                                          |
+| `--auth`                 | `auth.type: basic`, in place of an `Authorization` header                                |
+| `-n, --no-check`         | `settings.strictSSL: false`                                                              |
+| `-x, --execute`          | a saved message each, **Message 1**, **Message 2**…, all named in `preman.send` in order |
+| `-L, --location`         | nothing: preman follows redirects already                                                |
+
+A message is `json` when it reads as a JSON object or array, else `text`. The preview shows the messages;
+they are files of their own, written after the request, and when one cannot be written the request goes
+again.
+
+| Reason                                                                           | Flags                                           |
+| -------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `preman reads certificates through --ssl-*, not from a request file`             | `--ca`, `--cert`, `--key`, `--passphrase`       |
+| `a run ends by the request's preman.stopAfter: after 2 quiet seconds by default` | `-w, --wait`                                    |
+| `preman speaks version 13, the one servers speak`                                | `-p, --protocol`                                |
+| `output only`                                                                    | `-P, --show-ping-pong`, `--slash`, `--no-color` |
+| `a request file has no field for it`                                             | `--proxy`, `--max-redirects`                    |
+
+`wscat -l` is refused: it serves a WebSocket, and is not a request.
+
 ### The shell it accepts
 
 The text is split without a shell. `'…'`, `"…"` with `\"`, `\\`, `\$` and `` \` ``, and ANSI-C
@@ -407,8 +434,8 @@ the request file, resolves every `{{token}}`, and renders the words. Nothing is 
 runs, and no file is written, so `copy` uses only exit codes `0` and `1`
 ([ADR 044](decisions/044-a-command-is-built-from-the-request.md)).
 
-The dialect is decided by the request's kind, not by a flag: an `http-request` becomes `curl` and
-a `grpc-request` becomes `grpcurl`. There is no `--format`. A group selector is refused with the
+The dialect is decided by the request's kind, not by a flag: an `http-request` becomes `curl`,
+a `grpc-request` becomes `grpcurl` and a `websocket-request` becomes `wscat`. The other kinds have no command. There is no `--format`. A group selector is refused with the
 count and the request paths — one request, one command.
 
 A variable is found where a run finds it: `--var`, the environment, the collection's variables, then
@@ -454,19 +481,35 @@ is portable ([ADR 038](decisions/038-a-proto-is-declared-through-a-shared-link.m
 not. A method resolved from an embedded `methodDescriptor` has no `.proto` to name, so `schema`
 is listed as unexpressed and the command carries a warning that it will not run as written.
 
+### What a wscat carries
+
+| Request field                     | Command                                                                        |
+| --------------------------------- | ------------------------------------------------------------------------------ |
+| `url`                             | `-c <url>`, an `http` or `https` one as `ws` or `wss`                          |
+| `Sec-WebSocket-Protocol`          | one `-s` per protocol                                                          |
+| the other `headers`               | `-H 'key: value'`; of a name given twice wscat sends the last, which is warned |
+| `auth`                            | its resolved header or query parameter                                         |
+| `preman.send`                     | `-x <text>` when it names one message and that is text                         |
+| `settings.strictSSL: false`, `-k` | `-n`                                                                           |
+| `--ssl-*`                         | `--ca`, `--cert`, `--key`                                                      |
+
 ### What is not in the command, and why
 
-| Field                   | Reason                                                                    |
-| ----------------------- | ------------------------------------------------------------------------- |
-| each script, by name    | not run; a script that sets a header is not in this command               |
-| an `onMessage` script   | not run; a command prints the response and runs no script on its messages |
-| `pm.test assertions`    | a command has no test result                                              |
-| `variable writeback`    | `--save` writes the environment after a run; a command writes nothing     |
-| `cookie jar`            | populated by earlier responses in a run                                   |
-| `timeout`               | a `preman` run option, not a request field                                |
-| `iteration data`        | a command is one call                                                     |
-| `client key passphrase` | append it to `--cert` as `:<passphrase>` if you need it                   |
-| `schema`                | only for a descriptor-resolved gRPC method, as above                      |
+| Field                                              | Reason                                                                    |
+| -------------------------------------------------- | ------------------------------------------------------------------------- |
+| each script, by name                               | not run; a script that sets a header is not in this command               |
+| an `onMessage` script                              | not run; a command prints the response and runs no script on its messages |
+| `pm.test assertions`                               | a command has no test result                                              |
+| `variable writeback`                               | `--save` writes the environment after a run; a command writes nothing     |
+| `cookie jar`                                       | populated by earlier responses in a run                                   |
+| `timeout`                                          | a `preman` run option, not a request field                                |
+| `iteration data`                                   | a command is one call                                                     |
+| `client key passphrase`                            | append it to `--cert` as `:<passphrase>` if you need it                   |
+| `schema`                                           | only for a descriptor-resolved gRPC method, as above                      |
+| `message "<name>"`                                 | WebSocket: one of several, or one of bytes, which wscat cannot send       |
+| `redirects`                                        | WebSocket: preman follows them; wscat does with `-L`, if it has it        |
+| `preman.stopAfter`                                 | WebSocket: wscat ends 2 seconds after `-x`, or when you stop it           |
+| `settings.handshakeTimeout`, `settings.maxPayload` | WebSocket: wscat has no flag for it                                       |
 
 ### What is in cleartext
 
@@ -557,8 +600,10 @@ What is not:
 
 - The `.proto` files themselves are never copied. The request points at where Postman said the file
   is; a copy would be a snapshot going stale behind a request that claims to be built from it.
-- Request kinds the migration does not convert, WebSocket and Socket.IO among them, are skipped. Every skipped item is printed by its
-  full path.
+- The saved messages of a WebSocket request. Each such request is printed by its full path, with how many
+  messages it has when Postman says so; `--json` has them as `messagesLeft`, with `count: null` when it does not.
+- Request kinds the migration does not convert, Socket.IO among them, and a WebSocket request that does not
+  read as one. Every skipped item is printed by its full path.
 - Monitors, mocks, APIs, and specifications are not migrated.
 
 ## Flows
@@ -1838,7 +1883,7 @@ is worse than the CLI.
 | `cancel`                                                 | `null`                                   | Cancel a run by `runId`                                                              |
 | `variables`, `write-variable`                            | `VariableView`                           | The resolved layers, and a write that returns the re-read view                       |
 | `preview`                                                | `TextPreview`                            | What a text becomes on the next run, and the tokens it misses                        |
-| `plan-command`                                           | `CommandPlan`                            | A request as a cURL or grpcurl command                                               |
+| `plan-command`                                           | `CommandPlan`                            | A request as a cURL, grpcurl or wscat command                                        |
 | `run-report`                                             | `RunReportText`                          | A finished run as `json` or `junit` text                                             |
 | `list-methods`                                           | `MethodChoices`                          | The declared protos' methods, plus the request's own proto                           |
 | `message-skeleton`                                       | `string`                                 | A request's body from the schema Send uses, `{{token}}` filled in                    |
@@ -1846,7 +1891,7 @@ is worse than the CLI.
 | `specs`, `collect-protos`                                | see `specs.rs`                           | The declared protos and their links; the protos under a directory                    |
 | `plan-specs`, `plan-conversion`                          | see `specs.rs`                           | What declaring protos would write, without writing it                                |
 | `apply-specs`, `remove-spec`, `link-checkout`            | see `specs.rs`                           | Write a plan, remove a declaration, point a shared link                              |
-| `plan-import`                                            | `ImportPlan`                             | What a pasted cURL or grpcurl command would write                                    |
+| `plan-import`                                            | `ImportPlan`                             | What a pasted cURL, grpcurl or wscat command would write                             |
 | `grep`                                                   | `GrepResult`                             | Search the workspace                                                                 |
 | `git-status`                                             | `GitStatus`                              | The tree's decorations                                                               |
 | `body-head`, `-window`, `-search`, `-format`, `-release` | `BodyHead`, `BodyWindow`, …              | Read a response body that never traveled whole                                       |

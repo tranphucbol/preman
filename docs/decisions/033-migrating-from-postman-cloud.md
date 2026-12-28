@@ -126,8 +126,8 @@ last report to be the one dropped, and the last report is the one that says it f
 **A skipped request is named, not counted.** Websockets, socket.io and GraphQL-over-WS have no
 runner, so they are not written — and every one of them appears in the report by its path
 (`Adapter/Legacy/Legacy Socket`) rather than as "1 skipped". The number tells you nothing; the path
-tells you what to keep in Postman. (Since 152 preman runs a WebSocket request; the migration does not
-bring one over yet.)
+tells you what to keep in Postman. (Since 152 preman runs a WebSocket request, so the migration
+writes it and names the ones whose saved messages stay in Postman.)
 
 **The empty-destination rule is a refusal and not a merge.** Merging means deciding what to do with a
 request that exists in both places, and there is no answer to that which is not either data loss or a

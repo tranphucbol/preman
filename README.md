@@ -45,7 +45,7 @@ does the rest: history, branches and review. There is nothing to host and nothin
 - [Flows](docs/guide/flows.md) that chain requests, on a canvas or with `preman flow run`
 - [A mock server](docs/guide/mock.md) that answers from saved examples and records webhooks
 - [A linter](docs/guide/lint.md) that finds fields preman ignores, before you send anything
-- [Import a pasted `curl` or `grpcurl`](docs/guide/import-and-copy.md), or copy a request as one
+- [Import a pasted `curl`, `grpcurl` or `wscat`](docs/guide/import-and-copy.md), or copy a request as one
 - [History](docs/guide/history.md) of every request sent, from the app, the CLI or an agent
 - [MCP](docs/guide/mcp.md), so a coding agent can list, run and edit your requests
 - [A skill for coding agents](docs/guide/skill.md) that teaches them to write those requests:
@@ -125,7 +125,7 @@ changes only the value you touched, so comments and formatting in the YAML stay 
 - [Running from the terminal](docs/guide/cli.md): commands, options and CI reports.
 - [Linting](docs/guide/lint.md): fields preman ignores, found without sending a request.
 - [Protos](docs/guide/protos.md): a request's `.proto`, the method picker, shared links.
-- [Importing and copying commands](docs/guide/import-and-copy.md): `curl` and `grpcurl`, in and out.
+- [Importing and copying commands](docs/guide/import-and-copy.md): `curl`, `grpcurl` and `wscat`, in and out.
 - [Migrating from Postman cloud](docs/guide/migrate.md): a cloud workspace onto disk.
 - [Flows](docs/guide/flows.md): building, running and reading back flows.
 - [Mock server](docs/guide/mock.md): saved examples, webhooks, and checking a call arrived.
