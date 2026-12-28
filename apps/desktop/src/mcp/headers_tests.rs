@@ -387,7 +387,7 @@ fn given_long_lines_made_to_be_slow_when_masked_then_it_takes_no_time_to_speak_o
     ] {
         let started = std::time::Instant::now();
         let mut answer = json!({ "body": { "text": part.repeat(BYTES / part.len()) }, "console": [part.repeat(BYTES / part.len())] });
-        super::secrets::mask_answer(&mut answer);
+        super::secrets::mask_answer(&super::known::Known::default(), &mut answer);
         assert!(started.elapsed() < ENOUGH, "{part}: {:?}", started.elapsed());
     }
 }

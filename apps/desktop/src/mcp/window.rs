@@ -297,7 +297,7 @@ impl Server {
             let node_id = tab(shared, &catalog, &args.tab)?;
             let mut read = ask(shared, McpUiRequest::Read { node_id })?;
             if let Some(text) = read["text"].as_str() {
-                read["text"] = json!(secrets::masked_file(text));
+                read["text"] = json!(secrets::masked_file(&shared.runs.known, text));
             }
             with_path(&catalog, &mut read);
             Ok(read)
@@ -418,10 +418,10 @@ impl Server {
             // The page would match the text the agent was not shown.
             if let Some(text) = read["text"]
                 .as_str()
-                .filter(|text| secrets::masked_file(text) != **text)
+                .filter(|text| secrets::masked_file(&shared.runs.known, text) != **text)
                 && !edits.is_empty()
             {
-                let new_text = secrets::edited(text, &edits)?;
+                let new_text = secrets::edited(&shared.runs.known, text, &edits)?;
                 let old_text = text.to_owned();
                 edits = vec![McpTextEdit { old_text, new_text }];
                 revision = revision.or_else(|| read["revision"].as_str().map(str::to_owned));

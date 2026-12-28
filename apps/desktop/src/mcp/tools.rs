@@ -14,8 +14,8 @@ use axum::http::request::Parts;
 use preman_api::flow_file::{FlowMatch, match_flow};
 use protocol::flow::{FlowEditOp, FlowRunRequest, Position};
 use protocol::history::{FlowRunQuery, HistoryAgent, HistoryOutcome, HistoryQuery, HistorySource, LAST_RUN, MASK};
-use protocol::mcp::McpSettings;
 use protocol::mcp::{McpActivity, McpOutcome};
+use protocol::mcp::{McpSettings, McpUiAnswer, McpUiRequest};
 use protocol::scratch::ScratchItem;
 use protocol::{
     Catalog, CatalogNode, CatalogNodeKind, EngineCall, EngineError, EngineRequest, EngineResponse, Intent, MutateOp,
@@ -31,6 +31,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::headers::is_hidden;
+use super::known::LONGEST;
 use super::runs::BODY_TEXT_BYTES;
 use super::secrets;
 use super::{Known, Shared};
@@ -53,6 +54,8 @@ const DEFAULT_WAIT_SECONDS: u64 = 60;
 /// The longest an agent may hold a call open; a longer run is waited on again with `wait_run`.
 const MAX_WAIT_SECONDS: u64 = 600;
 const DEFAULT_SEARCH_LIMIT: u64 = 50;
+/// Matches looked at for one search, those inside a masked value among them.
+const SEARCH_CAP: u64 = 10_000;
 const MS_PER_SECOND: u64 = 1000;
 /// The Start node's kind, whatever its version: its outputs are the flow's inputs.
 const START_KIND: &str = "ev/endpoint@";
@@ -69,6 +72,7 @@ const DEFAULT_FLOW_RUN_LIMIT: u64 = 20;
 const MAX_FLOW_RUN_LIMIT: u64 = 200;
 
 /// Who called a tool and on what, for the activity record.
+#[derive(Default)]
 pub(super) struct Called {
     pub(super) client: Option<String>,
     workspace: Option<String>,
@@ -566,6 +570,7 @@ impl Server {
         work: impl FnOnce(&Shared) -> Answer + Send + 'static,
     ) -> Result<CallToolResult, ErrorData> {
         let shared = Arc::clone(&self.shared);
+        let known = &self.shared.runs.known;
         let started = Instant::now();
         let at = crate::store::now_ms() as u64;
         let answer = tokio::task::spawn_blocking(move || {
@@ -602,10 +607,10 @@ impl Server {
             answer
         })
         .await
-        .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+        .map_err(|error| ErrorData::internal_error(secrets::masked_text(known, &error.to_string()), None))?;
         Ok(match answer {
             Ok(mut value) => {
-                secrets::mask_answer(&mut value);
+                secrets::mask_answer(known, &mut value);
                 CallToolResult::success(vec![ContentBlock::text(pretty(&value))])
             }
             Err(refusal) => {
@@ -614,7 +619,7 @@ impl Server {
                     text.push('\n');
                     text.push_str(&detail);
                 }
-                CallToolResult::error(vec![ContentBlock::text(secrets::masked_text(&text))])
+                CallToolResult::error(vec![ContentBlock::text(secrets::masked_text(known, &text))])
             }
         })
     }
@@ -726,7 +731,9 @@ impl Server {
                     node_id: node.id.clone(),
                 },
             )?;
-            let text = document["text"].as_str().map(secrets::masked_file);
+            let text = document["text"]
+                .as_str()
+                .map(|text| secrets::masked_file(&shared.runs.known, text));
             Ok(json!({ "id": node.id, "file": document["file"], "kind": document["kind"], "text": text }))
         })
         .await
@@ -750,10 +757,17 @@ impl Server {
                 &root,
                 EngineCall::Grep {
                     query: args.query.clone(),
-                    limit: Some(args.limit.unwrap_or(DEFAULT_SEARCH_LIMIT)),
+                    limit: Some(SEARCH_CAP),
                 },
             )?;
-            secrets::mask_matches(&mut found, &args.query, |file| std::fs::read_to_string(file).ok());
+            let limit = args.limit.unwrap_or(DEFAULT_SEARCH_LIMIT);
+            secrets::mask_matches(
+                &shared.runs.known,
+                &mut found,
+                &args.query,
+                usize::try_from(limit).unwrap_or(usize::MAX),
+                |file| std::fs::read_to_string(file).ok(),
+            );
             Ok(found)
         })
         .await
@@ -921,11 +935,16 @@ impl Server {
             };
             let offset = args.offset.unwrap_or(0);
             let mut answer = window(offset, args.length.unwrap_or(limit).min(limit))?;
-            // A window can start inside a value whose name is before it.
+            // A window can start inside a value whose name is before it, and end inside a login.
             let start = answer["offset"].as_u64().unwrap_or(offset);
             let before = window(start.saturating_sub(limit), start.min(limit))?;
+            let after = match answer["nextOffset"].as_u64().filter(|_| answer["eof"] != true) {
+                Some(next) => window(next, LONGEST as u64)?,
+                None => Value::Null,
+            };
             if let (Some(before), Some(text)) = (before["text"].as_str(), answer["text"].as_str()) {
-                answer["text"] = json!(secrets::masked_after(before, text));
+                let after = after["text"].as_str().unwrap_or_default();
+                answer["text"] = json!(secrets::masked_between(&shared.runs.known, before, text, after));
             }
             Ok(answer)
         })
@@ -970,7 +989,7 @@ impl Server {
             let rows = shared.backend.history(&query).map_err(Refusal::new)?;
             let rows: Vec<_> = rows
                 .into_iter()
-                .filter(|row| secrets::is_found(row, &text))
+                .filter(|row| secrets::is_found(&shared.runs.known, row, &text))
                 .take(usize::try_from(limit).unwrap_or(usize::MAX))
                 .collect();
             Ok(json!(rows))
@@ -1002,10 +1021,11 @@ impl Server {
             let body = entry
                 .body
                 .as_ref()
-                .and_then(|_| shared.backend.history_body(args.id, BODY_TEXT_BYTES as u64));
+                .and_then(|_| shared.backend.history_body(args.id, (BODY_TEXT_BYTES + LONGEST) as u64));
             let mut answer = serde_json::to_value(&entry).unwrap_or_default();
             if let Some(text) = body {
-                answer["body"]["text"] = json!(text);
+                shared.runs.known.learn(&answer);
+                answer["body"]["text"] = json!(shared.runs.known.clip(&text, BODY_TEXT_BYTES).0);
             }
             Ok(answer)
         })
@@ -1408,7 +1428,7 @@ impl Server {
             let Some(row) = found else {
                 // A run of this agent's that history did not keep, with history off.
                 if let Some(run) = shared.runs.wait(&root, &args.run, Duration::ZERO) {
-                    return Ok(run.summary());
+                    return Ok(run.summary(&shared.runs.known));
                 }
                 return Err(Refusal::new(format!(
                     "no flow run \"{}\" is kept in this workspace",
@@ -1421,7 +1441,7 @@ impl Server {
                 .map_err(Refusal::new)?
                 .ok_or_else(|| Refusal::new(format!("no flow run \"{}\" is kept in this workspace", args.run)))?;
             let titles = flow_titles(shared, &root, &record.row.file);
-            let mut answer = super::flows::summary(&record.events, &record.packets, &titles);
+            let mut answer = super::flows::summary(&record.events, &record.packets, &titles, &shared.runs.known);
             answer["id"] = json!(record.row.id);
             answer["started"] = json!(record.row.started);
             answer["done"] = json!(record.row.exit_code.is_some());
@@ -1528,14 +1548,12 @@ impl Server {
                 return Err(Refusal::new(format!("\"{}\" is not a request", node.id)));
             }
             let text = if secrets::has_mask(&args.text) {
-                let node_id = node.id.clone();
-                let document = engine(shared, &root, EngineCall::ReadNode { node_id })?;
-                secrets::restored(&args.text, document["text"].as_str().unwrap_or_default())?
+                unmasked(shared, &root, &node.id, &args.text)?
             } else {
                 args.text
             };
             let item = redraft(shared, &root, &catalog, &node, text, client)?;
-            Ok(json!({ "id": node.id, "draft": true, "text": secrets::masked_file(&item.text) }))
+            Ok(json!({ "id": node.id, "draft": true, "text": secrets::masked_file(&shared.runs.known, &item.text) }))
         })
         .await
     }
@@ -1771,7 +1789,7 @@ pub(super) fn waited(shared: &Shared, root: &str, run_id: &str, wait_seconds: Op
         .flow_file()
         .map(|file| flow_titles(shared, root, file))
         .unwrap_or_default();
-    let mut summary = run.summary_titled(&titles);
+    let mut summary = run.summary_titled(&titles, &shared.runs.known);
     if run.done.is_none() {
         summary["hint"] = json!("still running: call wait_run with this runId, or cancel_run");
     }
@@ -1779,6 +1797,29 @@ pub(super) fn waited(shared: &Shared, root: &str, run_id: &str, wait_seconds: Op
 }
 
 /// The draft an agent left for `node_id` (record 100), new or an edit of a file.
+/// `text` with each mask replaced by the value of the request it was read from: its draft, else its file.
+/// Where the open tab has unsaved changes that give another text, the agent may have read those.
+fn unmasked(shared: &Shared, root: &str, node_id: &str, text: &str) -> Result<String, Refusal> {
+    let known = &shared.runs.known;
+    let node_id = node_id.to_owned();
+    let read = EngineCall::ReadNode {
+        node_id: node_id.clone(),
+    };
+    let document = engine(shared, root, read)?;
+    let whole = secrets::restored(known, text, document["text"].as_str().unwrap_or_default());
+    if let Some(McpUiAnswer::Done { data }) = shared.backend.window(McpUiRequest::Read { node_id })
+        && data["dirty"] == true
+        && let Some(unsaved) = data["text"].as_str()
+        && secrets::restored(known, text, unsaved).ok() != whole.as_ref().ok().cloned()
+    {
+        return Err(Refusal::new(
+            "the request has unsaved changes, and a •••••• of this text may stand for another value in them",
+        )
+        .with_details(vec!["change it with `edit_tab`, which keeps them".to_owned()]));
+    }
+    whole
+}
+
 pub(super) fn draft_of(shared: &Shared, root: &str, node_id: &str) -> Option<ScratchItem> {
     shared.backend.scratch()?.get(root, node_id)
 }

@@ -157,18 +157,25 @@ its next call.
 - `get_variables`, `read_history`, `run_flow`, `wait_run` and `read_flow_run` hide the values of
   keys that look like credentials (`token`, `secret`, `password`, …), in a flow's inputs and in
   its packets' previews. That is a guess from the name; a run still sends the real values.
-- **A credential in a header or a url is hidden in every answer**, by the same names: `Authorization: ••••••`,
-  `?access_token=••••••&page=2`, and the password in `https://user:••••••@host`. That covers what was sent and what came
-  back, gRPC metadata and `Set-Cookie` among it, in request files, runs, flows, history, mock calls, commands, response
-  bodies, console lines and errors. In a url, `sig` and `signature` count too. The name stays, so an agent sees that one
-  was sent. A value that is only a `{{variable}}` stays readable. The window, `preman run` and the stored history show
-  what was sent.
+- **A credential in a header or a url is hidden in every answer**, when its name looks like one:
+  `Authorization: ••••••`, `?access_token=••••••&page=2`, the password in `https://user:••••••@host` and a user with no
+  password in a web url. That covers what was sent and what came back, gRPC metadata and `Set-Cookie` among it. In a url,
+  `sig` and names that end in `signature` count too. The name stays, so an agent sees that one was sent. A value that is
+  only a `{{variable}}` stays readable. The window, `preman run` and the stored history show what was sent.
+- What an agent's run sent or got as such a credential is also hidden where it comes back under another name, in a body, a
+  console line or a failed test, when it has at least 8 characters.
 - An agent that edits a request leaves such a line as it is and the value is kept. A text that puts `••••••` anywhere
-  else, or that would make the value readable, is refused. A command from `as_command` with `••••••` in it does not run
-  as it is.
-- Not hidden: a secret in a url's path, one that a body holds outside its urls and headers, and names the guess does not
-  know, such as `code`.
-- `import_request` needs a `name` when the url has a login and no path, because the name would hold the login.
+  else, or under another name, or that would make the value readable, is refused. When the tab has unsaved changes,
+  `edit_tab` is the way. A command from `as_command` with `••••••` in it does not run as it is.
+- **Not hidden.** This is a guess, not a wall:
+  - an agent that may run scripts can print a credential in another form, and can send one to another host;
+  - names the guess does not know, such as `code`, `key` or `jwt`, and secrets in a url's path;
+  - a field of a body, such as `"token"`, that preman did not send as a credential;
+  - in a request file, a row that is commented out, a value used by a YAML alias, and a secret written into a script;
+  - a token beside a password (`https://TOKEN:x@host`), the rest of a value after a space in a url without quotes, and
+    a password with an unescaped `/`, `#` or quote;
+  - a number as a header's value in JSON, and part of a value where preman cuts a packet's or a Kafka record's preview.
+- `import_request` with a url that has a login needs a `name`.
 
 ## What is protected, and what is not
 

@@ -16,8 +16,11 @@ mod flows;
 mod headers;
 #[cfg(test)]
 mod headers_tests;
+mod known;
 pub mod live;
 mod mock;
+#[cfg(test)]
+mod probe_tests;
 pub mod runs;
 mod secrets;
 #[cfg(test)]
