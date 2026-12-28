@@ -95,6 +95,8 @@ pub enum EndedBy {
     /// It closed, or its connection went away.
     Server,
     Cancelled,
+    /// [`Session::finish`] was called.
+    User,
     /// It sent something preman cannot take.
     Fault,
 }
@@ -108,6 +110,7 @@ impl EndedBy {
             Self::Time => "time",
             Self::Server => "server",
             Self::Cancelled => "cancelled",
+            Self::User => "user",
             Self::Fault => "error",
         }
     }
@@ -171,6 +174,8 @@ pub struct Session {
     /// The front of the queue is taken, but not all of it is written.
     sending: bool,
     received: usize,
+    /// Set by [`Session::finish`]: when the session closes at the latest.
+    finish_by: Option<Instant>,
     /// When [`Session::next`] first waited since the last event.
     quiet_since: Option<Instant>,
     /// The end, from the moment it is known until it is given out, and when that is at the latest.
@@ -199,6 +204,7 @@ impl Session {
             queue: VecDeque::new(),
             sending: false,
             received: 0,
+            finish_by: None,
             quiet_since: None,
             ending: None,
             over: false,
@@ -216,6 +222,12 @@ impl Session {
         self.queue.push_back(payload);
         self.quiet_since = None;
         Ok(())
+    }
+
+    /// Closes with 1000 once what is queued is out. A server that reads nothing does not hold it open.
+    pub fn finish(&mut self) {
+        self.finish_by
+            .get_or_insert_with(|| Instant::now() + CLOSE_WAIT);
     }
 
     /// How many queued messages were not sent, or not whole.
@@ -255,12 +267,15 @@ impl Session {
             .quiet_since
             .and_then(|since| idle.map(|idle| since + idle));
         let signal = self.signal.clone();
+        let finish = self.finish_by;
         let ended = tokio::select! {
             biased;
             () = async { signal.as_ref().expect("guarded").cancelled().await }, if signal.is_some() =>
                 return Step::End(End::by_preman(EndedBy::Cancelled)),
             () = async { sleep_until(deadline.expect("guarded")).await }, if deadline.is_some() =>
                 EndedBy::Time,
+            () = async { sleep_until(finish.expect("guarded")).await }, if finish.is_some() =>
+                EndedBy::User,
             step = std::future::poll_fn(|cx| self.poll_step(cx, quiet)) => return step,
             () = async { sleep_until(silence.expect("guarded")).await }, if silence.is_some() =>
                 EndedBy::Idle,
@@ -285,6 +300,9 @@ impl Session {
                 Poll::Ready(Err(error)) => self.stream.get_mut().fail(error.to_string()),
                 Poll::Ready(Ok(false)) | Poll::Pending => {}
             }
+        }
+        if self.finish_by.is_some() && self.unsent() == 0 {
+            return Poll::Ready(Step::End(End::by_preman(EndedBy::User)));
         }
         let enough = self
             .limits

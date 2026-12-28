@@ -580,6 +580,7 @@ fn type_into(inbox: &UnboundedSender<StreamMessage>, text: &str) -> Result<(), S
     inbox
         .send(StreamMessage {
             text: text.to_owned(),
+            format: None,
             done,
         })
         .map_err(|_| "the stream closed".to_owned())?;

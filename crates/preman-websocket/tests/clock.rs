@@ -348,3 +348,44 @@ fn given_max_payload_when_read_then_it_is_megabytes_with_a_default_and_a_most_fo
     assert_eq!(max_payload_bytes(Some(300)), 300 * MEGABYTE);
     assert_eq!(max_payload_bytes(Some(usize::MAX)), usize::MAX);
 }
+
+#[tokio::test(start_paused = true)]
+async fn given_a_person_who_disconnects_when_the_server_reads_then_what_is_queued_goes_first() {
+    /// A client's frames carry a mask of four bytes.
+    const LAST: usize = 2 + 4 + 4;
+    const CLOSE: usize = 2 + 4 + 2;
+    let (mut session, mut server) = open(LIMITS).await;
+    tokio::spawn(async move {
+        let mut read = [0; LAST + CLOSE];
+        server.read_exact(&mut read).await.expect("both come");
+        assert_eq!((read[0], read[LAST]), (TEXT_FRAME[0], CLOSE_FRAME[0]));
+        let _ = server.write_all(&CLOSE_FRAME).await;
+    });
+    session
+        .send(Payload::Text("last".to_owned()))
+        .expect("it fits");
+    session.finish();
+    let started = Instant::now();
+
+    assert_eq!(finish(&mut session).await, (0, EndedBy::User));
+    assert_eq!(session.unsent(), 0);
+    assert_took(started, Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_a_server_that_reads_nothing_when_a_person_disconnects_then_it_ends_and_counts_the_rest()
+ {
+    let (mut session, _server) = open(LIMITS).await;
+    session
+        .send(Payload::Text("x".repeat(PIPE * 2)))
+        .expect("it fits");
+    session
+        .send(Payload::Text("last".to_owned()))
+        .expect("it fits");
+    session.finish();
+    let started = Instant::now();
+
+    assert_eq!(finish(&mut session).await, (0, EndedBy::User));
+    assert_eq!(session.unsent(), 2);
+    assert_took(started, CLOSE_WAIT * 2);
+}

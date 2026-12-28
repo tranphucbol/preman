@@ -52,28 +52,31 @@ pub(crate) const NO_FRAME_ID: &str = "";
 /// A frame's `at` when the clock is before 1970, which no frame list sorts on.
 const NO_TIME: f64 = 0.0;
 /// Messages sent by hand that may wait for the socket; past it a send is refused, not queued.
-const OPEN_STREAM_BACKLOG: usize = 256;
+pub(crate) const OPEN_STREAM_BACKLOG: usize = 256;
 const TYPED_LABEL: &str = "message";
 const TYPED_BODY_LABEL: &str = "the message is not valid JSON";
-const BACKLOG_FULL: &str =
+pub(crate) const BACKLOG_FULL: &str =
     "the stream is not taking messages yet; send again once it has caught up";
 const STREAM_CLOSED: &str = "the stream no longer takes messages";
 const SERIALIZE_FAILURE: &str = "Request message serialization failure: ";
 
 /// A message sent by hand into an open stream, and where the run says whether it went.
 pub struct StreamMessage {
-    /// One message, or an array of them, written as the message editor holds it: variables
-    /// resolve against the run's store, as the authored message's did.
+    /// Written as the message editor holds it: variables resolve against the run's store, as the
+    /// authored message's did. For gRPC, one message or an array of them.
     pub text: String,
+    /// What a WebSocket message's text is: `json`, `hex` and so on, as in a saved message. A gRPC
+    /// message has none.
+    pub format: Option<String>,
     /// Answered once the message is checked and queued, or refused; the stream goes on either way.
     pub done: std::sync::mpsc::Sender<Result<(), PremanError>>,
 }
 
 /// Where a run hands a client or bidi stream it keeps open after the authored messages
-/// (decision 13). Only the window's Send passes one: everywhere else a stream half-closes.
+/// (decision 13), or a WebSocket it opened without sending any (record 152). Only the window's Send passes one: everywhere else a stream half-closes.
 pub trait StreamPort: Send + Sync {
     /// The stream is open. `inbox` takes messages until the stream ends; dropping every sender of
-    /// it half-closes the stream, which is End streaming.
+    /// it half-closes the stream, which is End streaming, and closes a WebSocket with 1000.
     fn opened(&self, inbox: mpsc::UnboundedSender<StreamMessage>);
 }
 
@@ -298,7 +301,7 @@ enum Step {
 }
 
 /// The stream's side of an open inbox: the next message, or never once it closed.
-async fn next_typed(
+pub(crate) async fn next_typed(
     inbox: &mut Option<mpsc::UnboundedReceiver<StreamMessage>>,
 ) -> Option<StreamMessage> {
     match inbox {

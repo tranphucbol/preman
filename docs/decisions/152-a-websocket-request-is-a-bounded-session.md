@@ -62,6 +62,12 @@ broken server, so the output and the JSON report carry a warning.
 **A message not sent fails the run.** The file says it is sent. A run that passes without it would
 say something untrue.
 
+**A person's connection has no limits.** In the desktop app a person decides when it ends, so `stopAfter` and the
+request timeout do not, and the listed messages are not sent: the person sends them. `Disconnect` sends what is
+queued, closes with 1000 and lets `afterResponse` run. It is the call that ends a gRPC stream by hand, not
+`cancel`, which drops the socket and loses the close code and the tests. A message that cannot be sent as its
+format is refused alone, and the connection goes on.
+
 **Extensions are refused, not ignored.** With `permessage-deflate` agreed, every frame would be one
 preman cannot read.
 
@@ -86,8 +92,8 @@ preman cannot read.
   read, and tungstenite, which answers a ping before it reads, would hide them.
 - The answers to pings a server never reads take at most 1 MB beside the largest message to send. After
   that only the last ping is answered.
-- A sixth ending, `error`, stands beside messages, idle, time, server and cancelled: what the server sent
-  could not be taken.
+- Two more endings stand beside messages, idle, time, server and cancelled: `error`, when what the server sent
+  could not be taken, and `user`, when a person disconnected.
 - Compression, proxies and HTTP/2 are not supported.
 - The release `preman` for macOS on Apple silicon grows by about 240 KB, from 26.2 MB to 26.4 MB (0.9 %).
 - Tests run against `preman-websocket-fake`, whose frames are written by hand, so it cannot share a

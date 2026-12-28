@@ -416,6 +416,15 @@ pub enum EngineCall {
     Mutate {
         op: MutateOp,
     },
+    /// The saved messages of a WebSocket request: [`crate::SavedMessageList`].
+    Messages {
+        node_id: String,
+    },
+    /// Writes one saved message, answered with [`crate::EditedMessage`].
+    EditMessage {
+        node_id: String,
+        edit: crate::MessageEdit,
+    },
     Run {
         args: RunArgs,
     },
@@ -424,11 +433,15 @@ pub enum EngineCall {
     },
     /// Sends `message`, the message editor's text, into the open stream of an interactive run:
     /// one message, or each item of an array. A bad message fails this call, not the stream.
+    /// `format` is what a WebSocket message's text is, as a saved message's `contentType`.
     StreamSend {
         run_id: String,
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        format: Option<String>,
     },
-    /// Half-closes the open stream of an interactive run: End streaming.
+    /// Half-closes the open stream of an interactive run, which is End streaming, or closes its
+    /// WebSocket with 1000, which is Disconnect. Unlike `Cancel` the run goes on to its end.
     StreamClose {
         run_id: String,
     },

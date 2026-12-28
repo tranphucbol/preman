@@ -446,11 +446,16 @@ impl Runs {
 impl Runs {
     /// Sends `message` into `run_id`'s open stream and waits for the runner to check and queue
     /// it: a message that does not parse or encode fails here and the stream stays open.
-    pub fn send(&self, run_id: &str, message: String) -> Result<(), EngineError> {
+    pub fn send(&self, run_id: &str, message: String, format: Option<String>) -> Result<(), EngineError> {
         let (done, answer) = std::sync::mpsc::channel();
-        let sent = self
-            .inbox(run_id)
-            .is_some_and(|inbox| inbox.send(StreamMessage { text: message, done }).is_ok());
+        let sent = self.inbox(run_id).is_some_and(|inbox| {
+            let message = StreamMessage {
+                text: message,
+                format,
+                done,
+            };
+            inbox.send(message).is_ok()
+        });
         if !sent {
             return Err(no_open_stream(run_id));
         }
@@ -773,10 +778,10 @@ mod tests {
         args.interactive = true;
         let run_id = runs.start(args, None);
 
-        assert_eq!(runs.send(&run_id, "one".to_owned()), Ok(()));
-        let refused = runs.send(&run_id, "bad".to_owned()).unwrap_err();
+        assert_eq!(runs.send(&run_id, "one".to_owned(), None), Ok(()));
+        let refused = runs.send(&run_id, "bad".to_owned(), None).unwrap_err();
         assert_eq!(refused.message, "bad message");
-        assert_eq!(runs.send(&run_id, "two".to_owned()), Ok(()));
+        assert_eq!(runs.send(&run_id, "two".to_owned(), None), Ok(()));
         assert_eq!(runs.close(&run_id), Ok(()));
 
         let seen = until_done(&receiver);
@@ -785,7 +790,7 @@ mod tests {
             "{seen:?}"
         );
         let gone = format!("run {run_id} has no open stream");
-        assert_eq!(runs.send(&run_id, "three".to_owned()).unwrap_err().message, gone);
+        assert_eq!(runs.send(&run_id, "three".to_owned(), None).unwrap_err().message, gone);
         assert_eq!(runs.close(&run_id).unwrap_err().message, gone);
     }
 
@@ -796,7 +801,7 @@ mod tests {
             Ok(Vec::new())
         });
         let run_id = runs.start(RunArgs::new("a"), None);
-        let refused = runs.send(&run_id, "one".to_owned()).unwrap_err();
+        let refused = runs.send(&run_id, "one".to_owned(), None).unwrap_err();
         assert_eq!(refused.message, format!("run {run_id} has no open stream"));
         until_done(&receiver);
     }

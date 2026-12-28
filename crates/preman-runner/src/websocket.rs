@@ -36,13 +36,15 @@ use preman_workspace::limits::{
 use preman_workspace::messages::{MessageEntry, messages_of, pick_messages};
 use preman_yaml::Value as Yaml;
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 
 use crate::emit::{Emitter, RequestEvents, timings};
 use crate::events::flatten_headers;
 use crate::faker::SharedFaker;
 use crate::grpc_stream::{
-    BODY_CONTENT_TYPE, BODY_INDENT, HEADERS_TIMING, LEFT_OUT_WARNING, NO_FRAME_ID, RECEIVED_EVENT,
-    SENT_EVENT, STREAM_BODY_BYTES, STREAM_BODY_MESSAGES, now_ms,
+    BACKLOG_FULL, BODY_CONTENT_TYPE, BODY_INDENT, HEADERS_TIMING, LEFT_OUT_WARNING, NO_FRAME_ID,
+    OPEN_STREAM_BACKLOG, RECEIVED_EVENT, SENT_EVENT, STREAM_BODY_BYTES, STREAM_BODY_MESSAGES,
+    StreamMessage, next_typed, now_ms,
 };
 use crate::http::{
     DURATION_TIMING, InitialBody, content_type_of, sync_final_http_request, whole_ms,
@@ -70,6 +72,9 @@ const READY_CONTENT: &str = "text";
 /// How long a session without `preman.stopAfter.idleMs` waits in silence.
 const DEFAULT_IDLE_MS: u64 = 2_000;
 const NOT_SET: i64 = 0;
+const TYPED_SUBJECT: &str = "the message";
+/// `max_payload_bytes`' name for as much as preman takes: a message typed later may be any size.
+const NO_LIMIT: Option<usize> = Some(0);
 /// What the run list and the history show where an HTTP request shows its method.
 const WEBSOCKET_VERB: &str = "WS";
 /// The close codes of a server that is done rather than unhappy (RFC 6455 section 7.4.1).
@@ -171,16 +176,42 @@ fn ticked(
 /// body: one may name a variable nobody set, and a value may look like a comment.
 fn payload_of(message: &MessageEntry, store: &VariableStore) -> Result<Payload, PremanError> {
     let subject = format!("message \"{}\"", message.name);
-    let in_file = |error: PremanError| error.with_details([format!("file: {}", message.file)]);
-    let (kind, content) = if message.content_type == JSON_CONTENT {
-        let bare = preman_json::mask_comments(message.content.clone())
-            .map_err(|why| in_file(PremanError::new(format!("{subject} {why}"))))?;
-        (READY_CONTENT, bare)
-    } else {
-        (message.content_type.as_str(), message.content.clone())
-    };
+    let content = without_comments(&subject, &message.content_type, &message.content)
+        .map_err(|error| in_file(error, message))?;
     let filled = resolve(&content, store, &subject)?;
-    encode(&subject, kind, &filled).map_err(in_file)
+    encode(&subject, ready(&message.content_type), &filled).map_err(|error| in_file(error, message))
+}
+
+fn in_file(error: PremanError, message: &MessageEntry) -> PremanError {
+    error.with_details([format!("file: {}", message.file)])
+}
+
+/// The same for a message typed into an open connection.
+fn typed_payload(typed: &StreamMessage, store: &VariableStore) -> Result<Payload, PremanError> {
+    let format = typed.format.as_deref().unwrap_or(READY_CONTENT);
+    let content = without_comments(TYPED_SUBJECT, format, &typed.text)?;
+    let filled = resolve(&content, store, TYPED_SUBJECT)?;
+    encode(TYPED_SUBJECT, ready(format), &filled)
+}
+
+fn without_comments(
+    subject: &str,
+    content_type: &str,
+    content: &str,
+) -> Result<String, PremanError> {
+    if content_type != JSON_CONTENT {
+        return Ok(content.to_owned());
+    }
+    preman_json::mask_comments(content.to_owned())
+        .map_err(|why| PremanError::new(format!("{subject} {why}")))
+}
+
+fn ready(content_type: &str) -> &str {
+    if content_type == JSON_CONTENT {
+        READY_CONTENT
+    } else {
+        content_type
+    }
 }
 
 fn build_options<'a>(
@@ -320,18 +351,64 @@ struct Scripts<'s, 'a> {
     live: &'s mut LiveRequest,
 }
 
-/// Sends and reads until the session ends. A script never runs inside `block_on`: a `pm.sendRequest`
+enum Step {
+    Happened(Option<Event>),
+    /// A message sent by hand, or `None` once the port let go of the inbox.
+    Typed(Option<StreamMessage>),
+}
+
+/// Checks a message sent by hand as a run checks a saved one, then queues it. A refused message
+/// leaves the connection as it was.
+fn queue_typed(
+    typed: &StreamMessage,
+    session: &mut Session,
+    conversation: &mut Conversation<'_>,
+    store: &VariableStore,
+) -> Result<(), PremanError> {
+    let payload = typed_payload(typed, store)?;
+    if session.unsent() >= OPEN_STREAM_BACKLOG {
+        return Err(PremanError::new(BACKLOG_FULL));
+    }
+    let text = shown(&payload);
+    session.send(payload)?;
+    conversation.queued.push_back(text);
+    Ok(())
+}
+
+/// Sends and reads until the session ends. `inbox` is where a person's messages come from. A script never runs inside `block_on`: a `pm.sendRequest`
 /// blocks on the same runtime. Nothing is read while one runs.
 fn converse(
     machine: &mut Machine,
     mut session: Session,
+    mut inbox: Option<mpsc::UnboundedReceiver<StreamMessage>>,
     conversation: &mut Conversation<'_>,
     scripts: &mut Scripts<'_, '_>,
     handshake: &HttpInvokeResult,
     started: Instant,
 ) -> Result<(End, usize), PremanError> {
     loop {
-        match machine.runtime.block_on(session.next()) {
+        let step = machine.runtime.block_on(async {
+            tokio::select! {
+                biased;
+                typed = next_typed(&mut inbox) => Step::Typed(typed),
+                happened = session.next() => Step::Happened(happened),
+            }
+        });
+        let happened = match step {
+            Step::Happened(happened) => happened,
+            Step::Typed(Some(typed)) => {
+                let queued = queue_typed(&typed, &mut session, conversation, scripts.store);
+                // The caller may have stopped waiting; the connection does not care.
+                let _ = typed.done.send(queued);
+                continue;
+            }
+            Step::Typed(None) => {
+                inbox = None;
+                session.finish();
+                continue;
+            }
+        };
+        match happened {
             Some(Event::Sent) => conversation.sent(),
             Some(Event::Received(payload)) => {
                 let message = conversation.received(&payload);
@@ -402,10 +479,10 @@ fn failure_of(end: &End, unsent: usize) -> Option<PremanError> {
         );
     }
     left.map(|left| {
-        let when = if end.by == EndedBy::Server {
-            "the server closed the connection"
-        } else {
-            "the time was up"
+        let when = match end.by {
+            EndedBy::Server => "the server closed the connection",
+            EndedBy::User => "you disconnected",
+            _ => "the time was up",
         };
         PremanError::new(format!("{left} before {when}")).with_exit_code(Exit::Transport)
     })
@@ -432,7 +509,11 @@ fn session_warnings(
             messages(conversation.received),
             left_unsent(unsent).map_or_else(String::new, |left| format!(", with {left}"))
         ));
-    } else if conversation.sent > 0 && conversation.received == 0 && !failed {
+    } else if conversation.sent > 0
+        && conversation.received == 0
+        && end.by != EndedBy::User
+        && !failed
+    {
         warnings.push(format!(
             "{} sent and nothing came back; a slow server may need a longer preman.stopAfter.idleMs",
             messages(conversation.sent)
@@ -464,7 +545,12 @@ pub(crate) fn run_websocket_request(
     let mut warnings = chain.warnings.clone();
     // A bad limit or a name no message has stops the run before a script does anything.
     let plan = plan(options, request, &mut warnings)?;
-    let picked = ticked(options, entry, request)?;
+    // A person sends what they pick, so connecting sends nothing and waits for them.
+    let port = options.streams.as_ref();
+    let picked = match port {
+        Some(_) => Vec::new(),
+        None => ticked(options, entry, request)?,
+    };
     let auth = resolve_auth(entry, field(request, AUTH_FIELD));
     let mut live = build_live_http_request(build_options(
         request,
@@ -585,6 +671,15 @@ pub(crate) fn run_websocket_request(
                 .run_ms
                 .map(|ms| Duration::from_millis(ms).saturating_sub(started.elapsed()));
             limits.total = limits.total.into_iter().chain(left).min();
+            if port.is_some() {
+                limits = Limits {
+                    messages: None,
+                    idle: None,
+                    total: None,
+                    payload: limits.payload,
+                    outgoing: max_payload_bytes(NO_LIMIT),
+                };
+            }
             let total = limits.total;
             let mut session =
                 machine
@@ -594,9 +689,15 @@ pub(crate) fn run_websocket_request(
                 conversation.queued.push_back(shown(&payload));
                 session.send(payload)?;
             }
+            let inbox = port.map(|port| {
+                let (inbox, typed) = mpsc::unbounded_channel();
+                port.opened(inbox);
+                typed
+            });
             let (end, unsent) = converse(
                 machine,
                 session,
+                inbox,
                 &mut conversation,
                 &mut Scripts {
                     sink: &sink,

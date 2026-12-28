@@ -597,7 +597,7 @@ impl SessionStore {
                 return;
             };
             let message = read_text(&data, field::MESSAGE);
-            match bridge::engine::<Value>(EngineCall::StreamSend { run_id, message }).await {
+            match bridge::engine::<Value>(EngineCall::StreamSend { run_id, message, format: None }).await {
                 Ok(_) => self.settle(FailureSource::StreamMessage),
                 Err(error) => {
                     let mut failure = Failure::from(error);

@@ -32,6 +32,9 @@ use crate::fs::{io_error, is_dir, read_dir, usage};
 
 mod journal;
 mod messages;
+mod saved;
+
+pub use saved::{MessageEdit, edit_message, saved_messages};
 
 const COLLECTION_KIND: &str = "collection";
 const KAFKA_MODE_KEY: &str = "mode";

@@ -90,10 +90,14 @@ Most servers never close, so a run ends at the first of these:
 | `stopAfter.maxDurationMs` open                                                                             | `30000`, at most 30 minutes | `time`      |
 | the server closes, or the connection is lost                                                               |                             | `server`    |
 | <kbd>Ctrl</kbd>+<kbd>C</kbd>                                                                               |                             | `cancelled` |
+| `Disconnect` in the desktop app                                                                            |                             | `user`      |
 | the server sends what cannot be taken: a message over `maxPayload`, text that is not UTF-8, a broken frame |                             | `error`     |
 
 preman then closes with 1000 and waits up to a second for the server's answer. After an `error` it closes with 1009,
 1007 or 1002 instead.
+
+A connection opened in the desktop app has none of the `stopAfter` limits: it stays open until you disconnect or the
+server closes. It sends what you send by hand, and not the listed messages.
 
 - Every listed message is sent, even when the server has already sent `maxMessages`. What arrives meanwhile is not
   kept.

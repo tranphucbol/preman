@@ -10,12 +10,13 @@ use indexmap::IndexMap;
 use preman_errors::{Exit, PremanError};
 use preman_runner::{
     AbortSignal, BodyStore, RunEvent, RunEventSink, RunOutcome, RunPorts, RunSelectionArgs,
-    RunSelectionResult, WebSocketRunOutcome, run_selection,
+    RunSelectionResult, StreamMessage, StreamPort, WebSocketRunOutcome, run_selection,
 };
 use preman_scripts::tests::TestStatus;
 use preman_websocket_fake::{FakeWebSocket, FakeWebSocketOptions, Left, Received};
 use serde_json::{Value, json};
 use support::{Clone, Collect, Failure};
+use tokio::sync::mpsc::UnboundedSender;
 
 const TIMEOUT_MS: u64 = 10_000;
 /// Long enough for a client on this machine to leave.
@@ -766,5 +767,136 @@ fn given_wss_when_run_then_the_ca_is_checked_unless_the_file_turns_that_off() ->
     assert_eq!(over_tls(&orders, ORDER_UPDATES, Some(&ca))?, Exit::Ok);
     assert_eq!(over_tls(&orders, ORDER_UPDATES, None)?, Exit::Transport);
     assert_eq!(over_tls(&orders, &loose, None)?, Exit::Ok);
+    Ok(())
+}
+
+/// The window's side of an open connection.
+struct Hand(std::sync::mpsc::Sender<UnboundedSender<StreamMessage>>);
+
+impl StreamPort for Hand {
+    fn opened(&self, inbox: UnboundedSender<StreamMessage>) {
+        let _ = self.0.send(inbox);
+    }
+}
+
+fn type_into(
+    inbox: &UnboundedSender<StreamMessage>,
+    format: &str,
+    text: &str,
+) -> Result<(), String> {
+    let (done, answer) = std::sync::mpsc::channel();
+    inbox
+        .send(StreamMessage {
+            text: text.to_owned(),
+            format: Some(format.to_owned()),
+            done,
+        })
+        .map_err(|_| "the connection closed".to_owned())?;
+    answer
+        .recv_timeout(LEAVES_WITHIN)
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.message)
+}
+
+/// Connects as the window does, and gives the open connection to `person`.
+fn by_hand(
+    orders: &Orders,
+    selector: &str,
+    person: impl FnOnce(UnboundedSender<StreamMessage>),
+) -> RunSelectionResult {
+    let (opened, inbox) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let ports = RunPorts {
+                streams: Some(Arc::new(Hand(opened))),
+                ..RunPorts::default()
+            };
+            run_selection(&orders.args(selector), ports).expect("a websocket-request runs")
+        });
+        person(inbox.recv_timeout(LEAVES_WITHIN).expect("it opened"));
+        running.join().expect("the run")
+    })
+}
+
+#[test]
+fn given_a_person_who_connects_when_they_type_messages_then_only_those_are_sent()
+-> Result<(), Failure> {
+    let orders = Orders::start()?;
+
+    // The saved messages this request ticks stay here, and its limit of two messages is a run's.
+    let ran = by_hand(&orders, ORDER_UPDATES, |inbox| {
+        let json = "{\"id\": \"{{orderId}}\"} // {{nobodySetThis}}";
+        assert_eq!(type_into(&inbox, "json", json), Ok(()));
+        assert_eq!(type_into(&inbox, "hex", "0a 06"), Ok(()));
+        assert_eq!(type_into(&inbox, "text", "one more"), Ok(()));
+        let refused = type_into(&inbox, "hex", "0a 0").unwrap_err();
+        assert!(
+            refused.contains("the message is not valid hex"),
+            "{refused}"
+        );
+        let unset = type_into(&inbox, "text", "{{nobodySetThis}}").unwrap_err();
+        assert!(unset.contains("could not resolve all variables"), "{unset}");
+        assert_eq!(type_into(&inbox, "text", "still open"), Ok(()));
+    });
+
+    assert_eq!(ran.exit_code, Exit::Ok, "{:?}", ran.outcome);
+    assert_eq!(close(&ran), (1000, "", "user"));
+    assert_eq!(socket(&ran).sent, 4);
+    let Received::Text(first) = &orders.server.received()[0] else {
+        panic!("a text message");
+    };
+    assert_eq!(first.trim_end(), "{\"id\": \"1001\"}");
+    assert_eq!(
+        orders.server.received()[1..],
+        [
+            Received::Binary(vec![0x0a, 0x06]),
+            Received::Text("one more".to_owned()),
+            Received::Text("still open".to_owned()),
+        ]
+    );
+    assert_eq!(
+        orders.server.left(1, LEAVES_WITHIN),
+        [Left::Closed(Some(1000), String::new())]
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_person_who_connects_when_the_limits_of_a_run_pass_then_the_connection_stays_open()
+-> Result<(), Failure> {
+    let orders = Orders::start()?;
+    let limits =
+        "preman:\n  stopAfter:\n    maxMessages: 1\n    idleMs: 20\n    maxDurationMs: 40\n";
+    let selector = orders.add("Quiet", "/echo", limits, &[])?;
+
+    let ran = by_hand(&orders, &selector, |inbox| {
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(type_into(&inbox, "text", "one"), Ok(()));
+        assert_eq!(type_into(&inbox, "text", "two"), Ok(()));
+    });
+
+    assert_eq!((ran.exit_code, close(&ran)), (Exit::Ok, (1000, "", "user")));
+    assert_eq!(socket(&ran).sent, 2);
+    assert!(socket(&ran).report.warnings.is_empty());
+    Ok(())
+}
+
+#[test]
+fn given_an_open_connection_when_the_server_closes_then_the_next_message_is_refused()
+-> Result<(), Failure> {
+    let orders = Orders::start()?;
+    let selector = orders.add("Policy", "/close/1008/no-access", "", &[])?;
+
+    let ran = by_hand(&orders, &selector, |inbox| {
+        assert!(!inbox.is_closed() || type_into(&inbox, "text", "late").is_err());
+        let ended = Instant::now() + LEAVES_WITHIN;
+        while !inbox.is_closed() && Instant::now() < ended {
+            std::thread::yield_now();
+        }
+        assert!(type_into(&inbox, "text", "late").is_err());
+    });
+
+    assert_eq!(ran.exit_code, Exit::Business);
+    assert_eq!(close(&ran), (1008, "no-access", "server"));
     Ok(())
 }

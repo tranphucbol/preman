@@ -23,6 +23,7 @@ use preman_errors::PremanError;
 use preman_vars::interpolate::DynamicSource;
 use preman_workspace::atomic::write_file_atomic;
 use preman_workspace::js;
+use preman_workspace::messages::{MessageEntry, SavedMessages};
 use preman_workspace::path;
 use preman_workspace::paths::{
     ENVIRONMENT_SUFFIX, REQUEST_SUFFIX, definition_path_for, is_flow_file, is_flow_folder,
@@ -39,7 +40,7 @@ use crate::fs::{is_dir, usage};
 use crate::git::{GitStatus, read_git_status};
 use crate::grep::{GrepResult, grep_workspace};
 use crate::import::{CommandFormat, ImportPlan, PlanImportArgs, apply_import_plan, plan_import};
-use crate::mutate::{self, FieldEdit, RequestKind};
+use crate::mutate::{self, FieldEdit, MessageEdit, RequestKind};
 use crate::variables::{
     TextPreview, VariableView, preview_text, preview_texts, read_variables,
     remove_collection_variable, remove_environment_variable, remove_globals_value,
@@ -630,6 +631,33 @@ impl EngineHost {
         let document = Self::read_located(node_id, file.clone(), kind)?;
         state.written.insert(file, document.text.clone());
         Ok(document)
+    }
+
+    /// The saved messages of a WebSocket request.
+    pub fn messages(&self, node_id: &str) -> Result<SavedMessages, PremanError> {
+        let (file, _) = self.locate(&mut *self.lock()?, node_id)?;
+        mutate::saved_messages(&self.inner.root, &file)
+    }
+
+    /// One saved message written, answered with the message and the request re-read: a first
+    /// message, another name and a delete change the request too.
+    pub fn edit_message(
+        &self,
+        node_id: &str,
+        edit: &MessageEdit,
+    ) -> Result<(Option<MessageEntry>, NodeDocument), PremanError> {
+        let mut state = self.lock()?;
+        let (file, kind) = self.locate(&mut state, node_id)?;
+        let message = mutate::edit_message(&self.inner.root, &file, edit)?;
+        if let Some(message) = &message {
+            let written = path::join(&[&self.inner.root, &message.file]);
+            if let Ok(text) = std::fs::read_to_string(&written) {
+                state.written.insert(written, text);
+            }
+        }
+        let document = Self::read_located(node_id, file.clone(), kind)?;
+        state.written.insert(file, document.text.clone());
+        Ok((message, document))
     }
 
     /// A flow's text rewritten by `edit` under the write lock, answered with the re-read: the

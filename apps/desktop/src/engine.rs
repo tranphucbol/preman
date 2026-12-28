@@ -160,6 +160,7 @@ impl Engine {
                         exit_code: 1,
                     }),
             ),
+            EngineCall::Messages { .. } => EngineResponse::ok(id, &protocol::SavedMessageList::default()),
             EngineCall::ListMethods { .. } => EngineResponse::ok(id, &methods(catalog)),
             EngineCall::ReflectMethods { .. } => EngineResponse::ok(id, &reflected(catalog)),
             EngineCall::DescribeSchema { proto, .. } => EngineResponse::ok(id, &schema(catalog, proto.as_deref())),

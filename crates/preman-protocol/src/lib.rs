@@ -29,6 +29,7 @@ pub mod history;
 mod import;
 mod intent;
 pub mod mcp;
+mod message;
 pub mod mock;
 pub mod run;
 #[cfg(feature = "sample")]
@@ -54,6 +55,7 @@ pub use import::{
     SkippedItem,
 };
 pub use intent::Intent;
+pub use message::{EditedMessage, MessageEdit, SavedMessage, SavedMessageList};
 pub use run::{
     ConsoleLevel, ConsoleLine, ExitCode, FailureLocation, FailureStage, HeaderPairs, KafkaHeaderRow, KafkaMessageRow,
     KafkaPartitionCount, KafkaPreview, KafkaRows, KafkaTopic, ResponseBody, ResponseFailure, ResponseHead,
@@ -594,6 +596,21 @@ mod tests {
     }
 
     #[test]
+    fn given_an_edit_of_a_saved_message_when_serialized_then_its_operation_is_named() {
+        let call = EngineCall::EditMessage {
+            node_id: "a".to_owned(),
+            edit: MessageEdit::Save {
+                file: "m".to_owned(),
+                content_type: "hex".to_owned(),
+                content: "0a".to_owned(),
+            },
+        };
+        let text = r#"{"kind":"edit-message","nodeId":"a","edit":{"op":"save","file":"m","contentType":"hex","content":"0a"}}"#;
+        assert_eq!(serde_json::to_string(&call).unwrap(), text);
+        assert_eq!(serde_json::from_str::<EngineCall>(text).unwrap(), call);
+    }
+
+    #[test]
     fn given_engine_requests_when_serialized_then_they_match_the_typescript_shape() {
         let read = EngineRequest {
             id: 7,
@@ -680,10 +697,20 @@ mod tests {
         let send = EngineCall::StreamSend {
             run_id: "run-3".to_owned(),
             message: "{}".to_owned(),
+            format: None,
         };
         assert_eq!(
             serde_json::to_string(&send).unwrap(),
             r#"{"kind":"stream-send","runId":"run-3","message":"{}"}"#
+        );
+        let hex = EngineCall::StreamSend {
+            run_id: "run-3".to_owned(),
+            message: "0a".to_owned(),
+            format: Some("hex".to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_string(&hex).unwrap(),
+            r#"{"kind":"stream-send","runId":"run-3","message":"0a","format":"hex"}"#
         );
         let close = EngineCall::StreamClose {
             run_id: "run-3".to_owned(),

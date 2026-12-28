@@ -14,6 +14,7 @@ use preman_api::mutate::FieldEdit;
 use preman_api::specs;
 use preman_api::{PremanError, Step, Value};
 use preman_scripts::faker::FakerSource;
+use preman_workspace::messages::{MessageEntry, SavedMessages};
 use protocol::{CatalogNode, EngineCall, EngineError, EnginePush, EngineRequest, EngineResponse, Intent, PathStep};
 use serde::Serialize;
 
@@ -68,6 +69,57 @@ fn convert<T: Serialize, U: serde::de::DeserializeOwned>(value: &T) -> Result<U,
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
         .map_err(|error| engine_error(PremanError::new(error.to_string())))
+}
+
+fn saved_message(entry: MessageEntry) -> protocol::SavedMessage {
+    protocol::SavedMessage {
+        file: entry.file,
+        name: entry.name,
+        content_type: entry.content_type,
+        content: entry.content,
+    }
+}
+
+fn message_list(saved: SavedMessages) -> protocol::SavedMessageList {
+    protocol::SavedMessageList {
+        messages: saved.messages.into_iter().map(saved_message).collect(),
+        problems: saved.unreadable.into_iter().map(|error| error.message).collect(),
+    }
+}
+
+fn edit_message(
+    host: &EngineHost,
+    node_id: &str,
+    edit: &protocol::MessageEdit,
+) -> Result<protocol::EditedMessage, EngineError> {
+    use preman_api::mutate::MessageEdit;
+    let edit = match edit.clone() {
+        protocol::MessageEdit::Create {
+            name,
+            content_type,
+            content,
+        } => MessageEdit::Create {
+            name,
+            content_type,
+            content,
+        },
+        protocol::MessageEdit::Save {
+            file,
+            content_type,
+            content,
+        } => MessageEdit::Save {
+            file,
+            content_type,
+            content,
+        },
+        protocol::MessageEdit::Rename { file, name } => MessageEdit::Rename { file, name },
+        protocol::MessageEdit::Delete { file } => MessageEdit::Delete { file },
+    };
+    let (message, document) = host.edit_message(node_id, &edit).map_err(engine_error)?;
+    Ok(protocol::EditedMessage {
+        message: message.map(saved_message),
+        document: convert(&document)?,
+    })
 }
 
 /// `text` checked the way the runner reads `check`; it needs no workspace.
@@ -336,6 +388,10 @@ impl Live {
             EngineCall::WriteText { node_id, text } => {
                 respond(id, host.write_text(node_id, text).map_err(engine_error))
             }
+            EngineCall::Messages { node_id } => {
+                respond(id, host.messages(node_id).map(message_list).map_err(engine_error))
+            }
+            EngineCall::EditMessage { node_id, edit } => respond(id, edit_message(host, node_id, edit)),
             EngineCall::Mutate { op } => respond(id, self.mutate(host, std::slice::from_ref(op))),
             EngineCall::Variables { environment, at } => respond(
                 id,

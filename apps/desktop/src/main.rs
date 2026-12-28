@@ -603,8 +603,12 @@ fn engine(
             runs.cancel(run_id);
             return raw(&EngineResponse::ok(request.id, &serde_json::Value::Null));
         }
-        EngineCall::StreamSend { run_id, message } => {
-            return raw(&match runs.send(run_id, message.clone()) {
+        EngineCall::StreamSend {
+            run_id,
+            message,
+            format,
+        } => {
+            return raw(&match runs.send(run_id, message.clone(), format.clone()) {
                 Ok(()) => EngineResponse::ok(request.id, &serde_json::Value::Null),
                 Err(error) => EngineResponse::err(request.id, error),
             });

@@ -209,8 +209,12 @@ impl Served {
                 return EngineResponse::ok(request.id, &serde_json::Value::Null);
             }
             // On this request's own thread: it waits for the run to check the message.
-            EngineCall::StreamSend { run_id, message } => {
-                return match self.runs.send(run_id, message.clone()) {
+            EngineCall::StreamSend {
+                run_id,
+                message,
+                format,
+            } => {
+                return match self.runs.send(run_id, message.clone(), format.clone()) {
                     Ok(()) => EngineResponse::ok(request.id, &serde_json::Value::Null),
                     Err(error) => EngineResponse::err(request.id, error),
                 };
