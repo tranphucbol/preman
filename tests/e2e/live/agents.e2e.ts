@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 import { $, $$, browser, expect } from "@wdio/globals";
 
+import { AGENT, type McpStatus, call, serveAgents } from "../mcp.js";
 import { closeSettings, invoke, open, pickItem, rightClick, row, tabState, waitForTree } from "../support.js";
 
 // Agents driving the window over MCP (record 099): the status bar's chip, the Agents and
@@ -12,58 +13,8 @@ import { closeSettings, invoke, open, pickItem, rightClick, row, tabState, waitF
 const FIXTURE_ROW_COUNT = 7;
 const DEEP_ECHO_FILE = "postman/collections/payment/nested/Deep Echo.request.yaml";
 const AGENT_MADE_FILE = "postman/collections/payment/nested/Agent Made.request.yaml";
-const AGENT = "e2e-agent";
-// Out of the default (47825) and below the OS's ephemeral range.
-const MCP_PORT_FLOOR = 20_000;
-const MCP_PORT_SPAN = 10_000;
-const MCP_HEADERS = { "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
 const OUTPUT_DIR = process.env.PREMAN_SCREENSHOT_DIR;
 const SETTLE_MS = 400;
-
-interface McpSettings {
-  enabled: boolean;
-  port: number;
-  allowRun: boolean;
-  allowEdit: boolean;
-  openTabs: "background" | "switch" | "agent";
-  allowFocus: boolean;
-  writeCollection: boolean;
-}
-
-interface McpStatus {
-  settings: McpSettings;
-  token: string;
-}
-
-interface Called {
-  isError: boolean;
-  text: string;
-  json: Record<string, unknown> | unknown[] | null;
-}
-
-let url = "";
-let token = "";
-let next = 0;
-
-async function call(name: string, args: Record<string, unknown> = {}): Promise<Called> {
-  next += 1;
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { ...MCP_HEADERS, Authorization: `Bearer ${token}`, "x-preman-client": AGENT },
-    body: JSON.stringify({ jsonrpc: "2.0", id: next, method: "tools/call", params: { name, arguments: args } }),
-  });
-  const body = (await response.json()) as { result: { isError?: boolean; content: { text: string }[] } };
-  const text = body.result.content.map((part) => part.text).join("\n");
-  return { isError: body.result.isError === true, text, json: parsed(text) };
-}
-
-function parsed(text: string): Called["json"] {
-  try {
-    return JSON.parse(text) as Called["json"];
-  } catch {
-    return null;
-  }
-}
 
 async function shoot(name: string): Promise<void> {
   if (!OUTPUT_DIR) return;
@@ -97,21 +48,7 @@ function tab(title: string): ReturnType<typeof $> {
 describe("agents driving the window", () => {
   before(async () => {
     await waitForTree(FIXTURE_ROW_COUNT);
-    const before = await invoke<McpStatus>("mcp_status");
-    const port = MCP_PORT_FLOOR + Math.floor(Math.random() * MCP_PORT_SPAN);
-    const settings: McpSettings = {
-      ...(before?.settings as McpSettings),
-      enabled: true,
-      port,
-      allowRun: true,
-      allowEdit: true,
-      openTabs: "background",
-      allowFocus: false,
-      writeCollection: true,
-    };
-    const status = await invoke<McpStatus>("save_mcp_settings", { settings });
-    token = status?.token ?? "";
-    url = `http://127.0.0.1:${port}/mcp`;
+    await serveAgents();
   });
 
   it("givenTheServerOn_whenNoAgentCalled_thenTheChipIsIdleAndTheAgentsSectionSaysSo", async () => {

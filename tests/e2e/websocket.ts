@@ -185,6 +185,11 @@ export class Proxy {
     await new Promise<void>((done) => this.server.listen(Number(process.env[PROXY_PORT_ENV]), LOCALHOST, done));
   }
 
+  /** How many connections are open, a client and the fake counted apart. */
+  get held(): number {
+    return this.sockets.size;
+  }
+
   /** The connections end with no close frame. */
   drop(): void {
     for (const socket of this.sockets) socket.destroy();

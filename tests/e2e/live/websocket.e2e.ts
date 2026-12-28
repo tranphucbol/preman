@@ -1,17 +1,21 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { $, $$, browser, expect } from "@wdio/globals";
 import { Key } from "webdriverio";
 
+import { call, serveAgents } from "../mcp.js";
 import {
   MOD,
   atRest,
   closeAll,
   closeSettings,
+  invoke,
   open,
   pick,
   pickItem,
+  rightClick,
   unstyledClasses,
   waitForTree,
 } from "../support.js";
@@ -25,6 +29,8 @@ const THEMES = ["preman-dark", "preman-light"];
 const DRAWN = { width: 1440, height: 900 };
 const WAIT_MS = 15_000;
 const KEPT_ROWS = 1000;
+/** Long enough for a second connection to show itself. */
+const SETTLE_MS = 500;
 const NEW_ROW = "";
 const EDITOR = "#ws-message-pane .cm-content";
 const FAILED = "#response-failure";
@@ -317,8 +323,9 @@ describe("a WebSocket request in the window", () => {
       }, 1);
     });
     await $("#ws-connect").click();
-    // How many of the last ones are kept depends on how they fell into the window's batches.
-    await expect($("#stream-count")).toHaveText(new RegExp(`^${FLOOD_COUNT} messages · first 4\\d{3} not kept$`), {
+    // How many of the last ones are kept depends on how they fell into the window's batches, and
+    // "first" is only said when none is missing between two that are kept.
+    await expect($("#stream-count")).toHaveText(new RegExp(`^${FLOOD_COUNT} messages · (first )?4\\d{3} not kept$`), {
       wait: WAIT_MS,
     });
     const longest = await browser.execute(() => {
@@ -328,5 +335,78 @@ describe("a WebSocket request in the window", () => {
     });
     console.log(`a flood of ${FLOOD_COUNT} messages, longest block ${longest.toFixed(1)}ms`);
     await disconnect();
+  });
+
+  it("givenConnectPressedTwice_whenTheFirstIsStillStarting_thenOneConnectionOpens", async () => {
+    proxy.silent = true;
+    await open("Store Status");
+    await browser.execute(() => {
+      const button = document.querySelector<HTMLButtonElement>("#ws-connect");
+      button?.click();
+      button?.click();
+    });
+    await expect($("#ws-connect")).toHaveText("Cancel", { wait: WAIT_MS });
+    await browser.pause(SETTLE_MS);
+    expect(proxy.held).toBe(1);
+    await $("#ws-connect").click();
+    await expect($("#ws-connect")).toHaveText("Connect");
+  });
+
+  it("givenAnAgentsTab_whenTheReaderTypedAMessage_thenTheAgentCannotCloseItNorTheReaderEditMessagesOverItsDraft", async () => {
+    await serveAgents();
+    expect((await call("open_request", { collection: "orders", request: "Order Updates" })).isError).toBe(false);
+    await $('#tab-strip [role=tab][title="Order Updates"]').click();
+    await pick("#ws-message", NEW_ROW);
+    await pick("#ws-format", "text");
+    await retype("mine");
+    const refused = await call("close_tab", { tab: "Order Updates" });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("has unsaved changes");
+    await expect($(EDITOR)).toHaveText("mine");
+
+    const { revision } = (await call("read_tab", { tab: "Order Updates" })).json as { revision: string };
+    const edited = await call("edit_tab", {
+      tab: "Order Updates",
+      revision,
+      edits: [{ old_text: "name: Order Updates", new_text: "name: Order Updates\ndescription: by an agent" }],
+    });
+    expect(edited.isError).toBe(false);
+    const before = readFileSync(REQUEST, "utf8");
+    await pickMessage("Subscribe");
+    await $("#ws-more").click();
+    await pickItem("Duplicate");
+    await expect($("#request-editor")).toHaveText(expect.stringContaining("Save or discard the draft first."));
+    expect(readFileSync(REQUEST, "utf8")).toBe(before);
+    expect(readdirSync(MESSAGES)).not.toContain("Subscribe copy.message.yaml");
+
+    // The draft goes and the reader's message stays.
+    await rightClick("Order Updates");
+    await pickItem("Discard draft");
+    await $("#ask-submit").click();
+    await expect($("#ask-dialog")).not.toBeExisting();
+    await pick("#ws-message", NEW_ROW);
+    await expect($(EDITOR)).toHaveText("mine");
+  });
+
+  // Last: it leaves the workspace and comes back.
+  it("givenAConnectionHeldOpen_whenTheWindowLeavesTheWorkspace_thenItEnds", async () => {
+    const root = process.env.PREMAN_WORKSPACE ?? "";
+    const other = mkdtempSync(join(tmpdir(), "preman-websocket-other-"));
+    cpSync(root, other, { recursive: true });
+    try {
+      await open("Store Status");
+      await connect();
+      expect(proxy.held).toBe(2);
+      await invoke("open_workspace", { root: other });
+      await browser.waitUntil(() => proxy.held === 0, {
+        timeout: WAIT_MS,
+        timeoutMsg: "the connection outlived its workspace",
+      });
+      await waitForTree(ROW_COUNT);
+      await invoke("open_workspace", { root });
+      await waitForTree(ROW_COUNT);
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
   });
 });
