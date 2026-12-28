@@ -146,7 +146,8 @@ Right-click a tab, or focus it and press the menu key, for its menu:
    streaming** ends your side, and the request bar's **Cancel** ends the call
    ([Streaming methods](../reference.md#streaming-methods)). Closing the tab keeps the stream open.
    Leaving the workspace ends it: preman ends your side, and cancels the call if the server still
-   keeps it open after five seconds. A server-streaming call runs on.
+   keeps it open after five seconds. A server-streaming call runs on. The viewer keeps up to the last
+   1,000 messages, or the last 32 MB of them, and says how many are not kept.
 8. **Save.** `Cmd+S` writes the request file; until then the chip, the picker and Generate read the
    draft.
 
@@ -321,6 +322,7 @@ A `text/event-stream` response is read as it arrives. The Body tab becomes a lis
 first, each with the time it landed and expandable to its full data; the header states how many have
 arrived and how many bytes, and says whether the stream is still open. Nothing about it waits for the
 stream to close, which is the point — a completion stream is worth watching, not worth waiting for.
+The list keeps up to the last 1,000 events, or the last 32 MB of them, and says how many are not kept.
 **Cancel** closes the socket and keeps every event that had already arrived; a stream the server or
 the network cut short instead says so above the list. `preman run` does not stream: it buffers, so
 `--timeout-request` stays a hard ceiling in CI
