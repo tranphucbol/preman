@@ -1,5 +1,5 @@
-//! `panes/ImportPane.tsx`: a curl or grpcurl command in, a request file out. The engine plans the
-//! import (what the file will hold, what it dropped), the reader names it and picks its group,
+//! `panes/ImportPane.tsx`: a curl, grpcurl or wscat command in, a request file out. The engine plans
+//! the import (what the file will hold, what it dropped), the reader names it and picks its group,
 //! and Import writes it and opens it.
 
 use dioxus::prelude::*;
@@ -12,9 +12,9 @@ use crate::icons::{self, ICON_SIZE, glyph};
 use crate::method::method_class;
 use crate::model::body::CodeLanguage;
 use crate::model::import::{
-    CLOSE_LABEL, DESTINATION_LABEL, DROPPED_TITLE, IMPORT_LABEL, NAME_LABEL, NO_GROUPS_HINT, PANE_TITLE, PASTE_LABEL,
-    PASTE_PLACEHOLDER, PLANNING_HINT, Preview, WARNINGS_TITLE, can_import, default_target, import_op, import_targets,
-    pasted_command,
+    CLOSE_LABEL, DESTINATION_LABEL, DROPPED_TITLE, IMPORT_LABEL, MESSAGES_TITLE, NAME_LABEL, NO_GROUPS_HINT,
+    PANE_TITLE, PASTE_LABEL, PASTE_PLACEHOLDER, PLANNING_HINT, Preview, WARNINGS_TITLE, can_import, default_target,
+    import_op, import_targets, pasted_command,
 };
 use crate::session::{Failure, SessionStore};
 use crate::shell::{AppearanceStore, FIELD};
@@ -26,6 +26,7 @@ const CONTENT: &str = "modal-enter fixed left-1/2 top-1/2 z-menu flex max-h-[cal
 const BOX: &str = "flex h-44 shrink-0 flex-col border-b border-line";
 const DOCUMENT: &str = "flex h-56 shrink-0 flex-col overflow-hidden rounded-sm border border-line";
 const NOTE_TITLE: &str = "flex items-center gap-1.5 text-xs font-medium text-warn";
+const MESSAGES_TITLE_CLASS: &str = "text-xs font-medium text-ink-dim";
 const NOTE_LIST: &str = "mt-1 flex flex-col gap-0.5 pl-5 text-xs text-ink-dim";
 const EDITOR_FILL: &str = "min-h-0 flex-1";
 
@@ -322,6 +323,19 @@ fn Planned(
                     ul { class: NOTE_LIST,
                         for warning in plan.warnings.iter() {
                             li { key: "{warning}", "{warning}" }
+                        }
+                    }
+                }
+            }
+            if !plan.messages.is_empty() {
+                div { id: "import-messages",
+                    p { class: MESSAGES_TITLE_CLASS, {MESSAGES_TITLE} }
+                    ul { class: NOTE_LIST,
+                        for message in plan.messages.iter() {
+                            li { key: "{message.name}", class: "truncate",
+                                "{message.name}: "
+                                span { class: "font-mono", "{message.content}" }
+                            }
                         }
                     }
                 }

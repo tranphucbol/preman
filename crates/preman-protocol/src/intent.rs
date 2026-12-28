@@ -32,7 +32,7 @@ pub enum Intent {
     SelectEnvironment { environment: Option<String> },
     /// "Run…" on a group: opens the collection runner.
     Run { node_id: String },
-    /// "Copy as cURL or grpcurl".
+    /// "Copy as cURL, grpcurl or wscat".
     CopyAsCommand { node_id: String },
     /// "New request" and a kind: asks for a name, then `create-request`.
     CreateRequest { parent_id: String, kind: RequestKind },
@@ -40,7 +40,7 @@ pub enum Intent {
     CreateFolder { parent_id: String },
     /// The header's "New collection".
     CreateCollection,
-    /// "Import from cURL or grpcurl…".
+    /// "Import from cURL, grpcurl or wscat…".
     Import { parent_id: Option<String> },
     /// "Duplicate".
     Duplicate { node_id: String },

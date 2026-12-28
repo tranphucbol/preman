@@ -195,7 +195,7 @@ pub(super) fn mask_headers(field: &str, value: &mut Value, found: &mut Vec<Found
     }
 }
 
-/// Masks the headers of a curl or grpcurl command, in its words and in its line.
+/// Masks the headers of a curl, grpcurl or wscat command, in its words and in its line.
 pub(super) fn mask_command(plan: &mut Map<String, Value>, found: &mut Vec<Found>) {
     let Some(Value::String(mut line)) = plan.get("command").cloned() else {
         return;

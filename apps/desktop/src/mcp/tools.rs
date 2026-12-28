@@ -513,7 +513,7 @@ pub struct ImportRequest {
     /// The workspace's name or root. Defaults to the one open in the window.
     #[serde(default)]
     workspace: Option<String>,
-    /// A `curl` or `grpcurl` command line.
+    /// A `curl`, `grpcurl` or `wscat` command line.
     command: String,
     /// The collection or folder to add the request to: its id, path of names, or unique name.
     into: String,
@@ -882,7 +882,7 @@ impl Server {
 
     #[tool(
         name = "as_command",
-        description = "The request as a curl or grpcurl command line, with variables resolved. A credential in the url or a header shows as ••••••, so such a command does not run as it is; `run` sends the request.",
+        description = "The request as a curl, grpcurl or wscat command line, with variables resolved. A credential in the url or a header shows as ••••••, so such a command does not run as it is; `run` sends the request.",
         annotations(read_only_hint = true)
     )]
     async fn as_command(
@@ -1560,7 +1560,7 @@ impl Server {
 
     #[tool(
         name = "import_request",
-        description = "Adds a request made from a curl or grpcurl command line to a collection or folder. Answers the new request's id and what the command had that a request cannot hold.",
+        description = "Adds a request made from a curl, grpcurl or wscat command line to a collection or folder. What wscat -x sends becomes saved messages. Answers the new request's id and what the command had that a request cannot hold.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn import_request(

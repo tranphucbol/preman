@@ -13,6 +13,15 @@ pub struct DroppedFlag {
     pub reason: String,
 }
 
+/// A message `wscat -x` sends, saved beside the request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedMessage {
+    pub name: String,
+    pub content_type: String,
+    pub content: String,
+}
+
 /// Everything importing a paste would do, without doing any of it. Sent back whole with
 /// `import-request`, so it round-trips untouched.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -25,6 +34,8 @@ pub struct ImportPlan {
     pub dropped: Vec<DroppedFlag>,
     pub warnings: Vec<String>,
     pub specs: Option<SpecPlan>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<ImportedMessage>,
 }
 
 impl ImportPlan {
@@ -141,6 +152,15 @@ mod tests {
         assert_eq!(serde_json::to_string(&plan)?, PLAN);
         assert_eq!(plan.label(), "POST");
         assert_eq!(plan.target(), "https://x/orders");
+        Ok(())
+    }
+
+    #[test]
+    fn given_a_websocket_plan_when_round_tripped_then_its_messages_come_along() -> serde_json::Result<()> {
+        const SOCKET: &str = r#"{"format":"wscat","kind":"websocket-request","name":"x","request":{"$kind":"websocket-request","url":"ws://h/x"},"contents":"$kind: websocket-request\n","dropped":[],"warnings":[],"specs":null,"messages":[{"name":"Message 1","contentType":"json","content":"{}"}]}"#;
+        let plan: ImportPlan = serde_json::from_str(SOCKET)?;
+        assert_eq!(serde_json::to_string(&plan)?, SOCKET);
+        assert_eq!((plan.label(), plan.target()), ("WS".to_owned(), "ws://h/x".to_owned()));
         Ok(())
     }
 

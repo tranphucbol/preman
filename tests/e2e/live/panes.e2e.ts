@@ -74,7 +74,7 @@ describe("the panes over the window", () => {
 
   it("givenAFolderContextMenu_whenImportIsChosen_thenTheFolderIsTheDestination", async () => {
     await rightClick("nested");
-    await pickItem("Import from cURL or grpcurl…");
+    await pickItem("Import from cURL, grpcurl or wscat…");
     await $("#import-pane").waitForExist();
     await typeCommand("curl https://api.example.com/refunds -X POST --data '{}'");
     await expect($("#import-destination")).toHaveValue("postman/collections/payment/nested");
@@ -85,6 +85,28 @@ describe("the panes over the window", () => {
       timeout: DISK_TIMEOUT_MS,
       timeoutMsg: "the import never reached nested/",
     });
+  });
+
+  it("givenAWscatCommand_whenImported_thenItsMessagesAreShownAndWritten", async () => {
+    await $("#import-request").click();
+    await $("#import-pane").waitForExist();
+    await typeCommand("wscat -c ws://127.0.0.1:8090/live -x ping -x pong");
+    await expect($("#import-summary")).toHaveText(expect.stringContaining("WS"));
+    await expect($("#import-messages")).toHaveText(expect.stringContaining("Message 2: pong"));
+    await $("#import-submit").click();
+
+    await expect($("#import-pane")).not.toExist();
+    await waitForActiveTab("live");
+    const messages = join(COLLECTION, ".resources", "live.resources", "messages");
+    expect(readdirSync(messages).sort()).toEqual(["Message 1.message.yaml", "Message 2.message.yaml"]);
+    await $("#request-command").click();
+    await browser.waitUntil(
+      async () =>
+        (await $("#command-text").isExisting()) &&
+        ((await $("#command-text").getAttribute("data-command")) ?? "").startsWith("wscat -c ws://127.0.0.1:8090/live"),
+      { timeoutMsg: "the WebSocket request never showed as a wscat command" },
+    );
+    await $("#request-command").click();
   });
 
   it("givenAnUnparsableCommand_whenPlanned_thenTheRefusalIsShownAndImportStaysOff", async () => {

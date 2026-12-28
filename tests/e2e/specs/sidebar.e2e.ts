@@ -136,7 +136,7 @@ describe("the sidebar", () => {
     );
     expect(labels).toEqual([
       "SendEnter",
-      "Copy as cURL or grpcurl",
+      "Copy as cURL, grpcurl or wscat",
       "Duplicate",
       "Rename",
       "Reveal in Finder",

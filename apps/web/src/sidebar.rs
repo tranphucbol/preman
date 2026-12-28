@@ -172,7 +172,7 @@ fn CollectionsSection() -> Element {
             }
             IconButton {
                 id: "import-request",
-                label: "Import from cURL or grpcurl…",
+                label: "Import from cURL, grpcurl or wscat…",
                 disabled: closed || searching,
                 onclick: move |_| {
                     let mut import = session.import;
@@ -429,7 +429,7 @@ fn entries(node: &CatalogNode, draft: Option<Draft>) -> Vec<Entry<Action>> {
     if !group && !matches!(verb(node), Verb::Unsupported) {
         list.push(Entry::item("Send", icons::send(), Action::Send).shortcut("Enter"));
         list.push(Entry::item(
-            "Copy as cURL or grpcurl",
+            "Copy as cURL, grpcurl or wscat",
             glyph(icons::COMMAND, ICON_SIZE, ""),
             Action::CopyAsCommand,
         ));
@@ -478,7 +478,7 @@ fn entries(node: &CatalogNode, draft: Option<Draft>) -> Vec<Entry<Action>> {
             ),
             Entry::item("New folder", glyph(icons::NEW_FOLDER, ICON_SIZE, ""), Action::NewFolder),
             Entry::item(
-                "Import from cURL or grpcurl…",
+                "Import from cURL, grpcurl or wscat…",
                 glyph(icons::IMPORT, ICON_SIZE, ""),
                 Action::Import,
             ),
@@ -1309,7 +1309,7 @@ mod tests {
             labels(&entries(&node, None)),
             [
                 "Send",
-                "Copy as cURL or grpcurl",
+                "Copy as cURL, grpcurl or wscat",
                 "-",
                 "Duplicate",
                 "Rename",
@@ -1337,7 +1337,7 @@ mod tests {
             labels(&entries(&node, Some(Draft::New))),
             [
                 "Send",
-                "Copy as cURL or grpcurl",
+                "Copy as cURL, grpcurl or wscat",
                 "-",
                 "Save to collection",
                 "Discard draft"

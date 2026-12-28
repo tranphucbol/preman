@@ -603,7 +603,7 @@ pub enum EngineCall {
     RemoveIncludeDir {
         declared: String,
     },
-    /// What importing a pasted cURL or grpcurl command would write, without writing it.
+    /// What importing a pasted cURL, grpcurl or wscat command would write, without writing it.
     PlanImport {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

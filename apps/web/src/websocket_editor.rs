@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use protocol::MessageEdit;
+use protocol::{CommandFormat, MessageEdit};
 use serde_json::Value;
 
 use crate::controls::{Banner, BannerTone, Button, Choice, Field, IconButton, Select, Tier, Variant};
@@ -12,7 +12,7 @@ use crate::editor::{self, CodeEditor, EditorEvent};
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::menu::{ContextMenu, Entry};
 use crate::model::body::CodeLanguage;
-use crate::model::command::{HIDE_LABEL, command_title, format_for};
+use crate::model::command::{HIDE_LABEL, command_title};
 use crate::model::format::format_json_template;
 use crate::model::messages::{Composer, FORMATS, JSON, MessageDraft, NEW_MESSAGE, byte_count, format_label};
 use crate::model::request::{field, read_text};
@@ -150,7 +150,7 @@ pub fn WebSocketRequestBar(node_id: String, data: Value, dirty: bool) -> Element
             }
             IconButton {
                 id: "request-command",
-                label: if command_open { HIDE_LABEL } else { command_title(format_for(false)) },
+                label: if command_open { HIDE_LABEL } else { command_title(CommandFormat::Wscat) },
                 active: command_open,
                 onclick: move |_| {
                     let mut open = session.command_open;
