@@ -2,7 +2,18 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { $, $$, browser, expect } from "@wdio/globals";
-import { ROW_SELECTOR, open, pick, pickItem, rightClick, row, rowNames, settled, waitForTree } from "../support.js";
+import {
+  ROW_SELECTOR,
+  clickPill,
+  open,
+  pick,
+  pickItem,
+  rightClick,
+  row,
+  rowNames,
+  settled,
+  waitForTree,
+} from "../support.js";
 
 // A throwaway copy of tests/fixtures/ws that wdio.live.conf.ts made and the app opened.
 const WORKSPACE = process.env.PREMAN_WORKSPACE ?? "";
@@ -17,7 +28,6 @@ const PING_URL = 'url: "{{grpc_url}}"';
 const PING_REST = ["methodPath: test.echo.EchoService.Ping", "  # Never sent. `Echo` covers the entries", "order: 10"];
 // The watcher's debounce, the reconcile and the push: generous, since a slow disk only delays.
 const DISK_TIMEOUT_MS = 10_000;
-const SETTLE_PAUSE_MS = 100;
 const TYPED_URL = "localhost:50052";
 // The token box's status line, as apps/web/src/token_box.rs words it.
 const UNSAVED_HINT = "Enter to save";
@@ -401,31 +411,6 @@ describe("a real workspace", () => {
     await expect($("[role=menu]")).not.toBeExisting();
   });
 });
-
-/**
- * Clicks the first pill `selector` finds, once it rests: a tab is active before its document is
- * painted, and a pill still moving takes the click on the wrong character.
- */
-async function clickPill(selector: string): Promise<void> {
-  const pill = $(selector);
-  await expect(pill).toBeExisting();
-  let at = await pill.getLocation();
-  await browser.waitUntil(async () => {
-    await browser.pause(SETTLE_PAUSE_MS);
-    const next = await pill.getLocation();
-    const still = next.x === at.x && next.y === at.y;
-    at = next;
-    return still;
-  });
-  const size = await pill.getSize();
-  await browser
-    .action("pointer")
-    .move({ x: Math.round(at.x + size.width / 2), y: Math.round(at.y + size.height / 2) })
-    .down()
-    .up()
-    .perform();
-  await expect($("#token-box")).toBeDisplayed();
-}
 
 async function waitForEnvironment(holds: (text: string) => boolean): Promise<void> {
   await waitForText(ENVIRONMENT_FILE, holds);

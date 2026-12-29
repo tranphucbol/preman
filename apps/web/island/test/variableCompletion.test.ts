@@ -7,11 +7,11 @@ import {
   type CompletionResult,
   type CompletionSource,
 } from "@codemirror/autocomplete";
-import { EditorState } from "@codemirror/state";
+import { EditorState, type Extension } from "@codemirror/state";
 import { describe, expect, it } from "bun:test";
 
 import { NO_NAMES, tokenOpenAt, type VariableNames } from "../src/model/variableCompletion.js";
-import { jsonTemplate, setVariables } from "../src/ui/template.js";
+import { jsonTemplate, setVariables, textTemplate } from "../src/ui/template.js";
 
 const NAMES: VariableNames = {
   names: [
@@ -32,10 +32,15 @@ interface Asked {
 }
 
 /** Through the template language's data with the names delivered as the page delivers them. */
-function ask(marked: string, names: VariableNames = NAMES, explicit = false): Asked {
+function ask(
+  marked: string,
+  names: VariableNames = NAMES,
+  explicit = false,
+  language: Extension = jsonTemplate(),
+): Asked {
   const pos = marked.indexOf(CARET);
   const doc = marked.replace(CARET, "");
-  const empty = EditorState.create({ doc, extensions: jsonTemplate() });
+  const empty = EditorState.create({ doc, extensions: language });
   const state = empty.update({ effects: setVariables.of(names) }).state;
   const [source] = state.languageDataAt<CompletionSource>("autocomplete", pos);
   if (source === undefined) throw new Error("the template language publishes no completion source");
@@ -57,6 +62,14 @@ function accept({ state, result }: Asked, label: string): string {
 describe("the names after double braces", () => {
   it("givenDoubleBraces_whenTyped_thenEveryPersistedNameIsOffered", () => {
     expect(labels(ask(`{"a": "{{|}}"}`).result)).toEqual(["greeting", "mode", "global_only"]);
+  });
+
+  it("givenTextWithNoGrammar_whenDoubleBracesAreTyped_thenTheNamesAreOffered", () => {
+    expect(labels(ask(`order {{|}}`, NAMES, false, textTemplate()).result)).toEqual([
+      "greeting",
+      "mode",
+      "global_only",
+    ]);
   });
 
   it("givenAPrefixAfterBraces_whenTyped_thenTheListFiltersFromThePrefix", () => {

@@ -21,6 +21,7 @@ use crate::model::kafka::{
 use crate::model::request::is_kafka_consumer;
 use crate::request_editor::apply;
 use crate::session::{SessionStore, commit_and_save};
+use crate::token_box::{ClickedToken, token_box};
 use crate::workspace::WorkspaceStore;
 
 const CONNECTION_PLACEHOLDER: &str = "orders_events";
@@ -65,6 +66,7 @@ fn login_line(cluster: &KafkaConnection) -> String {
 pub fn ConnectionTargetFields(node_id: String, data: Value) -> Element {
     let workspace = use_context::<WorkspaceStore>();
     let session = use_context::<SessionStore>();
+    let mut clicked = use_signal(|| None::<ClickedToken>);
     let connection = read_connection(&data);
     let environment = connections::environment(session);
     let revision = Rc::as_ptr(&workspace.tree.read()).cast::<()>() as usize;
@@ -128,6 +130,7 @@ pub fn ConnectionTargetFields(node_id: String, data: Value) -> Element {
                     placeholder: CONNECTION_PLACEHOLDER,
                     label: "Connection",
                     mono: true,
+                    on_token: move |token: ClickedToken| clicked.set(Some(token)),
                     on_commit: {
                         let node_id = node_id.clone();
                         move |typed: String| {
@@ -138,6 +141,7 @@ pub fn ConnectionTargetFields(node_id: String, data: Value) -> Element {
                     },
                 }
             }
+            {token_box(clicked)}
             ConnectionPicker {
                 prefix: "kafka",
                 kind: ConnectionKind::Kafka,
@@ -191,6 +195,7 @@ fn TargetRows(target: ConnectionTarget, environment: Option<String>) -> Element 
 pub fn OwnBrokers(node_id: String, data: Value) -> Element {
     let workspace = use_context::<WorkspaceStore>();
     let session = use_context::<SessionStore>();
+    let mut clicked = use_signal(|| None::<ClickedToken>);
     let brokers = read_brokers(&data);
     // The saved connection that already holds these brokers, login, TLS and registry.
     let mut same = use_signal(|| None::<String>);
@@ -216,6 +221,7 @@ pub fn OwnBrokers(node_id: String, data: Value) -> Element {
                     placeholder: BROKERS_PLACEHOLDER,
                     label: "Brokers",
                     mono: true,
+                    on_token: move |token: ClickedToken| clicked.set(Some(token)),
                     on_commit: {
                         let node_id = node_id.clone();
                         let data = data.clone();
@@ -227,6 +233,7 @@ pub fn OwnBrokers(node_id: String, data: Value) -> Element {
                     },
                 }
             }
+            {token_box(clicked)}
             ConnectionPicker {
                 prefix: "kafka",
                 kind: ConnectionKind::Kafka,

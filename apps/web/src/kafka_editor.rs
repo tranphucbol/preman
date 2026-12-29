@@ -13,6 +13,7 @@ use crate::controls::{
     Button, CellField, Choice, Field, IconButton, Labelled, Segment, Segmented, Select, Switch, Variant,
 };
 use crate::editor::{CodeEditor, EditorEvent};
+use crate::editor_tokens::use_editor_tokens;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::kafka_connection::{AvroNote, ConnectionTargetFields, MoveButton, OwnBrokers};
 use crate::model::body::CodeLanguage;
@@ -33,6 +34,7 @@ use crate::request_editor::{NO_SETTINGS, SAVE_LABEL, SAVED_LABEL, apply};
 use crate::session::SessionStore;
 use crate::shell::AppearanceStore;
 use crate::shortcuts;
+use crate::token_box::{ClickedToken, token_box};
 use crate::workspace::WorkspaceStore;
 
 pub const KAFKA_PRODUCER_SUB_TABS: [SubTabEntry; 6] = [
@@ -128,6 +130,7 @@ pub fn KafkaRequestBar(node_id: String, data: Value, dirty: bool) -> Element {
     let running = session.runs.read().running_for(&node_id).map(|run| run.run_id.clone());
     let topic = read_bar_topic(&data, consumer);
     let picking = use_signal(|| false);
+    let mut clicked = use_signal(|| None::<ClickedToken>);
     rsx! {
         div { class: "flex shrink-0 items-center gap-1.5 border-b border-line px-gutter py-2",
             "data-alert-anchor": "",
@@ -144,6 +147,7 @@ pub fn KafkaRequestBar(node_id: String, data: Value, dirty: bool) -> Element {
                         placeholder: TOPIC_PLACEHOLDER,
                         label: "Topic",
                         mono: true,
+                        on_token: move |token: ClickedToken| clicked.set(Some(token)),
                         on_commit: {
                             let node_id = node_id.clone();
                             let data = data.clone();
@@ -155,6 +159,7 @@ pub fn KafkaRequestBar(node_id: String, data: Value, dirty: bool) -> Element {
                         },
                     }
                 }
+                {token_box(clicked)}
                 TopicPicker { node_id: node_id.clone(), consumer, data: data.clone(), open: picking }
             }
             if let Some(run_id) = running {
@@ -340,8 +345,13 @@ fn KeyField(
     /// What the typed text becomes.
     typed: Typed,
     path: Vec<protocol::PathStep>,
+    /// Whether the engine reads `{{token}}`s in the value.
+    #[props(default)]
+    interpolated: bool,
 ) -> Element {
     let workspace = use_context::<WorkspaceStore>();
+    let mut clicked = use_signal(|| None::<ClickedToken>);
+    let on_token = use_callback(move |token: ClickedToken| clicked.set(Some(token)));
     let current = value.clone();
     rsx! {
         Labelled { label, id,
@@ -351,6 +361,7 @@ fn KeyField(
                 placeholder,
                 label,
                 mono,
+                on_token: interpolated.then_some(on_token),
                 on_commit: move |text: String| {
                     if text != current {
                         apply(workspace, &node_id, vec![edit(path.clone(), typed.value(&text))]);
@@ -358,6 +369,7 @@ fn KeyField(
                 },
             }
         }
+        {token_box(clicked)}
     }
 }
 
@@ -400,9 +412,10 @@ pub fn KafkaMessagePane(node_id: String, data: Value) -> Element {
     let count = message_count(&data);
     let language = match value_encoding {
         Encoding::Json | Encoding::Protobuf | Encoding::Avro => CodeLanguage::JsonTemplate,
-        _ => CodeLanguage::Text,
+        _ => CodeLanguage::TextTemplate,
     };
     let current_value = value.clone();
+    let tokens = use_editor_tokens();
     rsx! {
         div { id: "kafka-message", class: "flex min-h-0 flex-1 flex-col overflow-y-auto",
             div { class: "flex shrink-0 flex-col gap-4 border-b border-line p-gutter",
@@ -420,6 +433,7 @@ pub fn KafkaMessagePane(node_id: String, data: Value) -> Element {
                             mono: true,
                             typed: Typed::Text,
                             path: message_path(&[Part::Key.name(), CONTENT]),
+                            interpolated: true,
                         }
                     }
                     Labelled { label: "Key as", id: "kafka-key-encoding",
@@ -505,10 +519,13 @@ pub fn KafkaMessagePane(node_id: String, data: Value) -> Element {
                         variant,
                         language,
                         placeholder: VALUE_PLACEHOLDER,
+                        token_clicks: true,
+                        variables: tokens.variables,
                         on_event: {
                             let node_id = node_id.clone();
                             let current = current_value.clone();
                             move |event: EditorEvent| {
+                                tokens.on_event(&event);
                                 if let EditorEvent::Commit { doc } = event
                                     && doc != current
                                 {
@@ -522,6 +539,7 @@ pub fn KafkaMessagePane(node_id: String, data: Value) -> Element {
                         },
                     }
                 }
+                {tokens.token_box(None)}
             }
         }
     }
@@ -562,6 +580,7 @@ fn CodecFields(node_id: String, data: Value, part: Part, encoding: Encoding, pro
                         mono: true,
                         typed: Typed::Text,
                         path: at(&[PROTO]),
+                        interpolated: true,
                     }
                 }
                 div { class: WIDE,
@@ -591,6 +610,7 @@ fn CodecFields(node_id: String, data: Value, part: Part, encoding: Encoding, pro
                             mono: true,
                             typed: Typed::Text,
                             path: at(&[SUBJECT]),
+                            interpolated: true,
                         }
                     }
                 }
@@ -645,13 +665,13 @@ pub fn KafkaReadPane(node_id: String, data: Value) -> Element {
                             for (index , row) in topics.into_iter().enumerate() {
                                 tr { key: "{index}", class: "border-b border-line", "data-topic-row": "{index}",
                                     td { class: "pr-2",
-                                        TopicCell { node_id: node_id.clone(), index, key_name: NAME, value: row.name, label: "Topic name", placeholder: TOPIC_PLACEHOLDER, typed: Typed::Text }
+                                        TopicCell { node_id: node_id.clone(), index, key_name: NAME, value: row.name, label: "Topic name", placeholder: TOPIC_PLACEHOLDER, typed: Typed::Text, interpolated: true }
                                     }
                                     td { class: "pr-2",
                                         TopicCell { node_id: node_id.clone(), index, key_name: PARTITIONS, value: row.partitions, label: "Partitions", placeholder: ALL_PARTITIONS, typed: Typed::Partitions }
                                     }
                                     td { class: "pr-2",
-                                        TopicCell { node_id: node_id.clone(), index, key_name: START_OFFSET, value: row.start_offset, label: "Start offset", placeholder: LATEST, typed: Typed::Offset }
+                                        TopicCell { node_id: node_id.clone(), index, key_name: START_OFFSET, value: row.start_offset, label: "Start offset", placeholder: LATEST, typed: Typed::Offset, interpolated: true }
                                     }
                                     td {
                                         IconButton {
@@ -731,6 +751,7 @@ pub fn KafkaReadPane(node_id: String, data: Value) -> Element {
                             mono: true,
                             typed: Typed::Text,
                             path: steps(FILTER_KEY),
+                            interpolated: true,
                         }
                     }
                     div { class: WIDE,
@@ -742,6 +763,7 @@ pub fn KafkaReadPane(node_id: String, data: Value) -> Element {
                             mono: true,
                             typed: Typed::Text,
                             path: steps(FILTER_VALUE),
+                            interpolated: true,
                         }
                     }
                 }
@@ -855,20 +877,25 @@ fn TopicCell(
     label: &'static str,
     placeholder: &'static str,
     typed: Typed,
+    #[props(default)] interpolated: bool,
 ) -> Element {
     let workspace = use_context::<WorkspaceStore>();
+    let mut clicked = use_signal(|| None::<ClickedToken>);
+    let on_token = use_callback(move |token: ClickedToken| clicked.set(Some(token)));
     let current = value.clone();
     rsx! {
         CellField {
             value,
             label,
             placeholder,
+            on_token: interpolated.then_some(on_token),
             on_commit: move |text: String| {
                 if text != current {
                     apply(workspace, &node_id, vec![edit_topic(index, key_name, typed.value(&text))]);
                 }
             },
         }
+        {token_box(clicked)}
     }
 }
 
@@ -949,6 +976,7 @@ pub fn KafkaAuthPane(node_id: String, data: Value) -> Element {
 #[component]
 fn CredentialField(node_id: String, data: Value, name: &'static str, label: &'static str, id: &'static str) -> Element {
     let workspace = use_context::<WorkspaceStore>();
+    let mut clicked = use_signal(|| None::<ClickedToken>);
     let value = read_credential(&data, name);
     let current = value.clone();
     rsx! {
@@ -959,12 +987,14 @@ fn CredentialField(node_id: String, data: Value, name: &'static str, label: &'st
                     value,
                     label,
                     mono: true,
+                    on_token: move |token: ClickedToken| clicked.set(Some(token)),
                     on_commit: move |typed: String| {
                         if typed != current {
                             apply(workspace, &node_id, vec![edit_credential(&data, name, &typed)]);
                         }
                     },
                 }
+                {token_box(clicked)}
             }
         }
     }
@@ -974,6 +1004,7 @@ fn CredentialField(node_id: String, data: Value, name: &'static str, label: &'st
 #[component]
 pub fn KafkaSettings(node_id: String, data: Value) -> Element {
     let workspace = use_context::<WorkspaceStore>();
+    let mut clicked = use_signal(|| None::<ClickedToken>);
     let consumer = is_kafka_consumer(&data);
     let secure = read_flag(&data, SECURE, false);
     let strict = read_flag(&data, STRICT_SSL, true);
@@ -1038,6 +1069,7 @@ pub fn KafkaSettings(node_id: String, data: Value) -> Element {
                             placeholder: REGISTRY_PLACEHOLDER,
                             label: "Schema registry",
                             mono: true,
+                            on_token: move |token: ClickedToken| clicked.set(Some(token)),
                             on_commit: {
                                 let node_id = node_id.clone();
                                 move |typed: String| {
@@ -1047,6 +1079,7 @@ pub fn KafkaSettings(node_id: String, data: Value) -> Element {
                                 }
                             },
                         }
+                        {token_box(clicked)}
                     }
                 }
                 MoveButton { node_id, data }

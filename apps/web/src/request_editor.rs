@@ -21,6 +21,7 @@ use crate::controls::{
     IconButton, Labelled, Select, TabTrigger, Tier, Variant, notice,
 };
 use crate::editor::{CodeEditor, EditorEvent, Unresolved};
+use crate::editor_tokens::use_editor_tokens;
 use crate::hooks::use_effect;
 use crate::icons::{self, CARET_SIZE, ICON_SIZE, glyph};
 use crate::kafka_editor::{
@@ -65,7 +66,7 @@ use crate::session::{Ask, Failure, FailureSource, Overlay, SessionStore, open_no
 use crate::shell::AppearanceStore;
 use crate::shortcuts;
 use crate::sql_editor::{SQL_SUB_TABS, SqlQueryPane, SqlRequestBar, SqlSettings};
-use crate::token_box::{Anchor, ClickedToken, TokenBox};
+use crate::token_box::{ClickedToken, TokenBox};
 use crate::workspace::WorkspaceStore;
 use crate::{dom, editor};
 
@@ -1637,12 +1638,14 @@ fn TemplateEditor(
     let store = use_context::<AppearanceStore>();
     let variant = use_memo(move || store.variant());
     let mut unresolved = use_signal(|| None::<Unresolved>);
-    let mut clicked = use_signal(|| None::<ClickedToken>);
-    let suggest = crate::suggest::use_suggest();
-    // Only an editor that took the focus is handed names: its island installs the list on the
-    // first answer, and one nobody focused should carry none (record 121).
-    let mut focused = use_signal(|| false);
-    let variables = use_memo(move || if focused() { suggest.names() } else { None });
+    let tokens = use_editor_tokens();
+    // A write may have defined a name the editor still underlines.
+    let on_write = use_callback(move |name: String| {
+        let mut names = unresolved.write();
+        if let Some(names) = names.as_mut() {
+            names.names.retain(|candidate| *candidate != name);
+        }
+    });
     if view == BodyView::Preview {
         return rsx! {
             BodyPreview { text: value, on_resolved: move |names| unresolved.set(Some(names)) }
@@ -1658,45 +1661,22 @@ fn TemplateEditor(
             token_clicks: true,
             check,
             unresolved,
-            variables,
+            variables: tokens.variables,
             shape,
-            on_event: move |event: EditorEvent| match event {
-                EditorEvent::Commit { doc } => commit(workspace, &node_id, path, &current, doc),
-                EditorEvent::Focus => {
-                    if !*focused.peek() {
-                        focused.set(true);
+            on_event: move |event: EditorEvent| {
+                tokens.on_event(&event);
+                match event {
+                    EditorEvent::Commit { doc } => commit(workspace, &node_id, path, &current, doc),
+                    EditorEvent::Focus => {
+                        if let Some(on_focus) = on_focus {
+                            on_focus.call(());
+                        }
                     }
-                    suggest.want();
-                    if let Some(on_focus) = on_focus {
-                        on_focus.call(());
-                    }
+                    _ => {}
                 }
-                EditorEvent::TokenClick { name, at } => clicked.set(Some(ClickedToken {
-                    name,
-                    at: Anchor {
-                        left: at.left,
-                        top: at.top,
-                        width: at.width,
-                        height: at.height,
-                    },
-                })),
-                _ => {}
             },
         }
-        for token in clicked().into_iter() {
-            TokenBox {
-                key: "{token.name}",
-                clicked: token.clone(),
-                on_dismiss: move |()| clicked.set(None),
-                // A write may have defined a name the editor still underlines.
-                on_write: move |name: String| {
-                    let mut names = unresolved.write();
-                    if let Some(names) = names.as_mut() {
-                        names.names.retain(|candidate| *candidate != name);
-                    }
-                },
-            }
-        }
+        {tokens.token_box(Some(on_write))}
     }
 }
 

@@ -213,6 +213,94 @@ export async function open(...names: string[]): Promise<void> {
   }
 }
 
+/** The colour the editors paint a `{{token}}` in (`TOKEN_COLOR` in the island's template.ts). */
+const TOKEN_PAINT = "--syntax-template";
+
+interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+/**
+ * Presses the pointer on the point `read` answers once it stops moving, and waits for the token
+ * box: a tab is active before its document is painted, and a token still moving takes the click on
+ * the wrong character.
+ */
+async function openTokenBox(what: string, read: () => Promise<Point | null>): Promise<void> {
+  let at: Point | null = null;
+  await browser.waitUntil(
+    async () => {
+      const next = await read();
+      const still = next !== null && at !== null && next.x === at.x && next.y === at.y;
+      at = next;
+      if (!still) await browser.pause(SETTLE_PAUSE_MS);
+      return still;
+    },
+    { timeoutMsg: `${what} never came to rest` },
+  );
+  const { x, y } = at as unknown as Point;
+  await browser.action("pointer").move({ x, y }).down().up().perform();
+  await expect($("#token-box")).toBeDisplayed();
+}
+
+/** Clicks the first pill `selector` finds in a field. */
+export async function clickPill(selector: string): Promise<void> {
+  await openTokenBox(`the pill ${selector}`, () =>
+    browser.execute((target: string) => {
+      const box = document.querySelector(target)?.getBoundingClientRect();
+      return box ? { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) } : null;
+    }, selector),
+  );
+}
+
+/**
+ * Clicks `{{name}}` in the code editor `editor` names, on the middle character of the name. That
+ * character has to carry the token's paint. It is found by its place in the line, because a grammar
+ * or the matching-bracket mark splits one token over several elements.
+ */
+export async function clickEditorToken(editor: string, name: string): Promise<void> {
+  await openTokenBox(`{{${name}}} in ${editor}`, () =>
+    browser.execute(
+      (target: string, text: string, paint: string) => {
+        for (const line of document.querySelectorAll(`${target} .cm-line`)) {
+          const start = (line.textContent ?? "").indexOf(text);
+          if (start < 0) continue;
+          let left = start + Math.floor(text.length / 2);
+          const texts = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+          for (let node = texts.nextNode(); node !== null; node = texts.nextNode()) {
+            const length = node.textContent?.length ?? 0;
+            if (left >= length) {
+              left -= length;
+              continue;
+            }
+            if (!node.parentElement?.closest(`[style*="${paint}"]`)) return null;
+            const range = document.createRange();
+            range.setStart(node, left);
+            range.setEnd(node, left + 1);
+            const box = range.getBoundingClientRect();
+            return { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
+          }
+        }
+        return null;
+      },
+      editor,
+      `{{${name}}}`,
+      TOKEN_PAINT,
+    ),
+  );
+}
+
+/**
+ * Closes the token box the way a reader does. No completion list may cover it by then: the names
+ * arrive on the editor's first focus, which the click on the token can be.
+ */
+export async function closeTokenBox(): Promise<void> {
+  await browser.pause(SETTLE_PAUSE_MS);
+  await expect($(".cm-tooltip-autocomplete")).not.toBeExisting();
+  await browser.keys("Escape");
+  await expect($("#token-box")).not.toBeExisting();
+}
+
 /**
  * The embedded WebDriver's right click never raises `contextmenu` in WKWebView, so the spec raises
  * it where the click would have landed, the way `pick` picks an <option>.

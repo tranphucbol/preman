@@ -117,7 +117,7 @@ describe("the completion list's install", () => {
   });
 
   it("givenAPlainEditor_whenMounted_thenItCarriesNoList", () => {
-    for (const language of ["json", "json-template", "javascript", "yaml", "text"] as const) {
+    for (const language of ["json", "json-template", "javascript", "yaml", "text", "text-template"] as const) {
       expect(completionFor(offersOnMount(language), false)).toEqual([]);
     }
   });

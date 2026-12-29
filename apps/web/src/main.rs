@@ -23,6 +23,7 @@ mod diagnostics_pane;
 mod dialog;
 mod dom;
 mod editor;
+mod editor_tokens;
 mod flow_canvas;
 mod flow_drawer;
 mod flow_editor;
