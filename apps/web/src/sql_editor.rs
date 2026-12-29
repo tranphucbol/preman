@@ -20,6 +20,7 @@ use crate::connections::{self, ResolvedRows};
 use crate::controls::{Button, CopyButton, CopyRead, Field, IconButton, Labelled, Switch, Variant};
 use crate::dom;
 use crate::editor::{self, CodeEditor, EditorEvent, FormatReply};
+use crate::editor_tokens::use_editor_tokens;
 use crate::hooks::use_effect;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::model::body::CodeLanguage;
@@ -330,6 +331,7 @@ pub fn SqlQueryPane(node_id: String, data: Value) -> Element {
     let variant = use_memo(move || store.variant());
     let mut format_requests = use_signal(|| 0u32);
     let mut format_reply = use_signal(|| None::<FormatReply>);
+    let tokens = use_editor_tokens();
     let query = read_query(&data);
     let connection = read_connection(&data);
     let current = query.clone();
@@ -365,40 +367,46 @@ pub fn SqlQueryPane(node_id: String, data: Value) -> Element {
                 variant,
                 language: CodeLanguage::Sql,
                 placeholder: QUERY_PLACEHOLDER,
+                token_clicks: true,
+                variables: tokens.variables,
                 format: true,
                 format_requests,
                 format_reply,
-                on_event: move |event: EditorEvent| match event {
-                    EditorEvent::Commit { doc } if doc != current => {
-                        apply(workspace, &node_id, vec![edit_query(&doc)]);
-                    }
-                    EditorEvent::FormatRequest { serial, text } => {
-                        let call = EngineCall::SqlFormat {
-                            text,
-                            connection: connection.clone(),
-                            environment: session_environment(session),
-                            at: Some(node_id.clone()),
-                        };
-                        let node_id = node_id.clone();
-                        spawn(async move {
-                            let text = match bridge::engine::<String>(call).await {
-                                Ok(text) => Some(text),
-                                Err(error) => {
-                                    session.fail_on(&node_id, Failure {
-                                        message: error.message,
-                                        details: error.details,
-                                        source: None,
-                                        request: None,
-                                    });
-                                    None
-                                }
+                on_event: move |event: EditorEvent| {
+                    tokens.on_event(&event);
+                    match event {
+                        EditorEvent::Commit { doc } if doc != current => {
+                            apply(workspace, &node_id, vec![edit_query(&doc)]);
+                        }
+                        EditorEvent::FormatRequest { serial, text } => {
+                            let call = EngineCall::SqlFormat {
+                                text,
+                                connection: connection.clone(),
+                                environment: session_environment(session),
+                                at: Some(node_id.clone()),
                             };
-                            format_reply.set(Some(FormatReply { serial, text }));
-                        });
+                            let node_id = node_id.clone();
+                            spawn(async move {
+                                let text = match bridge::engine::<String>(call).await {
+                                    Ok(text) => Some(text),
+                                    Err(error) => {
+                                        session.fail_on(&node_id, Failure {
+                                            message: error.message,
+                                            details: error.details,
+                                            source: None,
+                                            request: None,
+                                        });
+                                        None
+                                    }
+                                };
+                                format_reply.set(Some(FormatReply { serial, text }));
+                            });
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 },
             }
+            {tokens.token_box(None)}
         }
     }
 }

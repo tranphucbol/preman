@@ -1,13 +1,29 @@
 import { join } from "node:path";
 
 import { $, $$, browser, expect } from "@wdio/globals";
-import { closeAll, closeSettings, open, pick, TAB_SELECTOR, waitForTree } from "../support.js";
+import { Key } from "webdriverio";
+
+import {
+  MOD,
+  TAB_SELECTOR,
+  clickEditorToken,
+  clickPill,
+  closeAll,
+  closeSettings,
+  closeTokenBox,
+  open,
+  pick,
+  waitForTree,
+} from "../support.js";
 
 // The Kafka fixture workspace against the fake broker tests/e2e/kafka.ts starts for this spec
 // file: one collection, six requests.
 const FIXTURE_ROW_COUNT = 7;
 const ENVIRONMENT = "local";
 const ORDER_CREATED_ID = "postman/collections/shop/Order Created.request.yaml";
+const VALUE = "#kafka-value .cm-content";
+const COMPLETIONS = ".cm-tooltip-autocomplete";
+const REGISTRY_TOKEN = "registryUrl";
 const UNREACHABLE_BROKER = "127.0.0.1:1";
 /** The engine retries a refused connection for up to 10 seconds before it gives up. */
 const GIVE_UP_WAIT_MS = 20_000;
@@ -25,6 +41,19 @@ async function theme(id: string): Promise<void> {
   await $("#open-settings").click();
   await pick("#settings-theme", id);
   await closeSettings();
+}
+
+/** The pills of the field `id` names: its backdrop is the element right before the input. */
+function pillOf(id: string): string {
+  return `span:has(+ #${id}) [data-token-from]`;
+}
+
+/** Empties the record's value and types `text` a key at a time, as a person would. */
+async function retypeValue(text: string): Promise<void> {
+  await $(VALUE).click();
+  await browser.keys([MOD, "a"]);
+  await browser.keys(Key.Backspace);
+  for (const key of text) await browser.keys(key);
 }
 
 describe("a Kafka producer against the fake broker", () => {
@@ -91,6 +120,43 @@ describe("a Kafka producer against the fake broker", () => {
     await expect($$("#kafka-messages [data-seq]")).toBeElementsArrayOfSize(1);
     await expect($("#kafka-messages [data-seq='1']")).toHaveText(expect.stringContaining("order-1001"));
     await expect($("#kafka-read-state")).toHaveText("Stopped after idle time");
+  });
+
+  it("givenTheBrokersField_whenItsPillIsClicked_thenTheTokenBoxOpensOnIt", async () => {
+    await open("Order Created");
+    await clickPill(pillOf("kafka-brokers"));
+    await expect($("#token-box")).toHaveAttribute("data-token", "kafkaBrokers");
+    await closeTokenBox();
+  });
+
+  it("givenATokenInTheKey_whenItsPillIsClicked_thenTheTokenBoxOpensOnIt", async () => {
+    await $("#kafka-key").setValue(`{{${REGISTRY_TOKEN}}}`);
+    await $("#kafka-topic").click();
+    await clickPill(pillOf("kafka-key"));
+    await expect($("#token-box")).toHaveAttribute("data-token", REGISTRY_TOKEN);
+    await shoot("kafka-token-box-key");
+    await closeTokenBox();
+  });
+
+  it("givenATokenInAJsonValue_whenClicked_thenTheTokenBoxOpensOnIt", async () => {
+    await retypeValue(`"{{${REGISTRY_TOKEN}}}"`);
+    await clickEditorToken(VALUE, REGISTRY_TOKEN);
+    await expect($("#token-box")).toHaveAttribute("data-token", REGISTRY_TOKEN);
+    await shoot("kafka-token-box-value");
+    await closeTokenBox();
+  });
+
+  it("givenATextValue_whenATokenIsTypedAndClicked_thenItsNamesAreOfferedAndTheTokenBoxOpens", async () => {
+    await pick("#kafka-value-encoding", "text");
+    await expect($("#kafka-value [data-editor='text-template']")).toBeDisplayed();
+    await retypeValue("sent by {{");
+    await expect($(COMPLETIONS)).toHaveText(expect.stringContaining(REGISTRY_TOKEN));
+    await browser.keys("Escape");
+    await retypeValue(`sent by {{${REGISTRY_TOKEN}}}`);
+    await clickEditorToken(VALUE, REGISTRY_TOKEN);
+    await expect($("#token-box")).toHaveAttribute("data-token", REGISTRY_TOKEN);
+    await shoot("kafka-token-box-text");
+    await closeTokenBox();
   });
 
   it("givenABrokerThatIsNotThere_whenSent_thenThePaneSaysItCouldNotReachIt", async () => {

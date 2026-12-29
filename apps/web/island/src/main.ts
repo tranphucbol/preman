@@ -51,6 +51,7 @@ import {
   setUnresolved,
   setMessageShape,
   setVariables,
+  textTemplate,
   tokenClicks,
   unresolvedField,
   type UnresolvedNames,
@@ -78,6 +79,7 @@ const LANGUAGE_EXTENSION: Record<Language, (unresolved?: StateField<UnresolvedNa
   redis: (unresolved) => redisTemplate(unresolved),
   shell: () => shellCommand,
   text: () => [],
+  "text-template": () => textTemplate(),
 };
 
 function toUnresolved(message: UnresolvedMessage | null): UnresolvedNames {
@@ -121,6 +123,8 @@ export function create(parent: HTMLElement, init: EditorInit, emit: (event: Edit
     if (focusedFlush === ownFlush) focusedFlush = null;
     ownFlush = null;
   }
+  /** Whether the caret stands where a keystroke left it, and not a click or an arrow key. */
+  let typedLast = false;
   const searches = new Map<number, (result: { total: number; capped: boolean } | null) => void>();
 
   function commit(view: EditorView): void {
@@ -239,6 +243,9 @@ export function create(parent: HTMLElement, init: EditorInit, emit: (event: Edit
             ]
           : []),
         EditorView.updateListener.of((update) => {
+          if (update.docChanged || update.selectionSet) {
+            typedLast = update.transactions.some((transaction) => transaction.isUserEvent("input"));
+          }
           if (!update.docChanged) return;
           if (idleTimer !== undefined) clearTimeout(idleTimer);
           idleTimer = setTimeout(() => {
@@ -302,7 +309,8 @@ export function create(parent: HTMLElement, init: EditorInit, emit: (event: Edit
           effects.push(completion$.reconfigure(completionFor(offering, readOnly)));
         }
         view.dispatch({ effects });
-        if (installing && !readOnly && view.hasFocus && tokenOpenAt(view.state)) startCompletion(view);
+        // Only after a keystroke: a click into a token opens its box, and a list would cover it.
+        if (installing && typedLast && !readOnly && view.hasFocus && tokenOpenAt(view.state)) startCompletion(view);
         return;
       }
       case "setMessageShape": {

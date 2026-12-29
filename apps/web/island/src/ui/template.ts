@@ -39,7 +39,7 @@ import type { CommentTokens } from "@codemirror/commands";
 import { jsonLanguage } from "@codemirror/lang-json";
 import { Language, LanguageSupport } from "@codemirror/language";
 import { type Diagnostic, linter } from "@codemirror/lint";
-import { type Extension, Prec, StateEffect, StateField } from "@codemirror/state";
+import { EditorState, type Extension, Prec, StateEffect, StateField } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -422,4 +422,13 @@ export function jsonTemplate(unresolved?: StateField<UnresolvedNames>): Language
     Prec.highest(commentPainter),
     ...lint,
   ]);
+}
+
+/** Text with no grammar whose `{{token}}`s the engine resolves: the paint and the names, no more. */
+export function textTemplate(): Extension {
+  return [
+    EditorState.languageData.of(() => [{ autocomplete: variableSource }]),
+    variablesField,
+    Prec.highest(tokenPainter),
+  ];
 }

@@ -3,7 +3,18 @@ import { join } from "node:path";
 
 import { $, $$, browser, expect } from "@wdio/globals";
 import { REFUSED_PASSWORD, REQUEST_COUNT } from "../redis.js";
-import { MOD, atRest, closeAll, closeSettings, open, pick, row, waitForTree } from "../support.js";
+import {
+  MOD,
+  atRest,
+  clickEditorToken,
+  closeAll,
+  closeSettings,
+  closeTokenBox,
+  open,
+  pick,
+  row,
+  waitForTree,
+} from "../support.js";
 
 // The Redis workspace of tests/e2e/redis.ts: one collection, a request for each kind of answer.
 const FIXTURE_ROW_COUNT = REQUEST_COUNT + 1;
@@ -117,6 +128,16 @@ describe("a Redis request against a server that holds the shop's keys", () => {
     await expect($("#request-tab-params")).not.toBeExisting();
     await expect(row("Profile Cache")).toHaveText(expect.stringContaining("REDIS"));
     await shoot("redis-idle");
+  });
+
+  it("givenATokenInTheCommand_whenClicked_thenTheTokenBoxShowsItsValue", async () => {
+    await open("Profile Cache");
+    await clickEditorToken(COMMAND, "userId");
+    await expect($("#token-box")).toHaveAttribute("data-token", "userId");
+    await expect($("#token-value")).toHaveValue("u-1042");
+    await save("redis-token-box");
+    await closeTokenBox();
+    await expect($("#request-editor")).toHaveAttribute("data-dirty", "false");
   });
 
   it("givenAStringThatHoldsJson_whenRun_thenTheReplyIsLaidOut", async () => {

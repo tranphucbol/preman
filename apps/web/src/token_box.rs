@@ -282,6 +282,15 @@ pub fn session_environment(session: SessionStore) -> Option<String> {
     session.environment.read().clone().flatten()
 }
 
+/// The box of the token `clicked` holds, for a pane that draws nothing the write changes.
+pub fn token_box(mut clicked: Signal<Option<ClickedToken>>) -> Element {
+    rsx! {
+        for token in clicked().into_iter() {
+            TokenBox { key: "{token.name}", clicked: token.clone(), on_dismiss: move |()| clicked.set(None) }
+        }
+    }
+}
+
 #[component]
 pub fn TokenBox(
     clicked: ClickedToken,

@@ -40,6 +40,8 @@ pub enum CodeLanguage {
     Redis,
     Shell,
     Text,
+    /// Text the engine interpolates, such as a Kafka value that is not JSON.
+    TextTemplate,
 }
 
 impl CodeLanguage {
@@ -56,6 +58,7 @@ impl CodeLanguage {
             Self::Redis => "redis",
             Self::Shell => "shell",
             Self::Text => "text",
+            Self::TextTemplate => "text-template",
         }
     }
 }

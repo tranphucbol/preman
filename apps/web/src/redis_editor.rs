@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::connection_picker::ConnectionPicker;
 use crate::controls::{Field, Switch};
 use crate::editor::{CodeEditor, EditorEvent};
+use crate::editor_tokens::use_editor_tokens;
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::method::REDIS_CLASS;
 use crate::model::body::CodeLanguage;
@@ -108,6 +109,7 @@ pub fn RedisCommandPane(node_id: String, data: Value) -> Element {
     let workspace = use_context::<WorkspaceStore>();
     let store = use_context::<AppearanceStore>();
     let variant = use_memo(move || store.variant());
+    let tokens = use_editor_tokens();
     let command = read_command(&data);
     let current = command.clone();
     rsx! {
@@ -117,12 +119,16 @@ pub fn RedisCommandPane(node_id: String, data: Value) -> Element {
                 variant,
                 language: CodeLanguage::Redis,
                 placeholder: COMMAND_PLACEHOLDER,
+                token_clicks: true,
+                variables: tokens.variables,
                 on_event: move |event: EditorEvent| {
+                    tokens.on_event(&event);
                     if let EditorEvent::Commit { doc } = event && doc != current {
                         apply(workspace, &node_id, vec![edit_command(&doc)]);
                     }
                 },
             }
+            {tokens.token_box(None)}
         }
     }
 }

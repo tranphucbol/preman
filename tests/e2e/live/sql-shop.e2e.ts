@@ -1,7 +1,17 @@
 import { join } from "node:path";
 
 import { $, $$, browser, expect } from "@wdio/globals";
-import { MOD, closeAll, closeSettings, open, pick, row, waitForTree } from "../support.js";
+import {
+  MOD,
+  clickEditorToken,
+  closeAll,
+  closeSettings,
+  closeTokenBox,
+  open,
+  pick,
+  row,
+  waitForTree,
+} from "../support.js";
 
 // The SQL fixture workspace on its committed SQLite file (tests/e2e/sql.ts): one collection, four
 // requests.
@@ -57,6 +67,15 @@ describe("a SQL request against the shop's SQLite file", () => {
     await expect($("#request-tab-body")).toBeDisplayed();
     await expect($("#sql-query")).toHaveText(expect.stringContaining("FROM {{table}}"));
     await expect($("#request-tab-params")).not.toBeExisting();
+  });
+
+  it("givenATokenInTheQuery_whenClicked_thenTheTokenBoxShowsItsValue", async () => {
+    await clickEditorToken(QUERY, "table");
+    await expect($("#token-box")).toHaveAttribute("data-token", "table");
+    await expect($("#token-value")).toHaveValue("orders");
+    await shoot("sql-token-box");
+    await closeTokenBox();
+    await expect($("#request-editor")).toHaveAttribute("data-dirty", "false");
   });
 
   it("givenOrdersByMerchant_whenTheEnvironmentLosesDb_thenTheBarSaysWhichVariableIsNotSet", async () => {
