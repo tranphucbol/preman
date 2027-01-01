@@ -36,6 +36,9 @@ const BINARY_CHARSET: u16 = 63;
 /// The server ended the statement at `max_execution_time` or at MariaDB's `max_statement_time`, or
 /// a kill interrupted it.
 const TIMEOUT_CODES: [u16; 3] = [3024, 1969, 1317];
+/// How TiDB 4 ends a write at `max_execution_time`. The code is the one TiDB gives any error without
+/// a code of its own, so only the message tells.
+const TIDB_4_TIMEOUT: (u16, &str) = (1105, "context canceled");
 /// The server does not have the variable a `SET` names.
 const UNKNOWN_VARIABLE_CODE: u16 = 1193;
 const MS_PER_SECOND: u64 = 1000;
@@ -469,7 +472,7 @@ async fn send(
         "START TRANSACTION"
     };
     if query.write == WriteMode::ReadOnly && query.bound.params.is_empty() {
-        let check = format!("{begin}; {}", prepare_only(sql));
+        let check = format!("{begin}; {}", prepare_only(sql, tidb));
         // Sending a longer message would fail as if the server had gone away.
         if check.len() as u64 + COMMAND_BYTES >= max_packet {
             return Err(refused_too_long(sql.len(), max_packet));
@@ -632,22 +635,27 @@ async fn holds_one_statement(conn: &mut Conn, check: String) -> Result<(), mysql
 /// as hex, so nothing in it can end the literal. The server converts it to the client charset before
 /// it reads it and does not convert the text that runs, so the session is set to UTF-8 here again:
 /// in any other charset the two could be read differently.
-fn prepare_only(sql: &str) -> String {
+fn prepare_only(sql: &str, tidb: bool) -> String {
     format!(
         "{SPEAK_UTF8}; SET @{CHECK_NAME} = {}; PREPARE {CHECK_NAME} FROM @{CHECK_NAME}; DEALLOCATE PREPARE {CHECK_NAME}",
-        hex_literal(sql)
+        hex_literal(sql, tidb)
     )
 }
 
-/// `text` as a literal nothing in the text can end, whatever `sql_mode` says about quotes.
-fn hex_literal(text: &str) -> String {
-    const OPEN: &str = "_utf8mb4 x'";
-    let mut literal = String::with_capacity(OPEN.len() + text.len() * 2 + 1);
-    literal.push_str(OPEN);
+/// `text` as a literal nothing in the text can end, whatever `sql_mode` says about quotes. TiDB 4
+/// refuses a charset in front of a hex literal, so TiDB is asked to convert the bytes instead.
+fn hex_literal(text: &str, tidb: bool) -> String {
+    let (open, close) = if tidb {
+        ("CONVERT(x'", "' USING utf8mb4)")
+    } else {
+        ("_utf8mb4 x'", "'")
+    };
+    let mut literal = String::with_capacity(open.len() + text.len() * 2 + close.len());
+    literal.push_str(open);
     for byte in text.bytes() {
         let _ = write!(literal, "{byte:02x}");
     }
-    literal.push('\'');
+    literal.push_str(close);
     literal
 }
 
@@ -667,13 +675,16 @@ fn driver_misreads(sql: &str) -> bool {
 /// mysql_async binds has: the connection's, and on TiDB always `utf8mb4_bin`.
 fn prepare_bound(sql: &str, params: &[Param], tidb: bool) -> String {
     let collate = if tidb { " COLLATE utf8mb4_bin" } else { "" };
-    let mut message = format!("{SPEAK_UTF8}; SET @{BOUND_NAME} = {}", hex_literal(sql));
+    let mut message = format!(
+        "{SPEAK_UTF8}; SET @{BOUND_NAME} = {}",
+        hex_literal(sql, tidb)
+    );
     for (place, param) in params.iter().enumerate() {
         let _ = match param {
             Param::Text(text) => write!(
                 message,
                 ", @{BOUND_NAME}{place} = CAST({} AS CHAR){collate}",
-                hex_literal(text)
+                hex_literal(text, tidb)
             ),
             Param::Integer(number) => write!(message, ", @{BOUND_NAME}{place} = {number}"),
         };
@@ -837,7 +848,7 @@ fn failure(
 ) -> PremanError {
     match error {
         mysql_async::Error::Server(server_error) => {
-            if TIMEOUT_CODES.contains(&server_error.code) && timeout_ms > 0 {
+            if timeout_ms > 0 && ended_at_timeout(server_error) {
                 return timed_out(timeout_ms);
             }
             let engine = server.split(' ').next().unwrap_or("MySQL");
@@ -872,6 +883,10 @@ fn failure(
             .with_exit_code(Exit::Transport)
             .with_details([query.url.cause(other), query.url.shown().to_owned()]),
     }
+}
+
+fn ended_at_timeout(error: &mysql_async::ServerError) -> bool {
+    TIMEOUT_CODES.contains(&error.code) || (error.code, error.message.as_str()) == TIDB_4_TIMEOUT
 }
 
 /// Whether the driver gave up on the query itself, with the server still there to answer.
@@ -1334,6 +1349,24 @@ mod tests {
     }
 
     #[test]
+    fn given_tidb_4_ends_a_write_when_read_then_only_a_canceled_one_is_the_timeout() {
+        let query = read_only("tidb://root:pw@db/shop", String::new());
+        for (message, timeout_ms, exit_code) in [
+            ("context canceled", 300, Exit::Transport),
+            ("context canceled", 0, Exit::Business),
+            ("unknown error", 300, Exit::Business),
+        ] {
+            let ended = mysql_async::Error::Server(mysql_async::ServerError {
+                code: 1105,
+                message: message.to_owned(),
+                state: "HY000".to_owned(),
+            });
+            let failed = failure(&ended, &query, "TiDB v4.0.14", timeout_ms);
+            assert_eq!(failed.exit_code, exit_code, "{message}, {timeout_ms} ms");
+        }
+    }
+
+    #[test]
     fn given_server_messages_when_read_then_line_and_column_follow() {
         assert_eq!(
             error_position("You have an error in your SQL syntax; ... near 'FORM' at line 3"),
@@ -1348,14 +1381,19 @@ mod tests {
 
     #[test]
     fn given_a_text_with_quotes_when_prepared_then_only_its_hex_is_in_the_message() {
-        assert_eq!(
-            prepare_only("a'\\;é"),
-            format!(
-                "{SPEAK_UTF8}; SET @preman_check = _utf8mb4 x'61275c3bc3a9'; \
-                 PREPARE preman_check FROM @preman_check; \
-                 DEALLOCATE PREPARE preman_check"
-            )
-        );
+        for (tidb, literal) in [
+            (false, "_utf8mb4 x'61275c3bc3a9'"),
+            (true, "CONVERT(x'61275c3bc3a9' USING utf8mb4)"),
+        ] {
+            assert_eq!(
+                prepare_only("a'\\;é", tidb),
+                format!(
+                    "{SPEAK_UTF8}; SET @preman_check = {literal}; \
+                     PREPARE preman_check FROM @preman_check; \
+                     DEALLOCATE PREPARE preman_check"
+                )
+            );
+        }
     }
 
     #[test]
@@ -1392,14 +1430,22 @@ mod tests {
             Param::Integer(-7),
             Param::Text(String::new()),
         ];
-        for (tidb, collate) in [(false, ""), (true, " COLLATE utf8mb4_bin")] {
+        for (tidb, open, close, collate) in [
+            (false, "_utf8mb4 x'", "'", ""),
+            (
+                true,
+                "CONVERT(x'",
+                "' USING utf8mb4)",
+                " COLLATE utf8mb4_bin",
+            ),
+        ] {
             assert_eq!(
                 prepare_bound("5--'3', ?", &params, tidb),
                 format!(
-                    "{SPEAK_UTF8}; SET @preman_bound = _utf8mb4 x'352d2d2733272c203f', \
-                     @preman_bound0 = CAST(_utf8mb4 x'61273b2044524f50205441424c452074202d2d205c' AS CHAR){collate}, \
+                    "{SPEAK_UTF8}; SET @preman_bound = {open}352d2d2733272c203f{close}, \
+                     @preman_bound0 = CAST({open}61273b2044524f50205441424c452074202d2d205c{close} AS CHAR){collate}, \
                      @preman_bound1 = -7, \
-                     @preman_bound2 = CAST(_utf8mb4 x'' AS CHAR){collate}; \
+                     @preman_bound2 = CAST({open}{close} AS CHAR){collate}; \
                      PREPARE preman_bound FROM @preman_bound"
                 )
             );
@@ -1502,12 +1548,12 @@ mod tests {
 
     #[tokio::test]
     async fn given_a_read_when_checked_then_no_text_of_the_request_stands_outside_a_transaction() {
-        let check = prepare_only("SELECT 1");
         for (version, begin) in [
             ("8.4.3", "START TRANSACTION READ ONLY"),
             ("10.11.20-MariaDB", "START TRANSACTION READ ONLY"),
             ("8.0.11-TiDB-v8.5.1", "START TRANSACTION"),
         ] {
+            let check = prepare_only("SELECT 1", tidb_version(version).is_some());
             let statements = sent(version, WriteMode::ReadOnly).await;
             let after_settings = &statements[statements.len() - 3..];
             assert_eq!(
@@ -1682,7 +1728,7 @@ mod tests {
     {
         const TABLE: &str = "preman_live_second";
         for name in LIVE_URLS {
-            let Ok(url) = std::env::var(name) else {
+            let Some(url) = preman_sql_live::live_url(name) else {
                 continue;
             };
             let read_only = |sql: String| read_only(&url, sql);
@@ -1726,7 +1772,9 @@ mod tests {
     }
 
     /// As above, on a session something set to another charset or `sql_mode` after it opened. The
-    /// server's own reading must decide in every one of them, so the table stays.
+    /// server's own reading must decide in every one of them, so the table stays. TiDB 4 prepares a
+    /// text as if a backslash escaped, whatever `sql_mode` says, so there the classification has to
+    /// refuse what gets through.
     #[tokio::test]
     #[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
     async fn given_no_classification_when_the_session_was_changed_then_the_checked_text_is_what_runs()
@@ -1734,7 +1782,7 @@ mod tests {
         const TABLE: &str = "preman_live_session";
         const UNKNOWN_CHARSET: u16 = 1115;
         for name in LIVE_URLS {
-            let Ok(url) = std::env::var(name) else {
+            let Some(url) = preman_sql_live::live_url(name) else {
                 continue;
             };
             let mut changed = Vec::new();
@@ -1786,7 +1834,9 @@ mod tests {
                         .query_first(format!("SHOW TABLES LIKE '{TABLE}'"))
                         .await
                         .unwrap();
-                    if stays.is_none() {
+                    let misprepared = session.contains("NO_BACKSLASH_ESCAPES")
+                        && tidb_version(&version).is_some_and(|(major, ..)| major == 4);
+                    if stays.is_none() && !(misprepared && refusal(&sql).is_some()) {
                         changed.push(format!("{name}: {session}: {sql}"));
                     }
                 }

@@ -70,6 +70,12 @@ it after, so preman classifies statements there, as TableCraft does.
 - Every build compiles SQLite from C (`rusqlite`'s `bundled`).
 - MySQL, MariaDB, TiDB and Postgres are tested by hand: `#[ignore]` live tests read
   `PREMAN_SQL_*_URL` from the environment or `.env.local`. Committed tests use SQLite.
+- The live TiDB is the shared remote one TableCraft tests on, not a container. It is TiDB 4, which
+  differs from later versions in what it parses and how it reports a timeout. On a server that is not
+  on this machine each test works in a scratch database it drops afterwards, and the tests that set a
+  global, create a user or write a file skip it. Those run only against a server on this machine.
+- TiDB 4 prepares a text as if a backslash escaped, even under `NO_BACKSLASH_ESCAPES`. The check of
+  a read-only text can miss a second statement there, and the classification is what refuses it.
 - `mysql_async` looks for `:name` parameters in every query it binds values to, and misreads a quote
   right after a `/` or a `-`. preman asks the driver's own scanner first and binds the queries it
   misreads with SQL's `PREPARE` and `EXECUTE ... USING` session variables. Changing the text was

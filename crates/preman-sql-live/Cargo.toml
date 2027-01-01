@@ -1,0 +1,17 @@
+[package]
+name = "preman-sql-live"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+description = "Test support only: the servers the live SQL tests run against, and a scratch database per test on a shared one (record 131). A dev-dependency, never a dependency."
+
+[dependencies]
+preman-sql-url.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "time"] }
+# As preman-sql has it, so the workspace builds one.
+mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12"] }
+
+[lints]
+workspace = true

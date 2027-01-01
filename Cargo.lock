@@ -5149,6 +5149,7 @@ dependencies = [
  "preman-schema",
  "preman-scripts",
  "preman-skill",
+ "preman-sql-live",
  "preman-tls",
  "preman-workspace",
  "preman-yaml",
@@ -5710,6 +5711,7 @@ dependencies = [
  "mysql_async",
  "mysql_common",
  "preman-errors",
+ "preman-sql-live",
  "preman-sql-url",
  "preman-tls",
  "preman-vars",
@@ -5724,6 +5726,15 @@ dependencies = [
  "tokio-postgres-rustls",
  "tokio-rustls",
  "url",
+]
+
+[[package]]
+name = "preman-sql-live"
+version = "0.1.0"
+dependencies = [
+ "mysql_async",
+ "preman-sql-url",
+ "tokio",
 ]
 
 [[package]]

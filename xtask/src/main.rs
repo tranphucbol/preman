@@ -373,7 +373,8 @@ fn headless_box(workers: usize) -> Result<Command> {
         .env("BUN_VERSION", read(BUN_VERSION_FILE)?.trim());
     for name in SQL_URL_ENVS {
         if let Some(url) = env::var(name).ok().filter(|url| !url.is_empty()) {
-            command.args(["-e", &format!("{name}={}", from_box(&url))]);
+            // Named without its value: the command is printed, and the url may hold a password.
+            command.args(["-e", name]).env(name, from_box(&url));
         }
     }
     Ok(command)
