@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::case::{CaseCheck, RowCase};
 use preman_flow::wire::{FlowEnvelope, PacketId, StopReason};
 use preman_mock::CapturedCall;
 use preman_runner::wire::{
@@ -64,7 +65,7 @@ pub enum HistoryOutcome {
 #[serde(rename_all = "camelCase", default)]
 pub struct HistoryQuery {
     pub root: String,
-    /// Matched, ignoring case, against the name, URL, status and agent.
+    /// Matched, ignoring case, against the name, URL, status, agent and test case.
     pub text: String,
     pub source: HistorySource,
     pub outcome: HistoryOutcome,
@@ -121,6 +122,9 @@ pub struct HistoryRow {
     /// What it came through: the window, an agent's MCP call, or the command line.
     #[serde(default)]
     pub via: HistoryVia,
+    /// The test case its run was for, when the run named one (record 156).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case: Option<RowCase>,
 }
 
 /// The way into the history an entry took.
@@ -189,6 +193,12 @@ pub struct HistoryEntry {
     /// The node of that flow that sent it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow_node: Option<String>,
+    /// The expected values of its case beside what came back, on the request that was checked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub case_checks: Vec<CaseCheck>,
+    /// Why its case could not be compared, when it could not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case_note: Option<String>,
 }
 
 /// The reference `preman flow log` and `read_flow_run` take for the newest run.
@@ -512,6 +522,7 @@ mod tests {
             agent: None,
             outcome: None,
             via: HistoryVia::App,
+            case: None,
         };
         let json = serde_json::to_value(&row).unwrap();
         assert_eq!(json["kind"], "request");

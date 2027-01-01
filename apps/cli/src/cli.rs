@@ -613,13 +613,14 @@ fn run_command(
         },
         caller: Caller::CommandLine,
     };
+    let case = crate::history::case()?;
     // The app's history hears the run as the window would; the run itself is unchanged.
     let recording = find_workspace(dir).and_then(|ws| {
         let environment = match &args.env {
             EnvironmentChoice::Named(name) => Some(name.clone()),
             _ => None,
         };
-        Recording::open(&ws.root, environment, verbose)
+        Recording::open(&ws.root, environment, case, verbose)
     });
     let history = recording.as_ref().map(Recording::sink);
     // Only a reader of the terminal is shown a stream's messages as they come.

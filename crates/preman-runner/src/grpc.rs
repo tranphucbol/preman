@@ -575,12 +575,14 @@ fn invoke_unary(
             false,
         );
         if invoke.ok {
-            events.body(|| {
-                let json = preman_protobuf::json::stringify(
-                    invoke.response.as_ref().unwrap_or(&serde_json::Value::Null),
-                    GRPC_BODY_INDENT,
-                );
-                (json.into_bytes(), Some(GRPC_CONTENT_TYPE.to_owned()))
+            events.body_with_unset(|| {
+                let response = invoke.response.as_ref().unwrap_or(&serde_json::Value::Null);
+                let json = preman_protobuf::json::stringify(response, GRPC_BODY_INDENT);
+                (
+                    json.into_bytes(),
+                    Some(GRPC_CONTENT_TYPE.to_owned()),
+                    method.definition.unset_fields(response),
+                )
             });
         } else {
             // A rejection is where servers attach structured detail, so this path does put

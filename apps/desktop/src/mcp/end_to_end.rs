@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-use protocol::history::{FlowRunQuery, FlowRunRow, HistoryAgent, HistoryVia};
+use protocol::history::{CaseSpec, FlowRunQuery, FlowRunRow, HistoryAgent, HistoryVia};
 use protocol::mcp::{MCP_CLIENT_HEADER, McpActivity, McpOutcome, McpSettings, McpState, McpUiAnswer, McpUiRequest};
 use serde_json::{Value, json};
 
@@ -23,7 +23,7 @@ pub(super) struct Fixture {
     /// The roots whose drafts the window was told of.
     changed: Mutex<Vec<String>>,
     activity: Mutex<Vec<McpActivity>>,
-    attributed: Mutex<Vec<(String, HistoryAgent)>>,
+    attributed: Mutex<Vec<(String, HistoryAgent, Option<CaseSpec>)>>,
     flow_run_rows: Mutex<Vec<FlowRunRow>>,
     /// The unsaved text the window's tabs hold; without one there is no window.
     pub(super) tab_text: Mutex<Option<String>>,
@@ -93,11 +93,18 @@ impl Backend for Arc<Fixture> {
 
     fn note(&self, _line: &str) {}
 
-    fn attribute(&self, _root: &str, run_id: &str, agent: HistoryAgent, _environment: Option<String>) {
+    fn attribute(
+        &self,
+        _root: &str,
+        run_id: &str,
+        agent: HistoryAgent,
+        _environment: Option<String>,
+        case: Option<CaseSpec>,
+    ) {
         self.attributed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((run_id.to_owned(), agent));
+            .push((run_id.to_owned(), agent, case));
     }
 
     fn activity(&self, activity: McpActivity) {
@@ -509,6 +516,37 @@ fn given_a_run_with_a_purpose_when_it_starts_then_history_hears_whose_run_it_is(
             purpose: Some("check echo".to_owned()),
         }
     );
+}
+
+#[test]
+fn given_a_run_for_a_test_case_when_it_starts_then_history_hears_what_it_expects() {
+    let serving = serving(false);
+
+    let (run, error) = serving.tool(
+        "run",
+        json!({ "request": "payment/Echo", "wait_seconds": 30, "case": "wrong MAC", "expect": ["code=-402"] }),
+    );
+
+    assert!(!error, "{run}");
+    let attributed = serving.fixture.attributed.lock().unwrap().clone();
+    let case = attributed[0].2.as_ref().unwrap();
+    assert_eq!(case.name(), "wrong MAC");
+    assert!(case.is_checked());
+}
+
+#[test]
+fn given_a_test_case_that_cannot_be_read_when_run_then_it_is_refused_and_nothing_is_sent() {
+    let serving = serving(false);
+
+    for arguments in [
+        json!({ "request": "payment/Echo", "expect": ["code=-402"] }),
+        json!({ "request": "payment/Echo", "case": "wrong MAC", "expect": ["code"] }),
+        json!({ "request": "payment/Echo", "case": "x".repeat(61) }),
+    ] {
+        let (answer, error) = serving.tool("run", arguments);
+        assert!(error, "{answer}");
+    }
+    assert!(serving.fixture.attributed.lock().unwrap().is_empty());
 }
 
 #[test]

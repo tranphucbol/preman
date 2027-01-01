@@ -393,6 +393,13 @@ pub fn format_bytes(bytes: u64) -> String {
     format!("{shown} {}", BYTE_UNITS[unit])
 }
 
+/// Where `field`'s value stands in `text`, in the UTF-16 units the editor selects by.
+pub fn field_selection(text: &str, field: &str) -> Option<(u32, u32)> {
+    let range = protocol::history::field_range(text, field)?;
+    let units = |to: usize| u32::try_from(text[..to].encode_utf16().count()).ok();
+    Some((units(range.start)?, units(range.end)?))
+}
+
 #[cfg(test)]
 mod tests {
     //! The engine's `BodyStore` is TypeScript; `TestStore` ports the parts these tests drive
@@ -460,6 +467,7 @@ mod tests {
                 content_type: Some(self.content_type.clone()),
                 preview: first.text,
                 truncated: !first.eof,
+                unset: Default::default(),
             }
         }
 
@@ -555,6 +563,12 @@ mod tests {
     fn utf16_slice(text: &str, range: CharRange) -> String {
         let units: Vec<u16> = text.encode_utf16().collect();
         String::from_utf16_lossy(&units[range.from..range.to])
+    }
+
+    #[test]
+    fn given_a_field_after_wide_characters_when_selected_then_the_units_are_the_editors() {
+        assert_eq!(field_selection(r#"{"a":"😀","b":12}"#, "b"), Some((14, 16)));
+        assert_eq!(field_selection("{}", "b"), None);
     }
 
     #[test]

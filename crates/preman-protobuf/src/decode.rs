@@ -3,7 +3,7 @@
 //! the plain object grpc-js hands back. A port of `reader.js` and the generated decoder,
 //! quirks included: reads run past the end of the buffer the way JS reads `undefined`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use prost_reflect::{FieldDescriptor, Kind, MessageDescriptor};
 use serde_json::{Map, Value};
@@ -251,6 +251,87 @@ pub fn deserialize(
     let mut reader = Reader { buf: bytes, pos: 0 };
     let msg = decode(desc, &mut reader, None, None, 0)?;
     to_object(desc, Some(&msg), 0, proto_file)
+}
+
+/// The fields a decoded response leaves out because they hold their type's default, each with
+/// that default: by the path of the message they belong to, `*` standing for any index or map
+/// key, then by name.
+pub type UnsetFields = BTreeMap<String, BTreeMap<String, Value>>;
+
+/// Any index of a list, or any key of a map, in the paths of [`UnsetFields`].
+pub const ANY_STEP: &str = "*";
+
+/// What [`deserialize`] left out of `response`. A field that can tell unset from default (a
+/// message, a oneof's, an `optional` one, proto2's) is not listed: leaving it out says something.
+pub fn unset_fields(desc: &MessageDescriptor, response: &Value, proto_file: bool) -> UnsetFields {
+    let mut unset = UnsetFields::new();
+    collect_unset(
+        desc,
+        "",
+        &response.as_object().into_iter().collect::<Vec<_>>(),
+        proto_file,
+        &mut unset,
+    );
+    unset
+}
+
+/// `messages` are every message at `path`, so a long list costs one entry per field.
+fn collect_unset(
+    desc: &MessageDescriptor,
+    path: &str,
+    messages: &[&Map<String, Value>],
+    proto_file: bool,
+    unset: &mut UnsetFields,
+) {
+    if messages.is_empty() {
+        return;
+    }
+    for field in desc.fields() {
+        let key = field_key(&field, proto_file);
+        if !field.supports_presence()
+            && messages.iter().any(|message| !message.contains_key(&key))
+            && let Some(default) = unset_value(&field, proto_file)
+        {
+            unset
+                .entry(path.to_owned())
+                .or_default()
+                .insert(key.clone(), default);
+        }
+        let Kind::Message(inner) = field.kind() else {
+            continue;
+        };
+        let at = if path.is_empty() {
+            key.clone()
+        } else {
+            format!("{path}.{key}")
+        };
+        let held = messages.iter().filter_map(|message| message.get(&key));
+        let (inner, at, held): (_, _, Vec<_>) = if field.is_map() {
+            let Kind::Message(value) = inner.map_entry_value_field().kind() else {
+                continue;
+            };
+            let values = held.filter_map(Value::as_object).flat_map(Map::values);
+            (value, format!("{at}.{ANY_STEP}"), values.collect())
+        } else if field.is_list() {
+            let items = held.filter_map(Value::as_array).flatten();
+            (inner, format!("{at}.{ANY_STEP}"), items.collect())
+        } else {
+            (inner, at, held.collect())
+        };
+        let inside: Vec<_> = held.into_iter().filter_map(Value::as_object).collect();
+        collect_unset(&inner, &at, &inside, proto_file, unset);
+    }
+}
+
+fn unset_value(field: &FieldDescriptor, proto_file: bool) -> Option<Value> {
+    if field.is_map() {
+        return Some(Value::Object(Map::new()));
+    }
+    if field.is_list() {
+        return Some(Value::Array(Vec::new()));
+    }
+    let kind = field.kind();
+    value_to_object(&kind, &default_value(&kind), 0, proto_file).ok()
 }
 
 fn decode(

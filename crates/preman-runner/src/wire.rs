@@ -7,6 +7,8 @@
 //! needs only serde: without the default `engine` feature it is all the crate builds, which is how
 //! the page (wasm) reads it.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// A header or metadata map as wire pairs: a repeated header is normal, so it is not a map.
@@ -156,6 +158,10 @@ pub struct ResponseHead {
     pub timings: Timings,
 }
 
+/// The fields a gRPC response left out because they hold their default, each with that default:
+/// by the path of their message, `*` standing for any index or map key, then by name.
+pub type UnsetFields = BTreeMap<String, BTreeMap<String, serde_json::Value>>;
+
 /// `response-body` without its addressing. The body itself stays with the engine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -166,6 +172,9 @@ pub struct ResponseBody {
     pub preview: String,
     /// `preview` stops short of `byteLength`.
     pub truncated: bool,
+    /// Empty but for a unary gRPC response.
+    #[serde(default, skip_serializing_if = "UnsetFields::is_empty")]
+    pub unset: UnsetFields,
 }
 
 /// `response-failure` without its addressing.

@@ -114,6 +114,7 @@ A collection run exits with the worst outcome it saw: `0` ok, `1` usage or confi
 
 `preman run` keeps each request it sends in the history the desktop app shows. A CI job has no use
 for it; set `PREMAN_HISTORY=off` to send without writing it. See [History](history.md#runs-from-the-command-line).
+`PREMAN_CASE` and `PREMAN_EXPECT` name the [test case](history.md#test-cases) a run is for and what its answer should be.
 
 ## Flows
 

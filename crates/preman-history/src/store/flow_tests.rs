@@ -622,7 +622,7 @@ fn given_a_claim_before_the_first_event_when_the_flow_runs_then_it_is_the_agents
         tool: "run_flow".to_owned(),
         purpose: None,
     };
-    history.attribute(ROOT, "flow-8", agent, None);
+    history.attribute(ROOT, "flow-8", agent, None, None);
     let mut run = Run::new("flow-8");
     run.end(Vec::new());
     let kept = record(&history, &run);
@@ -644,6 +644,7 @@ fn given_a_claim_after_the_run_when_attributed_then_the_row_becomes_the_agents()
             tool: "run_flow".to_owned(),
             purpose: None,
         },
+        None,
         None,
     );
     history.flush();

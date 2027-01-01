@@ -10,7 +10,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use preman_errors::PremanError;
 use preman_flow::wire::FlowEnvelope;
-use preman_history::{History, HistoryAgent, HistoryVia, MockStateChange, Origin, Ports};
+use preman_history::{
+    CaseError, CaseSpec, History, HistoryAgent, HistoryVia, MockStateChange, Origin, Ports,
+    split_expect,
+};
 use preman_mock::CapturedCall;
 use preman_mock_js::state::{KeptValue, StateChange, StateKeeper};
 use preman_runner::wire::BodyWindow;
@@ -23,6 +26,10 @@ const HISTORY_OFF: &str = "off";
 pub const AGENT_ENV: &str = "PREMAN_AGENT";
 /// Why the agent ran it, shown with the entry as an MCP run's `purpose` is.
 pub const PURPOSE_ENV: &str = "PREMAN_PURPOSE";
+/// The test case the run is for, a person's or an agent's (record 156).
+pub const CASE_ENV: &str = "PREMAN_CASE";
+/// What its answer should be: `field=value`, several parted by `;`.
+pub const EXPECT_ENV: &str = "PREMAN_EXPECT";
 /// The variable several agents set to their own name for the commands they run.
 const AI_AGENT_ENV: &str = "AI_AGENT";
 /// Variables an agent sets in the shell it runs commands in, and the name it goes by.
@@ -81,6 +88,37 @@ pub fn caller(var: impl Fn(&str) -> Option<String>) -> Option<HistoryAgent> {
         tool: RUN_TOOL.to_owned(),
         purpose: set(PURPOSE_ENV),
     })
+}
+
+fn case_of(var: impl Fn(&str) -> Option<String>) -> Result<Option<CaseSpec>, PremanError> {
+    let expect = var(EXPECT_ENV).map_or_else(Vec::new, |text| split_expect(&text));
+    CaseSpec::new(var(CASE_ENV).as_deref(), &expect).map_err(|CaseError { message, hint }| {
+        PremanError::new(message)
+            .with_details([hint, format!("read from {CASE_ENV} and {EXPECT_ENV}")])
+    })
+}
+
+fn flow_case_of(var: impl Fn(&str) -> Option<String>) -> Result<Option<CaseSpec>, PremanError> {
+    let case = case_of(var)?;
+    if case.as_ref().is_some_and(CaseSpec::is_checked) {
+        return Err(
+            PremanError::new(format!("{EXPECT_ENV} does not apply to a flow")).with_details([
+                "a flow checks its own values, with an If or a Validate block; PREMAN_CASE alone tags its requests",
+            ]),
+        );
+    }
+    Ok(case)
+}
+
+/// The test case this `preman run` is for; an error before anything is sent when it cannot be
+/// taken as given, whether or not history is on.
+pub fn case() -> Result<Option<CaseSpec>, PremanError> {
+    case_of(env)
+}
+
+/// The same for a `preman flow run`, whose requests are tagged and never checked.
+pub fn flow_case() -> Result<Option<CaseSpec>, PremanError> {
+    flow_case_of(env)
 }
 
 fn env(name: &str) -> Option<String> {
@@ -143,15 +181,26 @@ impl RunEventSink for Sink {
 impl Recording {
     /// The app's history, opened for a run in the workspace at `root`; `None` when it is turned
     /// off, here or in the app's Settings → History.
-    pub fn open(root: &str, environment: Option<String>, verbose: bool) -> Option<Self> {
-        Self::open_as(root, environment, verbose, RUN_TOOL, RUN_ID_PREFIX)
+    pub fn open(
+        root: &str,
+        environment: Option<String>,
+        case: Option<CaseSpec>,
+        verbose: bool,
+    ) -> Option<Self> {
+        Self::open_as(root, environment, case, verbose, RUN_TOOL, RUN_ID_PREFIX)
     }
 
     /// The same, for a `preman flow run`: its requests and its event log (record 105).
-    pub fn open_flow(root: &str, environment: Option<String>, verbose: bool) -> Option<Self> {
+    pub fn open_flow(
+        root: &str,
+        environment: Option<String>,
+        case: Option<CaseSpec>,
+        verbose: bool,
+    ) -> Option<Self> {
         Self::open_as(
             root,
             environment,
+            case,
             verbose,
             FLOW_RUN_TOOL,
             FLOW_RUN_ID_PREFIX,
@@ -161,12 +210,13 @@ impl Recording {
     fn open_as(
         root: &str,
         environment: Option<String>,
+        case: Option<CaseSpec>,
         verbose: bool,
         tool: &str,
         prefix: &str,
     ) -> Option<Self> {
         let bodies = Arc::new(Mutex::new(BodyStore::new()));
-        let history = writer(Arc::clone(&bodies), environment, verbose, tool)?;
+        let history = writer(Arc::clone(&bodies), environment, case, verbose, tool)?;
         Some(Self {
             history: Arc::new(history),
             root: root.to_owned(),
@@ -216,6 +266,7 @@ impl Recording {
 fn writer(
     bodies: Arc<Mutex<BodyStore>>,
     environment: Option<String>,
+    case: Option<CaseSpec>,
     verbose: bool,
     tool: &str,
 ) -> Option<History> {
@@ -233,6 +284,7 @@ fn writer(
             tool: tool.to_owned(),
             ..agent
         }),
+        case,
     };
     let (profile, _) = preman_history::profile_dir();
     let history = History::open(&profile, origin, Arc::new(ports));
@@ -261,7 +313,7 @@ pub struct MockRecording {
 impl MockRecording {
     pub fn open(root: &str, verbose: bool) -> Option<Self> {
         let bodies = Arc::new(Mutex::new(BodyStore::new()));
-        let history = writer(bodies, None, verbose, MOCK_TOOL)?;
+        let history = writer(bodies, None, None, verbose, MOCK_TOOL)?;
         Some(Self {
             history: Arc::new(history),
             root: root.to_owned(),
@@ -347,6 +399,7 @@ pub fn reader_for(verbose: bool, detail: &str) -> Result<History, PremanError> {
     let origin = Origin {
         via: HistoryVia::Cli,
         agent: None,
+        case: None,
     };
     let (profile, _) = preman_history::profile_dir();
     let history = History::open(&profile, origin, Arc::new(ports));
@@ -369,6 +422,40 @@ mod tests {
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect();
         caller(|name| vars.get(name).cloned())
+    }
+
+    fn with<T>(vars: &[(&str, &str)], read: impl Fn(&dyn Fn(&str) -> Option<String>) -> T) -> T {
+        read(&|name| {
+            vars.iter()
+                .find(|(set, _)| *set == name)
+                .map(|(_, value)| (*value).to_owned())
+        })
+    }
+
+    #[test]
+    fn given_a_case_and_what_it_expects_when_run_then_both_are_read() {
+        let vars = [
+            (CASE_ENV, "wrong MAC"),
+            (EXPECT_ENV, "code=-402; @status=200"),
+        ];
+        let case = with(&vars, |var| case_of(var)).unwrap().unwrap();
+        assert_eq!(case.name(), "wrong MAC");
+        assert!(case.is_checked());
+        assert_eq!(with(&[], |var| case_of(var)).unwrap(), None);
+    }
+
+    #[test]
+    fn given_an_expected_value_that_cannot_be_read_when_run_then_the_error_names_the_variables() {
+        let error = with(&[(CASE_ENV, "a"), (EXPECT_ENV, "code")], |var| case_of(var)).unwrap_err();
+        assert!(error.details.iter().any(|line| line.contains(EXPECT_ENV)));
+    }
+
+    #[test]
+    fn given_a_flow_when_run_then_it_takes_a_case_and_refuses_an_expected_value() {
+        let named = with(&[(CASE_ENV, "a")], |var| flow_case_of(var)).unwrap();
+        assert_eq!(named.unwrap().name(), "a");
+        let vars = [(CASE_ENV, "a"), (EXPECT_ENV, "code=1")];
+        assert!(with(&vars, |var| flow_case_of(var)).is_err());
     }
 
     #[test]

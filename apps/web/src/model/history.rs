@@ -1,7 +1,9 @@
 //! The history pane's and the response picker's logic: rows grouped by day, who sent what, the
 //! as-sent request as a command line, and an entry as the response view's run.
 
-use protocol::history::{HistoryEntry, HistoryKind, HistoryRow, HistorySource, HistoryVia, UNNAMED_AGENT};
+use protocol::history::{
+    CaseCheck, CaseResult, HistoryEntry, HistoryKind, HistoryRow, HistorySource, HistoryVia, UNNAMED_AGENT,
+};
 use protocol::{HeaderPairs, ResponseBody, SentRequest};
 
 use crate::model::body::format_bytes;
@@ -81,10 +83,13 @@ fn month_name(month: u32) -> &'static str {
     MONTHS.get(index).copied().unwrap_or_default()
 }
 
-/// One line of the history list: a day's heading, or the row at `index` of the loaded rows.
+/// One line of the history list: a day's or a test case's heading, or the row at `index` of the
+/// loaded rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListItem {
     Day(String),
+    /// The heading of the group at `index` of the case groups.
+    Case(usize),
     Row(usize),
 }
 
@@ -102,6 +107,158 @@ pub fn list_items(rows: &[HistoryRow], day_of: impl Fn(u64) -> Day, today: Day, 
         items.push(ListItem::Row(index));
     }
     items
+}
+
+/// The rows of one test case, or of no case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaseGroup {
+    /// `None` for the rows sent for no case.
+    pub name: Option<String>,
+    /// What its newest run came to. That run's steps stand before its checked request in time and
+    /// say nothing of the case.
+    pub result: CaseResult,
+    /// The rows' places in the loaded rows, newest first.
+    pub rows: Vec<usize>,
+}
+
+/// What `name`'s newest run came to, over `all` the rows loaded: a filter that hides that run
+/// must not turn an older one into the case's result.
+fn case_result(all: &[HistoryRow], name: &str) -> CaseResult {
+    all.iter()
+        .filter_map(|row| row.case.as_ref())
+        .filter(|case| case.name == name)
+        .map(|case| case.result)
+        .find(|result| *result != CaseResult::Step)
+        .unwrap_or_default()
+}
+
+/// `rows` by test case, the case sent last first and the rows of no case at the end. Each case's
+/// result is read from `all`.
+pub fn case_groups(rows: &[HistoryRow], all: &[HistoryRow]) -> Vec<CaseGroup> {
+    let mut groups: Vec<CaseGroup> = Vec::new();
+    let mut loose = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let Some(case) = &row.case else {
+            loose.push(index);
+            continue;
+        };
+        match groups
+            .iter_mut()
+            .find(|group| group.name.as_deref() == Some(case.name.as_str()))
+        {
+            Some(group) => group.rows.push(index),
+            None => groups.push(CaseGroup {
+                name: Some(case.name.clone()),
+                result: case_result(all, &case.name),
+                rows: vec![index],
+            }),
+        }
+    }
+    if !loose.is_empty() {
+        groups.push(CaseGroup {
+            name: None,
+            result: CaseResult::Unchecked,
+            rows: loose,
+        });
+    }
+    groups
+}
+
+/// The groups as the list paints them: each one's heading, then its rows unless it is `closed`.
+pub fn case_items(groups: &[CaseGroup], closed: &[Option<String>]) -> Vec<ListItem> {
+    let mut items = Vec::new();
+    for (index, group) in groups.iter().enumerate() {
+        items.push(ListItem::Case(index));
+        if !closed.contains(&group.name) {
+            items.extend(group.rows.iter().copied().map(ListItem::Row));
+        }
+    }
+    items
+}
+
+/// `3 cases`, and how many of them failed; `None` when no row is of a case.
+pub fn case_summary(groups: &[CaseGroup]) -> Option<(String, usize)> {
+    let cases = groups.iter().filter(|group| group.name.is_some());
+    let failed = cases.clone().filter(|group| group.result == CaseResult::Failed).count();
+    match cases.count() {
+        0 => None,
+        1 => Some(("1 case".to_owned(), failed)),
+        count => Some((format!("{count} cases"), failed)),
+    }
+}
+
+/// The field whose value in the body is worth showing: the first one that differs, else the first.
+pub fn checked_field(checks: &[CaseCheck]) -> Option<&str> {
+    checks
+        .iter()
+        .find(|check| !check.ok)
+        .or_else(|| checks.first())
+        .map(|check| check.field.as_str())
+}
+
+/// What a result is called, and the tone that goes with the word.
+pub fn result_label(result: CaseResult) -> (&'static str, Tone) {
+    match result {
+        CaseResult::Passed => ("Passed", Tone::Ok),
+        CaseResult::Failed => ("Failed", Tone::Danger),
+        CaseResult::Unchecked => ("Not checked", Tone::Neutral),
+        CaseResult::Step => ("Step", Tone::Neutral),
+    }
+}
+
+/// Which test case the list is narrowed to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum CaseFilter {
+    #[default]
+    All,
+    Named(String),
+    /// The rows of no case.
+    Without,
+}
+
+const ALL_CASES: &str = "all";
+const WITHOUT_CASE: &str = "none";
+/// Before a case's name, so a case called `all` is not every case.
+const NAMED_CASE: &str = "case:";
+
+impl CaseFilter {
+    /// As a menu row's value.
+    pub fn value(&self) -> String {
+        match self {
+            Self::All => ALL_CASES.to_owned(),
+            Self::Without => WITHOUT_CASE.to_owned(),
+            Self::Named(name) => format!("{NAMED_CASE}{name}"),
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value.strip_prefix(NAMED_CASE) {
+            Some(name) => Self::Named(name.to_owned()),
+            None if value == WITHOUT_CASE => Self::Without,
+            None => Self::All,
+        }
+    }
+
+    pub fn is_named(&self, name: &str) -> bool {
+        matches!(self, Self::Named(chosen) if chosen == name)
+    }
+
+    /// The filter a press on `name` leaves: that case alone, or every one when it already was.
+    pub fn toggled(&self, name: &str) -> Self {
+        if self.is_named(name) {
+            Self::All
+        } else {
+            Self::Named(name.to_owned())
+        }
+    }
+
+    pub fn matches(&self, row: &HistoryRow) -> bool {
+        match self {
+            Self::All => true,
+            Self::Named(name) => row.case.as_ref().is_some_and(|case| case.name == *name),
+            Self::Without => row.case.is_none(),
+        }
+    }
 }
 
 /// Whether `row` belongs under the segmented control's `source`.
@@ -356,6 +513,7 @@ pub fn entry_run(entry: &HistoryEntry) -> RequestRun {
             // Empty and truncated: the viewer then reads its first window from the store.
             preview: String::new(),
             truncated: true,
+            unset: Default::default(),
         }),
         stream,
         // A past read's records are its stored body, shown as the JSON the scripts read.
@@ -559,7 +717,7 @@ pub fn parse_entries(text: &str) -> Option<u32> {
 mod tests {
     use super::*;
     use protocol::Status;
-    use protocol::history::{HistoryBody, HistoryEntry};
+    use protocol::history::{HistoryBody, HistoryEntry, RowCase};
 
     const TODAY_DAY: Day = Day {
         year: 2026,
@@ -593,7 +751,86 @@ mod tests {
             } else {
                 HistoryVia::App
             },
+            case: None,
         }
+    }
+
+    fn of_case(id: i64, name: &str, result: CaseResult) -> HistoryRow {
+        HistoryRow {
+            case: Some(RowCase {
+                name: name.to_owned(),
+                result,
+            }),
+            ..row(id, id.unsigned_abs(), Some("Codex"))
+        }
+    }
+
+    #[test]
+    fn given_rows_of_cases_when_grouped_then_each_case_has_its_newest_runs_result() {
+        let rows = [
+            of_case(6, "wrong MAC", CaseResult::Failed),
+            row(5, 5, None),
+            of_case(4, "amount as a string", CaseResult::Passed),
+            of_case(3, "amount as a string", CaseResult::Step),
+            of_case(2, "wrong MAC", CaseResult::Passed),
+        ];
+        let groups = case_groups(&rows, &rows);
+        let read: Vec<_> = groups
+            .iter()
+            .map(|group| (group.name.as_deref(), group.result, group.rows.as_slice()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (Some("wrong MAC"), CaseResult::Failed, [0, 4].as_slice()),
+                (Some("amount as a string"), CaseResult::Passed, [2, 3].as_slice()),
+                (None, CaseResult::Unchecked, [1].as_slice()),
+            ]
+        );
+        assert_eq!(case_summary(&groups), Some(("2 cases".to_owned(), 1)));
+        assert_eq!(case_summary(&case_groups(&[row(1, 1, None)], &[])), None);
+    }
+
+    #[test]
+    fn given_a_case_whose_checked_row_is_gone_when_grouped_then_it_is_not_checked() {
+        let rows = [of_case(1, "a", CaseResult::Step)];
+        assert_eq!(case_groups(&rows, &rows)[0].result, CaseResult::Unchecked);
+    }
+
+    #[test]
+    fn given_a_filter_that_hides_the_newest_run_when_grouped_then_the_result_is_still_that_runs() {
+        let all = [of_case(2, "a", CaseResult::Passed), of_case(1, "a", CaseResult::Failed)];
+        assert_eq!(case_groups(&all[1..], &all)[0].result, CaseResult::Passed);
+    }
+
+    #[test]
+    fn given_a_closed_group_when_listed_then_only_its_heading_shows() {
+        let rows = [of_case(2, "a", CaseResult::Passed), of_case(1, "b", CaseResult::Passed)];
+        assert_eq!(
+            case_items(&case_groups(&rows, &rows), &[Some("a".to_owned())]),
+            [ListItem::Case(0), ListItem::Case(1), ListItem::Row(1)]
+        );
+    }
+
+    #[test]
+    fn given_a_case_filter_when_written_as_a_value_then_it_reads_back_even_for_a_case_named_all() {
+        for filter in [
+            CaseFilter::All,
+            CaseFilter::Without,
+            CaseFilter::Named("all".to_owned()),
+        ] {
+            assert_eq!(CaseFilter::parse(&filter.value()), filter);
+        }
+    }
+
+    #[test]
+    fn given_a_case_filter_when_matched_then_only_its_rows_pass_and_a_second_press_clears_it() {
+        let (tagged, loose) = (of_case(2, "a", CaseResult::Passed), row(1, 1, None));
+        let named = CaseFilter::All.toggled("a");
+        assert!(named.matches(&tagged) && !named.matches(&loose));
+        assert!(!CaseFilter::Without.matches(&tagged) && CaseFilter::Without.matches(&loose));
+        assert_eq!(named.toggled("a"), CaseFilter::All);
+        assert_eq!(named.toggled("b"), CaseFilter::Named("b".to_owned()));
     }
 
     #[test]
@@ -936,6 +1173,8 @@ mod tests {
             agent: None,
             flow_run: None,
             flow_node: None,
+            case_checks: Vec::new(),
+            case_note: None,
         };
         let run = entry_run(&entry);
         let body = run.body.expect("a body");

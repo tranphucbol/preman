@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::wire::{
     FailureLocation, FailureStage, HeaderPairs, KafkaMessageRow, KafkaPartitionCount,
-    ResponseFailure, ResponseHead, RunEvent, SentRequest, SseFrame, Status, Timings,
+    ResponseFailure, ResponseHead, RunEvent, SentRequest, SseFrame, Status, Timings, UnsetFields,
 };
 use preman_errors::{Exit, PremanError};
 use preman_kafka::consume::KeptRead;
@@ -193,14 +193,26 @@ impl Emitter {
     /// Lazy on purpose: encoding a 50MB response for a run nobody shows is the cost this seam
     /// exists to avoid, and without a store there is nowhere to hand it.
     pub(crate) fn body(&self, produce: impl FnOnce() -> (Vec<u8>, Option<String>)) {
+        self.body_with_unset(|| {
+            let (bytes, content_type) = produce();
+            (bytes, content_type, UnsetFields::new())
+        });
+    }
+
+    /// [`Self::body`] of a gRPC response, which says too what it left out.
+    pub(crate) fn body_with_unset(
+        &self,
+        produce: impl FnOnce() -> (Vec<u8>, Option<String>, UnsetFields),
+    ) {
         let Some(bodies) = &self.bodies else {
             return;
         };
-        let (bytes, content_type) = produce();
-        let body = match bodies.lock() {
+        let (bytes, content_type, unset) = produce();
+        let mut body = match bodies.lock() {
             Ok(mut store) => store.publish(bytes, content_type),
             Err(poisoned) => poisoned.into_inner().publish(bytes, content_type),
         };
+        body.unset = unset;
         let (run_id, node_id) = self.ids();
         self.emit(RunEvent::ResponseBody {
             run_id,

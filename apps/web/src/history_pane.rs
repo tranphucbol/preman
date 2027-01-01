@@ -9,7 +9,8 @@ use dioxus::prelude::*;
 use futures_util::FutureExt;
 use protocol::SentRequest;
 use protocol::history::{
-    HistoryEntry, HistoryKind, HistoryOutcome, HistoryQuery, HistoryRow, HistorySource, HistoryStatus, HistoryVia,
+    CaseCheck, CaseResult, HistoryEntry, HistoryKind, HistoryOutcome, HistoryQuery, HistoryRow, HistorySource,
+    HistoryStatus, HistoryVia,
 };
 
 use crate::bridge;
@@ -20,15 +21,16 @@ use crate::controls::{
 use crate::dom;
 use crate::editor::CodeEditor;
 use crate::hooks::{use_effect, use_future};
-use crate::icons::{self, ICON_SIZE, glyph};
+use crate::icons::{self, CARET_SIZE, ICON_SIZE, glyph};
 use crate::method::{GRPC_CLASS, GRPC_LABEL, method_class};
 use crate::model::body::language_for;
 use crate::model::history::{
-    FAILED_TAG, ListItem, Sender, agent_lead, cut_note, day_stamp, entry_run, facts_via, failed_without_status,
-    full_date, header_meta, list_items, outcome_tag, row_sender, sender_label, sent_command, sent_line, sent_parts,
-    shown_rows, source_counts, workspace_name,
+    CaseFilter, CaseGroup, FAILED_TAG, ListItem, Sender, agent_lead, case_groups, case_items, case_summary,
+    checked_field, cut_note, day_stamp, entry_run, facts_via, failed_without_status, full_date, header_meta,
+    list_items, outcome_tag, result_label, row_sender, sender_label, sent_command, sent_line, sent_parts, shown_rows,
+    source_counts, workspace_name,
 };
-use crate::model::response::{Tone, format_duration};
+use crate::model::response::{Tone, format_duration, tone_class};
 use crate::model::stream::row_window;
 use crate::response_pane::{ResponseView, pairs};
 use crate::session::{Ask, Overlay, SessionStore, open_node};
@@ -41,20 +43,41 @@ const FALLBACK_VIEWPORT_PX: f64 = 1200.0;
 const MS_PER_DAY: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
 /// The method column of a tool row: what an agent called that was not a request.
 const TOOL_LABEL: &str = "mcp";
-const FILTER_PLACEHOLDER: &str = "Filter by name, URL or status";
-const FILTER_FIELD: &str = "h-control-lg w-full min-w-0 flex-1 rounded-sm border border-line-strong bg-control px-2 text-xs text-ink placeholder:text-ink-faint outline-none focus:border-accent";
+const FILTER_PLACEHOLDER: &str = "Filter by name, case, URL or status";
+const FILTER_FIELD: &str = "h-control-lg w-full min-w-24 flex-1 rounded-sm border border-line-strong bg-control px-2 text-xs text-ink placeholder:text-ink-faint outline-none focus:border-accent";
 const SEGMENTS: &str = "flex h-control-lg shrink-0 items-stretch rounded-sm border border-line-strong bg-control p-px";
 const SEGMENT: &str = "flex items-center gap-1 rounded-sm px-2 text-xs text-ink-dim hover:text-ink aria-pressed:bg-selected aria-pressed:text-ink";
 const ROW: &str = "absolute inset-x-0 flex flex-col justify-center gap-0.5 px-gutter text-left hover:bg-hover aria-selected:bg-selected";
+/// Under its case's heading a row steps in, so the headings read down the left edge.
+const NESTED: &str = "pl-5";
 const DAY: &str = "absolute inset-x-0 flex items-end px-gutter pb-1 text-2xs font-medium text-ink-faint";
 /// Neutral, not accent: the accent fills once per pane, and a list of agents would fill it often.
 const AGENT_CHIP: &str = "inline-flex h-3.5 min-w-4 shrink-0 items-center justify-center rounded-sm bg-control px-0.5 font-mono text-2xs leading-none text-ink-dim";
+const CASE_CHIP: &str = "inline-flex min-w-0 items-center gap-1 rounded-sm border border-line bg-control px-1 text-2xs text-ink-dim hover:border-line-strong hover:text-ink aria-pressed:border-line-strong aria-pressed:text-ink";
+const CASE_HEADING: &str =
+    "absolute inset-x-0 flex items-center gap-1.5 px-gutter text-left text-xs text-ink hover:bg-hover";
+const CARET_MOTION: &str = "shrink-0 text-glyph transition-transform duration-(--duration-glyph) ease-out";
+const LINK: &str =
+    "shrink-0 text-2xs text-accent underline-offset-2 hover:underline focus:outline-none focus-visible:underline";
 /// The method column as wide as the sidebar's, so `DELETE` fits and the names start in one line.
 const METHOD_WIDTH: &str = "width: 7ch";
 const METHOD_COLUMN: &str = "shrink-0 text-right font-mono text-2xs";
 const EMPTY_HINT: &str = "Requests you send, and requests agents send through MCP, show here.";
 const OFF_TITLE: &str = "History is off";
 const NO_MATCH_HINT: &str = "No entry matches the filter.";
+const CLEAR_FILTERS: &str = "Clear filters";
+const ALL_CASES: &str = "All cases";
+const NO_CASE: &str = "No case";
+/// A menu of more cases than this starts with a field that narrows it.
+const CASES_TO_SCAN: usize = 8;
+const ONLY_THIS_CASE: &str = "Only this case";
+const SHOW_ALL: &str = "Show all";
+const STEP_HINT: &str = "The last request of this run is the one checked.";
+const UNCHECKED_HINT: &str = "No expected value was given.";
+/// What a check got when the answer had no such field.
+const MISSING: &str = "nothing";
+/// gRPC sends no field that holds its default, so the response below does not show it.
+const UNSET_NOTE: &str = "(default, left out by gRPC)";
 const NOT_SELECTED_HINT: &str = "Select an entry to see what was sent and what came back.";
 const LOADING_HINT: &str = "Reading the entry…";
 const GONE_HINT: &str = "This entry is no longer kept.";
@@ -146,6 +169,44 @@ pub(crate) fn row_tag(row: &HistoryRow) -> Element {
     }
 }
 
+/// A result's mark: the shape tells it as well as the colour.
+fn result_mark(result: CaseResult) -> Element {
+    let (path, class) = match result {
+        CaseResult::Passed => (icons::CHECK, "shrink-0 text-ok"),
+        CaseResult::Failed => (icons::CLOSE, "shrink-0 text-danger"),
+        CaseResult::Unchecked | CaseResult::Step => (icons::MINUS, "shrink-0 text-ink-faint"),
+    };
+    glyph(path, CARET_SIZE, class)
+}
+
+/// The Case menu: every case, each one with its newest result and its count, then the rows of none.
+fn case_choices(groups: &[CaseGroup], filter: &CaseFilter) -> Vec<Choice> {
+    let mut choices = vec![Choice::new(CaseFilter::All.value(), ALL_CASES)];
+    choices.extend(groups.iter().map(|group| {
+        let end = Some(group.rows.len().to_string());
+        match &group.name {
+            Some(name) => Choice {
+                mark: Some(result_mark(group.result)),
+                end,
+                ..Choice::new(CaseFilter::Named(name.clone()).value(), name)
+            },
+            None => Choice {
+                end,
+                ..Choice::new(CaseFilter::Without.value(), NO_CASE)
+            },
+        }
+    }));
+    // A case chosen before its rows went still names itself on the trigger.
+    if !choices.iter().any(|choice| choice.value == filter.value()) {
+        let label = match filter {
+            CaseFilter::Named(name) => name,
+            _ => NO_CASE,
+        };
+        choices.push(Choice::new(filter.value(), label));
+    }
+    choices
+}
+
 #[component]
 pub fn HistoryPane(focus: Option<i64>, on_dismiss: EventHandler<()>) -> Element {
     use_escape(on_dismiss);
@@ -156,7 +217,12 @@ pub fn HistoryPane(focus: Option<i64>, on_dismiss: EventHandler<()>) -> Element 
     let mut text = use_signal(String::new);
     let mut source = use_signal(HistorySource::default);
     let mut outcome = use_signal(HistoryOutcome::default);
+    let mut case = use_signal(CaseFilter::default);
+    let mut by_case = use_signal(|| false);
+    let mut closed = use_signal(Vec::<Option<String>>::new);
     let mut rows = use_signal(|| None::<Vec<HistoryRow>>);
+    // The rows before the text and the outcome narrow them, which the cases are read from.
+    let mut all = use_signal(Vec::<HistoryRow>::new);
     let mut status = use_signal(|| None::<HistoryStatus>);
     let mut failure = use_signal(|| None::<String>);
     let mut selected = use_signal(|| focus);
@@ -164,12 +230,17 @@ pub fn HistoryPane(focus: Option<i64>, on_dismiss: EventHandler<()>) -> Element 
     let mut scroll_top = use_signal(|| 0.0_f64);
     let mut viewport = use_signal(|| FALLBACK_VIEWPORT_PX);
 
+    let mut clear_filters = move || {
+        text.set(String::new());
+        source.set(HistorySource::All);
+        outcome.set(HistoryOutcome::Any);
+        case.set(CaseFilter::All);
+    };
+
     // An entry asked for from elsewhere is shown whatever the filters hid.
     use_effect(use_reactive!(|focus| {
         if let Some(id) = focus {
-            text.set(String::new());
-            source.set(HistorySource::All);
-            outcome.set(HistoryOutcome::Any);
+            clear_filters();
             selected.set(Some(id));
         }
     }));
@@ -186,15 +257,27 @@ pub fn HistoryPane(focus: Option<i64>, on_dismiss: EventHandler<()>) -> Element 
         let mine = *asked.peek() + 1;
         asked.set(mine);
         spawn(async move {
-            let query = HistoryQuery {
+            let narrowed = !text.is_empty() || outcome != HistoryOutcome::Any;
+            let whole = HistoryQuery {
                 root,
-                text,
-                outcome,
                 ..HistoryQuery::default()
             };
+            let query = HistoryQuery {
+                text,
+                outcome,
+                ..whole.clone()
+            };
             let answer = bridge::history_list(&query).await;
+            let every = if narrowed {
+                bridge::history_list(&whole).await
+            } else {
+                answer.clone()
+            };
             if *asked.peek() != mine {
                 return;
+            }
+            if let Ok(every) = every {
+                all.set(every);
             }
             match answer {
                 Ok(list) => {
@@ -218,9 +301,16 @@ pub fn HistoryPane(focus: Option<i64>, on_dismiss: EventHandler<()>) -> Element 
     let shown = use_memo(move || {
         rows.read()
             .as_deref()
-            .map(|rows| shown_rows(rows, source()))
+            .map(|rows| {
+                let mut shown = shown_rows(rows, source());
+                shown.retain(|row| case.read().matches(row));
+                shown
+            })
             .unwrap_or_default()
     });
+    let cases = use_memo(move || case_groups(&all.read(), &all.read()));
+    let has_cases = use_memo(move || cases.read().iter().any(|group| group.name.is_some()));
+    let groups = use_memo(move || case_groups(&shown.read(), &all.read()));
 
     // The selection stays on its entry across re-reads; when that entry went, the newest shown
     // takes its place.
@@ -235,7 +325,11 @@ pub fn HistoryPane(focus: Option<i64>, on_dismiss: EventHandler<()>) -> Element 
         }
     });
 
+    let grouped = use_memo(move || by_case() && has_cases());
     let items = use_memo(move || {
+        if grouped() {
+            return case_items(&groups.read(), &closed.read());
+        }
         let now = dom::epoch_ms();
         list_items(
             &shown.read(),
@@ -252,6 +346,7 @@ pub fn HistoryPane(focus: Option<i64>, on_dismiss: EventHandler<()>) -> Element 
         .iter()
         .map(|item| match item {
             ListItem::Day(_) => tokens.row,
+            ListItem::Case(_) => tokens.tab,
             ListItem::Row(_) => row_height,
         })
         .collect();
@@ -264,7 +359,12 @@ pub fn HistoryPane(focus: Option<i64>, on_dismiss: EventHandler<()>) -> Element 
     let meta = header_meta(&name, shown.read().len());
     let counts = rows.read().as_deref().map(source_counts).unwrap_or_default();
     let enabled = status.read().as_ref().is_none_or(|status| status.settings.enabled);
-    let filtered = !text.read().is_empty() || outcome() != HistoryOutcome::Any || source() != HistorySource::All;
+    let filtered = !text.read().is_empty()
+        || outcome() != HistoryOutcome::Any
+        || source() != HistorySource::All
+        || *case.read() != CaseFilter::All;
+    let summary = case_summary(&groups.read());
+    let choices = case_choices(&cases.read(), &case.read());
     let chosen = selected().and_then(|id| shown.read().iter().find(|row| row.id == id).cloned());
 
     let clear = move |_| {
@@ -283,6 +383,7 @@ pub fn HistoryPane(focus: Option<i64>, on_dismiss: EventHandler<()>) -> Element 
                         Ok(answer) => {
                             status.set(Some(answer));
                             rows.set(Some(Vec::new()));
+                            all.set(Vec::new());
                         }
                         Err(error) => failure.set(Some(error.message)),
                     }
@@ -345,6 +446,20 @@ pub fn HistoryPane(focus: Option<i64>, on_dismiss: EventHandler<()>) -> Element 
                         }
                     }
                 }
+                if has_cases() || *case.read() != CaseFilter::All {
+                    div { class: "flex w-40 min-w-24 shrink",
+                        Select {
+                            value: case.read().value(),
+                            filter: choices.len() > CASES_TO_SCAN,
+                            choices,
+                            separator_before: Some(1),
+                            label: "Case",
+                            id: "history-case-filter",
+                            full: true,
+                            on_change: move |value: String| case.set(CaseFilter::parse(&value)),
+                        }
+                    }
+                }
                 Select {
                     value: outcome_value(outcome()),
                     choices: OUTCOMES.iter().map(|(_, value, label)| Choice::new(*value, *label)).collect::<Vec<_>>(),
@@ -364,11 +479,39 @@ pub fn HistoryPane(focus: Option<i64>, on_dismiss: EventHandler<()>) -> Element 
             }
             div { class: "flex min-h-0 flex-1",
                 div { class: "flex w-72 shrink-0 flex-col border-r border-line",
+                    if has_cases() {
+                        div { class: "flex h-bar shrink-0 items-center gap-2 border-b border-line px-gutter",
+                            div { class: "{SEGMENTS}", role: "group", "aria-label": "Group the list",
+                                for (each , label) in [(false, "By time"), (true, "By case")] {
+                                    button {
+                                        key: "{label}",
+                                        r#type: "button",
+                                        class: SEGMENT,
+                                        "aria-pressed": "{by_case() == each}",
+                                        onclick: move |_| by_case.set(each),
+                                        "{label}"
+                                    }
+                                }
+                            }
+                            if let Some((count, failed)) = summary {
+                                span { id: "history-cases", class: "ml-auto truncate text-2xs text-ink-faint tabular-nums",
+                                    "{count}"
+                                    if failed > 0 {
+                                        " · "
+                                        span { class: "text-danger", "{failed} failed" }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if rows.read().is_none() {
                         div {}
                     } else if shown.read().is_empty() {
                         if filtered {
-                            {notice(NO_MATCH_HINT)}
+                            div { class: "flex flex-1 flex-col items-center justify-center gap-2 p-gutter text-center",
+                                p { class: "text-xs text-ink-faint", "{NO_MATCH_HINT}" }
+                                Button { id: "history-clear-filters", variant: Variant::Neutral, onclick: move |_| clear_filters(), "{CLEAR_FILTERS}" }
+                            }
                         } else if !enabled {
                             div { class: "flex flex-1 flex-col items-center justify-center gap-2 p-gutter text-center",
                                 p { class: "text-xs text-ink-dim", "{OFF_TITLE}" }
@@ -401,6 +544,27 @@ pub fn HistoryPane(focus: Option<i64>, on_dismiss: EventHandler<()>) -> Element 
                                                 "{label}"
                                             }
                                         },
+                                        ListItem::Case(at) => {
+                                            let group = groups.read()[at].clone();
+                                            let name = group.name.clone();
+                                            rsx! {
+                                                CaseHeading {
+                                                    key: "case-{at}",
+                                                    open: !closed.read().contains(&name),
+                                                    group,
+                                                    top: window.tops[index],
+                                                    height: tokens.tab,
+                                                    onclick: move |_| {
+                                                        let mut closed = closed.write();
+                                                        if closed.contains(&name) {
+                                                            closed.retain(|each| *each != name);
+                                                        } else {
+                                                            closed.push(name.clone());
+                                                        }
+                                                    },
+                                                }
+                                            }
+                                        }
                                         ListItem::Row(at) => {
                                             let row = shown.read()[at].clone();
                                             let id = row.id;
@@ -411,7 +575,9 @@ pub fn HistoryPane(focus: Option<i64>, on_dismiss: EventHandler<()>) -> Element 
                                                     top: window.tops[index],
                                                     height: row_height,
                                                     selected: selected() == Some(id),
-                                                    onclick: move |_| selected.set(Some(id)),
+                                                    grouped: grouped(),
+                                                    case,
+                                                    onclick: move |()| selected.set(Some(id)),
                                                 }
                                             }
                                         }
@@ -429,7 +595,7 @@ pub fn HistoryPane(focus: Option<i64>, on_dismiss: EventHandler<()>) -> Element 
                         },
                         Some(row) => rsx! {
                             for id in std::iter::once(row.id) {
-                                EntryDetail { key: "{id}", row: row.clone(), on_dismiss }
+                                EntryDetail { key: "{id}", row: row.clone(), case, on_dismiss }
                             }
                         },
                     }
@@ -440,21 +606,90 @@ pub fn HistoryPane(focus: Option<i64>, on_dismiss: EventHandler<()>) -> Element 
 }
 
 #[component]
-fn ListRow(row: HistoryRow, top: f64, height: f64, selected: bool, onclick: EventHandler<MouseEvent>) -> Element {
+fn CaseHeading(group: CaseGroup, open: bool, top: f64, height: f64, onclick: EventHandler<MouseEvent>) -> Element {
+    let caret = format!("{CARET_MOTION}{}", if open { " rotate-90" } else { "" });
+    let name = group.name.clone().unwrap_or_else(|| NO_CASE.to_owned());
+    let count = group.rows.len();
+    let (label, tone) = result_label(group.result);
+    rsx! {
+        button {
+            r#type: "button",
+            class: CASE_HEADING,
+            style: "top: {top}px; height: {height}px",
+            title: "{name}",
+            "aria-expanded": "{open}",
+            "data-case": "{name}",
+            onclick: move |event| onclick.call(event),
+            {glyph(icons::CARET_RIGHT, CARET_SIZE, &caret)}
+            span { class: if group.name.is_some() { "min-w-0 truncate" } else { "min-w-0 truncate text-ink-dim" }, "{name}" }
+            span { class: "shrink-0 text-2xs text-ink-faint tabular-nums", "{count}" }
+            if group.name.is_some() {
+                span { class: "ml-auto flex shrink-0", {tone_tag(label, tone)} }
+            }
+        }
+    }
+}
+
+/// A row's case, and the way to its others: a press narrows the list to the case, a second one
+/// widens it again. Out of the Tab order, since the Case menu and the entry do the same.
+#[component]
+fn CaseChip(name: String, result: CaseResult, case: Signal<CaseFilter>) -> Element {
+    let (label, _) = result_label(result);
+    let pressed = case.read().is_named(&name);
+    rsx! {
+        button {
+            r#type: "button",
+            class: CASE_CHIP,
+            tabindex: "-1",
+            title: "{name}",
+            "aria-label": "{name}, {label}",
+            "aria-pressed": "{pressed}",
+            onclick: {
+                let name = name.clone();
+                move |event: MouseEvent| {
+                    event.stop_propagation();
+                    let next = case.peek().toggled(&name);
+                    case.set(next);
+                }
+            },
+            {result_mark(result)}
+            span { class: "truncate", "{name}" }
+        }
+    }
+}
+
+/// A `div` and not a `button`, because the chip inside it is one.
+#[component]
+fn ListRow(
+    row: HistoryRow,
+    top: f64,
+    height: f64,
+    selected: bool,
+    grouped: bool,
+    case: Signal<CaseFilter>,
+    onclick: EventHandler<()>,
+) -> Element {
     let time = clock(row.at);
     let who = row_sender(&row);
     let tool = row.kind == HistoryKind::Tool;
     let method = row.method.clone().unwrap_or_default();
     let duration = row.duration_ms.map(format_duration);
     let outcome = row.outcome.as_deref().map(|outcome| outcome_tag(&row.name, outcome));
+    let nested = if grouped { NESTED } else { "" };
     rsx! {
-        button {
-            r#type: "button",
+        div {
             role: "option",
-            class: ROW,
+            tabindex: "0",
+            class: "{ROW} {nested}",
             style: "top: {top}px; height: {height}px",
             "aria-selected": "{selected}",
-            onclick: move |event| onclick.call(event),
+            onclick: move |_| onclick.call(()),
+            onkeydown: move |event: KeyboardEvent| {
+                if event.key() == Key::Enter || event.key() == Key::Character(" ".to_owned()) {
+                    event.prevent_default();
+                    onclick.call(());
+                }
+            },
             span { class: "flex min-w-0 items-center gap-1.5",
                 if tool {
                     span { class: "{METHOD_COLUMN} text-ink-faint", style: METHOD_WIDTH, "{TOOL_LABEL}" }
@@ -469,15 +704,42 @@ fn ListRow(row: HistoryRow, top: f64, height: f64, selected: bool, onclick: Even
                     {row_tag(&row)}
                 }
             }
-            span { class: "flex min-w-0 items-center gap-1 text-2xs text-ink-faint",
-                span { class: "font-mono", "{time}" }
-                if let Some(duration) = duration.filter(|_| !tool) {
-                    span { "· {duration}" }
+            if let Some(tag) = row.case.clone().filter(|_| !grouped) {
+                span { class: "flex min-w-0 items-center gap-1.5 text-2xs text-ink-faint",
+                    if let Sender::Agent { monogram, .. } = &who {
+                        span { class: AGENT_CHIP, title: "{sender_label(&who)}", "{monogram}" }
+                    }
+                    CaseChip { name: tag.name, result: tag.result, case }
+                    span { class: "ml-auto shrink-0 font-mono", "{time}" }
                 }
-                span { "·" }
-                SenderLabel { who }
+            } else {
+                span { class: "flex min-w-0 items-center gap-1 text-2xs text-ink-faint",
+                    span { class: "font-mono", "{time}" }
+                    if let Some(duration) = duration.filter(|_| !tool) {
+                        span { "· {duration}" }
+                    }
+                    if let Some(tag) = row.case.as_ref() {
+                        span { class: "ml-auto flex shrink-0 items-center gap-1 {result_ink(tag.result)}",
+                            if tag.result != CaseResult::Step {
+                                {result_mark(tag.result)}
+                            }
+                            {result_label(tag.result).0}
+                        }
+                    } else {
+                        span { "·" }
+                        SenderLabel { who }
+                    }
+                }
             }
         }
+    }
+}
+
+/// The ink of a result's word in the list: only a result that says something takes a colour.
+fn result_ink(result: CaseResult) -> &'static str {
+    match result_label(result).1 {
+        Tone::Neutral => "text-ink-faint",
+        tone => tone_class(tone),
     }
 }
 
@@ -543,7 +805,7 @@ fn ToolDetail(row: HistoryRow) -> Element {
 
 /// A request entry: read once from the shell when selected; remounted per entry.
 #[component]
-fn EntryDetail(row: HistoryRow, on_dismiss: EventHandler<()>) -> Element {
+fn EntryDetail(row: HistoryRow, case: Signal<CaseFilter>, on_dismiss: EventHandler<()>) -> Element {
     let mut entry = use_signal(|| None::<Result<Option<HistoryEntry>, String>>);
     let id = row.id;
     use_hook(move || {
@@ -561,8 +823,63 @@ fn EntryDetail(row: HistoryRow, on_dismiss: EventHandler<()>) -> Element {
         },
         Some(Ok(None)) => notice(GONE_HINT),
         Some(Ok(Some(entry))) => rsx! {
-            Entry { entry, on_dismiss }
+            Entry { entry, case, on_dismiss }
         },
+    }
+}
+
+/// Which test case an entry was sent for, and how preman read the answer against it.
+#[component]
+fn CaseDetail(
+    name: String,
+    result: CaseResult,
+    checks: Vec<CaseCheck>,
+    note: Option<String>,
+    case: Signal<CaseFilter>,
+) -> Element {
+    let (label, tone) = result_label(result);
+    let only = case.read().is_named(&name);
+    let hint = note.or_else(|| match result {
+        CaseResult::Step => Some(STEP_HINT.to_owned()),
+        CaseResult::Unchecked => Some(UNCHECKED_HINT.to_owned()),
+        CaseResult::Passed | CaseResult::Failed => None,
+    });
+    let toggle = {
+        let name = name.clone();
+        move |_| {
+            let next = case.peek().toggled(&name);
+            case.set(next);
+        }
+    };
+    rsx! {
+        div {
+            id: "history-case",
+            class: "mx-gutter mb-1.5 flex max-h-40 shrink-0 flex-col gap-1.5 overflow-y-auto rounded-sm border border-line px-2 py-1.5",
+            "data-result": "{label}",
+            div { class: "flex items-baseline gap-2",
+                {tone_tag(label, tone)}
+                span { class: "min-w-0 flex-1 text-xs break-words text-ink select-text", "{name}" }
+                button { id: "history-case-only", r#type: "button", class: LINK, onclick: toggle,
+                    if only { "{SHOW_ALL}" } else { "{ONLY_THIS_CASE}" }
+                }
+            }
+            for (index , check) in checks.into_iter().enumerate() {
+                dl { key: "{index}", class: "grid grid-cols-[auto_1fr] gap-x-2 text-2xs",
+                    dt { class: "text-ink-faint", "Expected" }
+                    dd { class: "font-mono break-words text-ink select-text", "{check.field} = {check.expected}" }
+                    dt { class: "text-ink-faint", "Got" }
+                    dd { class: if check.ok { "font-mono break-words text-ink select-text" } else { "font-mono break-words text-danger select-text" },
+                        {check.got.unwrap_or_else(|| MISSING.to_owned())}
+                        if check.unset {
+                            span { class: "font-sans text-ink-faint", " {UNSET_NOTE}" }
+                        }
+                    }
+                }
+            }
+            if let Some(hint) = hint {
+                p { class: "text-2xs text-ink-faint", "{hint}" }
+            }
+        }
     }
 }
 
@@ -574,7 +891,7 @@ enum SentTab {
 }
 
 #[component]
-fn Entry(entry: HistoryEntry, on_dismiss: EventHandler<()>) -> Element {
+fn Entry(entry: HistoryEntry, case: Signal<CaseFilter>, on_dismiss: EventHandler<()>) -> Element {
     let workspace = use_context::<WorkspaceStore>();
     let session = use_context::<SessionStore>();
     let id = entry.row.id;
@@ -608,6 +925,7 @@ fn Entry(entry: HistoryEntry, on_dismiss: EventHandler<()>) -> Element {
         .as_ref()
         .and_then(|body| cut_note(body.stored, body.byte_length));
     let run = entry_run(&entry);
+    let checked = checked_field(&entry.case_checks).map(str::to_owned);
 
     let open = {
         let node_id = node_id.clone();
@@ -682,6 +1000,15 @@ fn Entry(entry: HistoryEntry, on_dismiss: EventHandler<()>) -> Element {
                     span { "{via}" }
                 }
             }
+            if let Some(tag) = entry.row.case.clone() {
+                CaseDetail {
+                    name: tag.name,
+                    result: tag.result,
+                    checks: entry.case_checks.clone(),
+                    note: entry.case_note.clone(),
+                    case,
+                }
+            }
             if let Some(agent) = entry.agent.as_ref() {
                 div {
                     id: "history-agent",
@@ -717,6 +1044,7 @@ fn Entry(entry: HistoryEntry, on_dismiss: EventHandler<()>) -> Element {
                     history: Some(id),
                     console: entry.console.clone(),
                     note,
+                    checked,
                 }
             }
         }

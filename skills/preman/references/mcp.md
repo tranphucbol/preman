@@ -43,6 +43,8 @@ A tool that is missing is switched off in Settings → MCP: tell the user which 
   `preman run`, and a SQL write `--commit` too. **Nothing else is held back**: a Kafka producer publishes, and an HTTP or
   gRPC call does what it does.
 - `run` uses the environment chosen in the window. Pass `environment` to be sure, and `purpose` to say why.
+- Testing a change: give `run` or `send_tab` a `case` name and `expect`, such as `["code=-401"]`. preman compares and the
+  user sees the result in History. The rules are in [running.md](running.md#test-cases).
 - `run` answers the first 32 KiB of a body; `read_body` reads on, and `wait_run` picks up a run that takes longer.
 - `workspace` can be left out when the window shows the right one. `list_workspaces` shows which ones there are.
 - Values that look secret by their name are masked in some answers. That is a guess, so treat every answer as private.

@@ -11,26 +11,29 @@ use std::time::Duration;
 
 use preman_runner::wire::{
     BodyWindow, ConsoleLine, ExitCode, ResponseFailure, ResponseHead, SentRequest, SseFrame,
-    Status, TestResult,
+    Status, TestResult, UnsetFields,
 };
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior, params,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::case::{Answer, CaseCheck, CaseResult, CaseSpec, Judged, RowCase};
 use crate::model::{
     HistoryAgent, HistoryBody, HistoryEntry, HistoryKind, HistoryOutcome, HistoryQuery, HistoryRow,
     HistorySettings, HistorySource, HistoryVia, McpActivity, McpOutcome, UNNAMED_AGENT,
 };
 
 /// Bumped with each change to the tables; `migrate` takes an older file forward.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 /// The version that added flow runs (record 105).
 const FLOWS_VERSION: i64 = 2;
 /// The version that added a mock listener's captured calls (record 122).
 const MOCKS_VERSION: i64 = 3;
 /// The version that added code mocks' state and which mock answered a call (record 126).
 const STATE_VERSION: i64 = 4;
+/// The version that added the test case a request was sent for (record 156).
+const CASES_VERSION: i64 = 5;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long an open waits before trying a held file again.
 const BUSY_RETRY: Duration = Duration::from_millis(10);
@@ -99,6 +102,21 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 ";
 
+/// `case_result` is empty until the run's answer was compared.
+const CASES_SCHEMA: &str = "
+ALTER TABLE entries ADD COLUMN case_name TEXT;
+ALTER TABLE entries ADD COLUMN case_result TEXT;
+ALTER TABLE entries ADD COLUMN case_checks TEXT;
+";
+
+/// What the comparison found, kept as one JSON column.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct CaseDetail {
+    checks: Vec<CaseCheck>,
+    note: Option<String>,
+}
+
 /// Everything of an entry the list does not need, kept as one JSON column.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -138,6 +156,7 @@ pub struct NewEntry {
     /// The flow run that sent it, by its key; the writer turns it into the run's number.
     pub flow_key: Option<String>,
     pub flow_node: Option<String>,
+    pub case_name: Option<String>,
 }
 
 /// Opens (or makes) the file, readable by its owner alone, and brings its tables up to date.
@@ -196,6 +215,9 @@ pub(super) fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     if version < STATE_VERSION {
         transaction.execute_batch(super::mock_db::STATE_SCHEMA)?;
     }
+    if version < CASES_VERSION {
+        transaction.execute_batch(CASES_SCHEMA)?;
+    }
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     transaction.commit()
 }
@@ -243,9 +265,9 @@ pub fn insert(connection: &mut Connection, entry: &NewEntry) -> rusqlite::Result
     transaction.execute(
         "INSERT INTO entries (root, at, run_key, run_id, iteration, node_id, name, method, target, status,
             exit_code, failure, duration_ms, size, environment, agent_client, agent_tool, agent_purpose, via, detail,
-            bytes, flow_run, flow_node)
+            bytes, flow_run, flow_node, case_name)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21,
-            (SELECT id FROM flow_runs WHERE key = ?22), ?23)",
+            (SELECT id FROM flow_runs WHERE key = ?22), ?23, ?24)",
         params![
             entry.root,
             signed(entry.at),
@@ -270,6 +292,7 @@ pub fn insert(connection: &mut Connection, entry: &NewEntry) -> rusqlite::Result
             signed(bytes as u64),
             entry.flow_key,
             entry.flow_node,
+            entry.case_name,
         ],
     )?;
     let id = transaction.last_insert_rowid();
@@ -293,6 +316,82 @@ pub fn attribute(
         "UPDATE entries SET agent_client = ?2, agent_tool = ?3, agent_purpose = ?4, via = ?5 WHERE run_key = ?1",
         params![run_key, agent.client, agent.tool, agent.purpose, via_text(HistoryVia::Mcp)],
     )
+}
+
+/// Puts a run's requests under a test case; answers how many changed.
+pub fn tag(connection: &Connection, run_key: &str, case: &str) -> rusqlite::Result<usize> {
+    connection.execute(
+        "UPDATE entries SET case_name = ?2 WHERE run_key = ?1",
+        params![run_key, case],
+    )
+}
+
+/// An entry's id, status, response size and response body, as [`judge`] reads them.
+type LastEntry = (i64, Option<String>, Option<i64>, Option<Vec<u8>>);
+
+/// Compares the last request of an ended run with what its case expects, and keeps the result
+/// with it; the requests before it are its steps. Answers how many rows changed.
+pub fn judge(
+    connection: &Connection,
+    run_key: &str,
+    case: &CaseSpec,
+    unset: &UnsetFields,
+    stopped: bool,
+) -> rusqlite::Result<usize> {
+    let last: Option<LastEntry> = connection
+        .query_row(
+            "SELECT id, status, size, data FROM entries LEFT JOIN bodies ON entry = id
+             WHERE run_key = ?1 ORDER BY id DESC LIMIT 1",
+            params![run_key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let Some((id, status, size, body)) = last else {
+        return Ok(0);
+    };
+    let status: Option<Status> = status.and_then(|status| serde_json::from_str(&status).ok());
+    let cut = body
+        .as_ref()
+        .zip(size)
+        .is_some_and(|(body, size)| unsigned(size) > body.len() as u64);
+    let Judged {
+        result,
+        checks,
+        note,
+    } = case.judge(&Answer {
+        status: status.as_ref(),
+        body: body.as_deref(),
+        cut,
+        unset: Some(unset),
+        stopped,
+    });
+    let steps = connection.execute(
+        "UPDATE entries SET case_result = ?3, case_checks = NULL WHERE run_key = ?1 AND id != ?2",
+        params![run_key, id, result_text(CaseResult::Step)],
+    )?;
+    let checked = connection.execute(
+        "UPDATE entries SET case_result = ?2, case_checks = ?3 WHERE id = ?1",
+        params![id, result_text(result), json(&CaseDetail { checks, note })],
+    )?;
+    Ok(steps + checked)
+}
+
+fn result_text(result: CaseResult) -> Option<&'static str> {
+    match result {
+        CaseResult::Unchecked => None,
+        CaseResult::Step => Some("step"),
+        CaseResult::Passed => Some("passed"),
+        CaseResult::Failed => Some("failed"),
+    }
+}
+
+fn case_result(text: Option<&str>) -> CaseResult {
+    match text {
+        Some("step") => CaseResult::Step,
+        Some("passed") => CaseResult::Passed,
+        Some("failed") => CaseResult::Failed,
+        _ => CaseResult::Unchecked,
+    }
 }
 
 pub(super) fn via_text(via: HistoryVia) -> &'static str {
@@ -426,12 +525,14 @@ pub fn activity(connection: &Connection, limit: i64) -> rusqlite::Result<Vec<Mcp
     rows.collect()
 }
 
-const ROW_COLUMNS: &str = "id, at, name, node_id, method, target, status, exit_code, failure, duration_ms, size, agent_client, agent_tool, via";
+const ROW_COLUMNS: &str = "id, at, name, node_id, method, target, status, exit_code, failure, duration_ms, size, agent_client, agent_tool, via, case_name, case_result";
 
 fn entry_row(row: &Row<'_>) -> rusqlite::Result<HistoryRow> {
     let status: Option<String> = row.get(6)?;
     let tool: Option<String> = row.get(12)?;
     let client: Option<String> = row.get(11)?;
+    let case: Option<String> = row.get(14)?;
+    let result: Option<String> = row.get(15)?;
     Ok(HistoryRow {
         id: row.get(0)?,
         kind: HistoryKind::Request,
@@ -448,6 +549,10 @@ fn entry_row(row: &Row<'_>) -> rusqlite::Result<HistoryRow> {
         agent: tool.map(|_| client.unwrap_or_else(|| UNNAMED_AGENT.to_owned())),
         outcome: None,
         via: via(&row.get::<_, String>(13)?),
+        case: case.map(|name| RowCase {
+            name,
+            result: case_result(result.as_deref()),
+        }),
     })
 }
 
@@ -496,6 +601,7 @@ pub fn list(connection: &Connection, query: &HistoryQuery) -> rusqlite::Result<V
                     status.as_deref(),
                     row.agent.as_deref(),
                     row.method.as_deref(),
+                    row.case.as_ref().map(|case| case.name.as_str()),
                 ],
                 &needle,
             )
@@ -567,6 +673,7 @@ pub fn list(connection: &Connection, query: &HistoryQuery) -> rusqlite::Result<V
             agent: Some(agent),
             outcome: Some(activity.outcome.as_str().to_owned()),
             via: HistoryVia::Mcp,
+            case: None,
         });
     }
     rows.sort_by(|a, b| b.at.cmp(&a.at).then(b.id.abs().cmp(&a.id.abs())));
@@ -577,23 +684,27 @@ pub fn entry(connection: &Connection, id: i64) -> rusqlite::Result<Option<Histor
     connection
         .query_row(
             &format!(
-                "SELECT {ROW_COLUMNS}, root, run_id, iteration, environment, agent_purpose, detail, flow_run, flow_node FROM entries WHERE id = ?1"
+                "SELECT {ROW_COLUMNS}, root, run_id, iteration, environment, agent_purpose, detail, flow_run, flow_node, case_checks FROM entries WHERE id = ?1"
             ),
             params![id],
             |row| {
                 let base = entry_row(row)?;
                 let tool: Option<String> = row.get(12)?;
                 let client: Option<String> = row.get(11)?;
-                let detail: Detail = serde_json::from_str(&row.get::<_, String>(19)?).unwrap_or_default();
+                let detail: Detail = serde_json::from_str(&row.get::<_, String>(21)?).unwrap_or_default();
+                let case: CaseDetail = row
+                    .get::<_, Option<String>>(24)?
+                    .and_then(|case| serde_json::from_str(&case).ok())
+                    .unwrap_or_default();
                 Ok(HistoryEntry {
-                    root: row.get(14)?,
-                    run_id: row.get(15)?,
-                    iteration: unsigned(row.get(16)?),
-                    environment: row.get(17)?,
+                    root: row.get(16)?,
+                    run_id: row.get(17)?,
+                    iteration: unsigned(row.get(18)?),
+                    environment: row.get(19)?,
                     agent: tool.map(|tool| HistoryAgent {
                         client,
                         tool,
-                        purpose: row.get(18).ok().flatten(),
+                        purpose: row.get(20).ok().flatten(),
                     }),
                     row: base,
                     sent: detail.sent,
@@ -604,8 +715,10 @@ pub fn entry(connection: &Connection, id: i64) -> rusqlite::Result<Option<Histor
                     tests: detail.tests,
                     console: detail.console,
                     return_code: detail.return_code,
-                    flow_run: row.get(20)?,
-                    flow_node: row.get(21)?,
+                    flow_run: row.get(22)?,
+                    flow_node: row.get(23)?,
+                    case_checks: case.checks,
+                    case_note: case.note,
                 })
             },
         )

@@ -114,3 +114,25 @@ PREMAN_PURPOSE="check the new Get Order request" preman run "Orders/Get Order" -
 ```
 
 The user reads it in the app. An agent reads it over [MCP](mcp.md); no command prints it.
+
+## Test cases
+
+When you test a change, send every case through preman, not a script of your own, and name it. The user then sees each
+case in History with its result:
+
+```text
+PREMAN_CASE="amount as a string" PREMAN_EXPECT="code=-401" preman run "Orders/Create Order" -e LOCAL --var amount='"10"'
+PREMAN_CASE="wrong signature" PREMAN_EXPECT='@status=200; code=-402' preman run "Orders/Create Order" -e LOCAL
+```
+
+- **Name**: at most 60 characters, a longer one is an error. Put what is different first and leave the endpoint out. The
+  list shows about 28 characters. Use the same name when you send the case again.
+- **`PREMAN_EXPECT`**: `field=value` from the JSON body (`data.items[0].id`) or `@status`. `;` between several, and all
+  must match. `code=1` matches `1` and `"1"`; `code="1"` only the string. Write it before you send, from the
+  requirement, never from the answer you got.
+- A unary gRPC response leaves out a field that holds its default (`false`, `0`, the first enum value). Expect it all
+  the same: `paid=false` passes. A misspelled field fails.
+- preman compares, and only with the last request of the run. The result is in History alone: the output and the exit
+  code stay the same. Read the response for your own report.
+- When the evidence is a log line or a database row, leave `PREMAN_EXPECT` out. The case then says "Not checked".
+- A flow takes `PREMAN_CASE` but not `PREMAN_EXPECT`.

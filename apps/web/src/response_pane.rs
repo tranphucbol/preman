@@ -249,6 +249,9 @@ pub fn ResponseView(
     #[props(default)] history: Option<i64>,
     #[props(default)] console: Vec<ConsoleLine>,
     #[props(default)] note: Option<String>,
+    /// The body's field a test case checked.
+    #[props(default)]
+    checked: Option<String>,
     children: Element,
 ) -> Element {
     let local = use_signal(|| ResponseTab::Body);
@@ -334,7 +337,7 @@ pub fn ResponseView(
             }
             div { class: PANE, role: "tabpanel",
                 match current {
-                    ResponseTab::Body => body(&run, running, history),
+                    ResponseTab::Body => body(&run, running, history, checked),
                     ResponseTab::Headers => headers(run.head.as_ref()),
                     ResponseTab::Cookies => cookies(run.head.as_ref()),
                     ResponseTab::Tests => tests(&run),
@@ -373,7 +376,7 @@ fn NotSent(run_id: String, failure: Failure) -> Element {
     }
 }
 
-fn body(run: &RequestRun, running: bool, history: Option<i64>) -> Element {
+fn body(run: &RequestRun, running: bool, history: Option<i64>, checked: Option<String>) -> Element {
     // A read that opened is drawn even when it ends in a failure: the counts and the partitions
     // say what it saw, and a read that kept nothing fails with why.
     if let Some(read) = &run.kafka {
@@ -434,7 +437,7 @@ fn body(run: &RequestRun, running: bool, history: Option<i64>) -> Element {
         Some(body) => rsx! {
             for handle in std::iter::once(body.handle.clone()) {
                 div { key: "{handle}", class: "body-enter flex min-h-0 flex-1 flex-col",
-                    BodyViewer { body: body.clone(), history }
+                    BodyViewer { body: body.clone(), history, checked: checked.clone() }
                 }
             }
         },

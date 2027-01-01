@@ -16,9 +16,9 @@ use crate::controls::{Button, CopyButton, IconButton, Variant, hint};
 use crate::editor::{CodeEditor, EditorEvent, FindReply, FindTotals, Reveal, ScrollEdge};
 use crate::icons::{self, ICON_SIZE, glyph};
 use crate::model::body::{
-    BodyMove, CodeLanguage, CopySource, FindSource, REMOTE_FIND_CAP, char_range, copy_source, extend_view, find_source,
-    format_availability, format_bytes, is_whole, offset_for_match, request_offset, seed_view, utf8_length, view_end,
-    view_start, view_text, viewer_language,
+    BodyMove, CodeLanguage, CopySource, FindSource, REMOTE_FIND_CAP, char_range, copy_source, extend_view,
+    field_selection, find_source, format_availability, format_bytes, is_whole, offset_for_match, request_offset,
+    seed_view, utf8_length, view_end, view_start, view_text, viewer_language,
 };
 use crate::shell::AppearanceStore;
 use crate::shortcuts;
@@ -78,7 +78,13 @@ async fn search_body(
 }
 
 #[component]
-pub fn BodyViewer(body: ResponseBody, #[props(default)] history: Option<i64>) -> Element {
+pub fn BodyViewer(
+    body: ResponseBody,
+    #[props(default)] history: Option<i64>,
+    /// The field a test case checked, selected and scrolled to once its text is here.
+    #[props(default)]
+    checked: Option<String>,
+) -> Element {
     let store = use_context::<AppearanceStore>();
     let variant = use_memo(move || store.variant());
     let handle = body.handle.clone();
@@ -119,6 +125,16 @@ pub fn BodyViewer(body: ResponseBody, #[props(default)] history: Option<i64>) ->
     let text = use_memo(move || view_text(&view.read()));
     let availability = use_memo(move || format_availability(&view.read(), &text.read()));
 
+    let checked_range = use_memo(move || {
+        let field = checked.as_deref()?;
+        let pretty = formatted.read();
+        match pretty.as_deref() {
+            Some(pretty) => field_selection(pretty, field),
+            None if is_whole(&view.read()) => field_selection(&text.read(), field),
+            None => None,
+        }
+    });
+
     // A preview the engine sent empty, and a body that is worth pretty-printing, are both settled
     // once, as the pane opens.
     use_hook({
@@ -157,7 +173,11 @@ pub fn BodyViewer(body: ResponseBody, #[props(default)] history: Option<i64>) ->
             to: u32::try_from(range.to).unwrap_or(u32::MAX),
             serial: found.serial,
         }),
-        _ => None,
+        _ => checked_range().map(|(from, to)| Reveal {
+            from,
+            to,
+            serial: u32::from(pretty),
+        }),
     };
     let allowed = availability().allowed;
     let format_label = if pretty {
