@@ -1,13 +1,16 @@
 //! Live checks against real servers, ignored by default (record 131, decision 15). Each reads
-//! its url from the environment and is skipped when it is unset:
+//! its url from the environment, then from `.env.local`, and is skipped when neither has it:
 //!
 //! ```text
+//! PREMAN_SQL_TIDB_URL=tidb://user:pw@shared-host:4000/
 //! PREMAN_SQL_MYSQL_URL=mysql://root:pw@127.0.0.1:3306/shop
-//! PREMAN_SQL_TIDB_URL=tidb://root@127.0.0.1:4000/shop
 //! PREMAN_SQL_MARIADB_URL=mariadb://root:pw@127.0.0.1:3307/shop
 //! PREMAN_SQL_POSTGRES_URL=postgres://postgres:pw@127.0.0.1:5432/shop?sslmode=disable
 //! cargo test -p preman-sql --test live -- --ignored
 //! ```
+//!
+//! On a server that is not on this machine, each test works in a scratch database of its own and the
+//! tests that change the whole server skip it (`preman-sql-live`).
 
 mod support;
 
@@ -16,6 +19,7 @@ use std::time::Duration;
 
 use preman_errors::Exit;
 use preman_sql::{Ending, KeptPolicy, WriteMode, finish_hold};
+use preman_sql_live::{LiveUrl, live_url};
 use serde_json::{Value, json};
 use support::{query, run, runtime};
 
@@ -24,10 +28,10 @@ const TIDB_URL: &str = "PREMAN_SQL_TIDB_URL";
 const MARIADB_URL: &str = "PREMAN_SQL_MARIADB_URL";
 const POSTGRES_URL: &str = "PREMAN_SQL_POSTGRES_URL";
 
-fn urls() -> Vec<(&'static str, String)> {
+fn urls() -> Vec<(&'static str, LiveUrl)> {
     [MYSQL_URL, TIDB_URL, MARIADB_URL, POSTGRES_URL]
         .into_iter()
-        .filter_map(|name| std::env::var(name).ok().map(|url| (name, url)))
+        .filter_map(|name| live_url(name).map(|url| (name, url)))
         .collect()
 }
 
@@ -203,7 +207,7 @@ fn given_live_servers_when_a_read_hides_a_write_then_it_is_refused_and_the_table
 #[test]
 #[ignore = "needs a live MariaDB; set PREMAN_SQL_MARIADB_URL"]
 fn given_mariadb_when_a_read_moves_a_sequence_then_the_server_refuses_and_it_stays() {
-    let Ok(url) = std::env::var(MARIADB_URL) else {
+    let Some(url) = live_url(MARIADB_URL) else {
         return;
     };
     let sequence = "preman_live_sequence";
@@ -243,7 +247,7 @@ fn given_mariadb_when_a_read_moves_a_sequence_then_the_server_refuses_and_it_sta
 #[test]
 #[ignore = "needs a live TiDB; set PREMAN_SQL_TIDB_URL"]
 fn given_tidb_when_a_read_moves_a_sequence_then_it_is_refused_and_the_sequence_stays() {
-    let Ok(url) = std::env::var(TIDB_URL) else {
+    let Some(url) = live_url(TIDB_URL) else {
         return;
     };
     let sequence = "preman_live_sequence";
@@ -400,10 +404,8 @@ fn given_live_servers_when_a_value_is_bound_either_way_then_it_means_the_same() 
         seed(&url, TABLE);
         for (columns, rest) in [
             ("{{text}} AS a, {{empty}} AS b, {{n}} AS c", ""),
-            (
-                "collation({{text}}) AS a, charset({{text}}) AS b, coercibility({{text}}) AS c",
-                "",
-            ),
+            // Not charset(), which TiDB 4 does not have; the collation names it.
+            ("collation({{text}}) AS a, coercibility({{text}}) AS b", ""),
             (
                 "length({{text}}) AS a, char_length({{text}}) AS b, hex({{text}}) AS c",
                 "",
@@ -586,7 +588,7 @@ fn given_live_servers_when_errors_happen_then_exit_codes_follow_decision_12() {
         assert_eq!(error.exit_code, Exit::Business, "{name}: {}", error.message);
         eprintln!("{name}: {} {:?}", error.message, error.details);
 
-        let mut slow = query(&url, sleep_sql(name), &[], WriteMode::ReadOnly);
+        let mut slow = query(&url, &sleep_sql(name), &[], WriteMode::ReadOnly);
         slow.settings.timeout_ms = 300;
         let started = std::time::Instant::now();
         let timeout = runtime().block_on(run(slow));
@@ -611,8 +613,8 @@ fn given_live_servers_when_errors_happen_then_exit_codes_follow_decision_12() {
             "{name}"
         );
 
-        let mut unreachable = url.clone();
-        unreachable = unreachable.replacen("127.0.0.1", "127.0.0.2", 1);
+        let (scheme, _) = url.split_once("://").expect("a url has a scheme");
+        let unreachable = format!("{scheme}://{NOBODY_LISTENS}");
         let mut dead = query(&unreachable, "SELECT 1", &[], WriteMode::ReadOnly);
         dead.settings.timeout_ms = 1000;
         let error = runtime().block_on(run(dead)).expect_err("nobody listens");
@@ -715,7 +717,7 @@ static WHOLE_SERVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[test]
 #[ignore = "needs a live MariaDB; the url's user must be allowed to flush tables"]
 fn given_mariadb_when_a_commit_outlasts_the_timeout_then_it_still_commits() {
-    let Ok(url) = std::env::var(MARIADB_URL) else {
+    let Some(url) = live_url(MARIADB_URL) else {
         return;
     };
     let _alone = WHOLE_SERVER.lock();
@@ -733,7 +735,7 @@ fn given_mariadb_when_a_commit_outlasts_the_timeout_then_it_still_commits() {
         panic!("a held write stays open");
     };
     let blocked = std::thread::spawn({
-        let url = url.clone();
+        let url = url.to_string();
         move || server_runs(&url, &["FLUSH TABLES WITH READ LOCK", "DO SLEEP(1.5)"])
     });
     std::thread::sleep(std::time::Duration::from_millis(500));
@@ -745,22 +747,36 @@ fn given_mariadb_when_a_commit_outlasts_the_timeout_then_it_still_commits() {
     assert!(waited.as_millis() > 300, "the commit waited: {waited:?}");
 }
 
-fn sleep_sql(name: &str) -> &'static str {
+/// Where a connection is refused: a port on this machine that no server is on.
+const NOBODY_LISTENS: &str = "nobody@127.0.0.1:1/shop";
+
+fn sleep_sql(name: &str) -> String {
     if name == POSTGRES_URL {
-        "SELECT pg_sleep(5)"
+        "SELECT pg_sleep(5)".to_owned()
+    } else if name == TIDB_URL {
+        // The server may be shared: this counts a fixed number of rows and reads no table, where the
+        // join below reads every table's columns.
+        let digits: Vec<String> = (0..10).map(|digit| format!("SELECT {digit}")).collect();
+        let digits = digits.join(" UNION ALL ");
+        let joined: Vec<String> = (0..9).map(|n| format!("({digits}) AS d{n}")).collect();
+        format!("SELECT count(*) FROM {}", joined.join(", "))
     } else {
         // SLEEP and BENCHMARK return early without an error when max_execution_time stops them.
         "SELECT count(*) FROM information_schema.columns a, information_schema.columns b, \
          information_schema.columns c"
+            .to_owned()
     }
 }
+
+/// A shared TiDB has taken 20 s to refuse a wrong password.
+const PROBE_TIMEOUT_MS: u64 = 40_000;
 
 fn probe(url: &str) -> preman_sql::ProbeOutcome {
     runtime().block_on(preman_sql::probe(
         preman_sql::ResolvedUrl::literal(url),
         std::path::PathBuf::from("/"),
         preman_tls::certs::TlsCertOptions::default(),
-        5000,
+        PROBE_TIMEOUT_MS,
         Box::pin(std::future::pending()),
     ))
 }
@@ -820,11 +836,11 @@ fn given_a_wrong_password_when_tested_then_the_servers_message_and_code_come_bac
 #[ignore = "needs live servers"]
 fn given_tls_required_when_tested_then_the_tls_version_comes_back_unchecked() {
     for name in [MYSQL_URL, MARIADB_URL] {
-        let Ok(url) = std::env::var(name) else {
+        let Some(url) = live_url(name) else {
             continue;
         };
         let separator = if url.contains('?') { '&' } else { '?' };
-        let probe = probe(&format!("{url}{separator}ssl-mode=REQUIRED"))
+        let probe = probe(&format!("{}{separator}ssl-mode=REQUIRED", &*url))
             .result
             .unwrap_or_else(|error| panic!("{name}: {} {:?}", error.message, error.details));
         let Some(preman_sql::TlsFacts::On { version, check }) = probe.tls else {
@@ -874,15 +890,25 @@ fn ordinary_user(url: &str) -> String {
     format!("{scheme}://{SESSION_USER}:{SESSION_PASSWORD}@{place}")
 }
 
-fn mysql_family() -> impl Iterator<Item = (&'static str, String)> {
+fn mysql_family() -> impl Iterator<Item = (&'static str, LiveUrl)> {
     urls().into_iter().filter(|(name, _)| *name != POSTGRES_URL)
+}
+
+/// The servers a test may change for everyone who uses them.
+fn own_mysql_family() -> impl Iterator<Item = (&'static str, LiveUrl)> {
+    mysql_family().filter(|(name, url)| {
+        if url.is_shared() {
+            eprintln!("{name}: skipped, the server is shared");
+        }
+        !url.is_shared()
+    })
 }
 
 #[test]
 #[ignore = "needs live servers; the url's user must be allowed to set globals"]
 fn given_init_connect_with_another_charset_when_run_then_text_is_utf8_and_no_table_goes() {
     let table = "preman_live_charset";
-    for (name, url) in mysql_family() {
+    for (name, url) in own_mysql_family() {
         let user = ordinary_user(&url);
         let mut wrong = Vec::new();
         for charset in ["gbk", "sjis", "big5", "latin1"] {
@@ -988,7 +1014,7 @@ fn given_a_read_too_long_to_check_when_run_then_it_is_refused_and_names_the_limi
         let around = "SELECT LENGTH('')".len();
         format!("SELECT LENGTH('{}')", "x".repeat(length - around))
     };
-    for (name, url) in mysql_family() {
+    for (name, url) in own_mysql_family() {
         let _limit = MaxAllowedPacket::set(&url, LIMIT);
         let attempt = |sql: &str, vars: &[(&str, &str)], write: WriteMode| {
             runtime().block_on(run(query(&url, sql, vars, write)))
@@ -1065,15 +1091,11 @@ fn server_runs(url: &str, statements: &[&str]) {
     });
 }
 
-fn mysql_urls() -> impl Iterator<Item = (&'static str, String)> {
-    urls().into_iter().filter(|(name, _)| *name != POSTGRES_URL)
-}
-
 /// Record 149: a statement the server commits by itself is refused, and nothing of it is sent.
 #[test]
 #[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
 fn given_a_statement_the_server_keeps_when_it_would_roll_back_then_it_is_refused_and_not_sent() {
-    for (name, url) in mysql_urls() {
+    for (name, url) in mysql_family() {
         let table = "preman_live_kept";
         let made = "preman_live_kept_made";
         seed(&url, table);
@@ -1114,7 +1136,7 @@ fn given_a_statement_the_server_keeps_when_it_would_roll_back_then_it_is_refused
 #[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
 fn given_a_comment_that_hides_the_statement_when_it_would_roll_back_then_it_is_not_sent() {
     let table = "preman_live_hidden";
-    for (name, url) in mysql_urls() {
+    for (name, url) in mysql_family() {
         seed(&url, table);
         let mut hidden = [
             "/* see db/*.sql */",
@@ -1154,7 +1176,8 @@ fn given_a_comment_that_hides_the_statement_when_it_would_roll_back_then_it_is_n
     }
 }
 
-/// What no transaction holds: a file the server writes, and its binary logs.
+/// What no transaction holds: a file the server writes, and its binary logs. The file stays on the
+/// server, so a shared one is left out.
 #[test]
 #[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
 fn given_a_statement_outside_any_transaction_when_it_would_roll_back_then_it_is_refused() {
@@ -1162,7 +1185,7 @@ fn given_a_statement_outside_any_transaction_when_it_would_roll_back_then_it_is_
         "/var/lib/mysql-files",
         "PURGE BINARY LOGS BEFORE '2001-01-01'",
     );
-    for (name, url, folder, purge) in mysql_urls().map(|(name, url)| match name {
+    for (name, url, folder, purge) in own_mysql_family().map(|(name, url)| match name {
         MYSQL_URL => (name, url, folder, Some(purge)),
         MARIADB_URL => (name, url, "/tmp", Some(purge)),
         // TiDB has no binary logs.
@@ -1189,7 +1212,7 @@ fn given_a_statement_outside_any_transaction_when_it_would_roll_back_then_it_is_
 #[test]
 #[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
 fn given_a_yes_when_the_server_keeps_the_statement_then_it_runs_and_is_committed() {
-    for (name, url) in mysql_urls() {
+    for (name, url) in mysql_family() {
         let table = "preman_live_yes";
         seed(&url, table);
         let truncate = |yes: bool| {
@@ -1240,13 +1263,13 @@ fn given_a_statement_that_ends_the_transaction_unseen_when_it_ran_then_no_rollba
         cases.push((not_tidb, Some(create), call, rolled_back, rows));
     }
     let every = [MYSQL_URL, MARIADB_URL, TIDB_URL].as_slice();
-    let temporary = "CREATE TEMPORARY TABLE preman_live_own (id INT)".to_owned();
-    cases.push((every, None, temporary, true, 3));
+    let temporary = "CREATE TEMPORARY TABLE preman_live_own (id INT)";
+    cases.push((every, None, temporary.to_owned(), true, 3));
     let traced = "TRACE COMMIT".to_owned();
     cases.push(([TIDB_URL].as_slice(), None, traced, false, 3));
     let immediate = format!("EXECUTE IMMEDIATE 'TRUNCATE {table}'");
     cases.push(([MARIADB_URL].as_slice(), None, immediate, false, 0));
-    for (name, url) in mysql_urls() {
+    for (name, url) in mysql_family() {
         for (servers, create, sql, rolled_back, rows) in &cases {
             if !servers.contains(&name) {
                 continue;
@@ -1258,17 +1281,24 @@ fn given_a_statement_that_ends_the_transaction_unseen_when_it_ran_then_no_rollba
                     server_runs(&url, &[&drop, create]);
                 }
                 let case = format!("{name}: {create:?} {sql}");
-                let mut ending = exec(&url, sql, write).ending;
+                let ran = exec(&url, sql, write);
+                // TiDB 4 takes no notice of TEMPORARY, and keeps the table.
+                let stays = sql == temporary && ran.server.starts_with("TiDB v4.");
+                let rolled_back = *rolled_back && !stays;
+                let mut ending = ran.ending;
                 if let Ending::Held { id, .. } = ending {
                     assert!(rolled_back, "{case} offers a rollback");
                     ending = finish_hold(id, false).unwrap();
                 }
-                let expected = if *rolled_back {
+                let expected = if rolled_back {
                     Ending::RolledBack
                 } else {
                     Ending::NotRolledBack
                 };
                 assert_eq!(ending, expected, "{case}");
+                if stays {
+                    exec(&url, "DROP TABLE preman_live_own", WriteMode::Commit);
+                }
                 assert_eq!(rows_of(&url, table), Some(json!(rows)), "{case}");
             }
         }
@@ -1279,7 +1309,7 @@ fn given_a_statement_that_ends_the_transaction_unseen_when_it_ran_then_no_rollba
 #[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
 fn given_a_table_without_transactions_when_a_write_rolls_back_then_no_rollback_is_claimed() {
     let table = "preman_live_myisam";
-    for (name, url) in mysql_urls().filter(|(name, _)| *name != TIDB_URL) {
+    for (name, url) in mysql_family().filter(|(name, _)| *name != TIDB_URL) {
         for write in [WriteMode::Rollback, WriteMode::Hold] {
             exec(
                 &url,
@@ -1302,7 +1332,7 @@ fn given_a_table_without_transactions_when_a_write_rolls_back_then_no_rollback_i
 #[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
 fn given_a_statement_that_fails_after_a_commit_when_it_ran_then_the_error_says_so() {
     let table = "preman_live_failed";
-    for (name, url) in mysql_urls().filter(|(name, _)| *name != TIDB_URL) {
+    for (name, url) in mysql_family().filter(|(name, _)| *name != TIDB_URL) {
         seed(&url, table);
         let own = "preman_live_failed_own";
         let drop = format!("DROP PROCEDURE IF EXISTS {own}");
@@ -1350,7 +1380,7 @@ fn given_a_call_that_leaves_a_change_when_it_times_out_or_fails_then_the_error_s
          WHILE @n < 20 DO SET @n = @n + 1; DO SLEEP(0.2); END WHILE"
     );
     let fails = format!("INSERT INTO {plain} VALUES (1); SELECT nope FROM {plain}");
-    for (name, url) in mysql_urls().filter(|(name, _)| *name != TIDB_URL) {
+    for (name, url) in mysql_family().filter(|(name, _)| *name != TIDB_URL) {
         for (body, exit, says) in [
             (&stalls, Exit::Transport, "may be kept"),
             (&fails, Exit::Business, "changed by then is kept"),
@@ -1382,7 +1412,7 @@ fn given_a_call_that_leaves_a_change_when_it_times_out_or_fails_then_the_error_s
 #[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
 fn given_a_schema_change_that_fails_when_committed_then_only_one_that_may_be_half_done_says_so() {
     let (table, missing) = ("preman_live_half", "preman_live_half_missing");
-    for (name, url) in mysql_urls() {
+    for (name, url) in mysql_family() {
         for (sql, told) in [
             (format!("CREATE TABLE {table} (id INT)"), false),
             (format!("DROP TABLE {missing}"), false),
@@ -1418,7 +1448,7 @@ fn given_a_schema_change_that_fails_when_committed_then_only_one_that_may_be_hal
 fn given_an_error_that_hides_a_kept_change_when_committed_then_it_says_so() {
     let (orders, report) = ("preman_live_masked", "preman_live_masked_report");
     let (function, work) = ("preman_live_masked_total", "preman_live_masked_work");
-    for (name, url) in mysql_urls() {
+    for (name, url) in mysql_family() {
         seed(&url, orders);
         seed(&url, report);
         let sql = match name {
@@ -1462,7 +1492,7 @@ fn given_an_error_that_hides_a_kept_change_when_committed_then_it_says_so() {
 fn given_a_create_with_values_when_its_function_fails_then_the_error_says_a_row_may_be_kept() {
     let (made, log) = ("preman_live_value", "preman_live_value_log");
     let function = "preman_live_value_add";
-    for (_, url) in mysql_urls().filter(|(name, _)| *name == MARIADB_URL) {
+    for (_, url) in mysql_family().filter(|(name, _)| *name == MARIADB_URL) {
         for word in ["VALUES", "VALUE"] {
             server_runs(
                 &url,
@@ -1505,7 +1535,7 @@ fn given_a_deadlock_when_a_trigger_wrote_outside_the_transaction_then_the_error_
     const WAIT: std::time::Duration = std::time::Duration::from_secs(1);
     let _alone = WHOLE_SERVER.lock();
     let (table, log) = ("preman_live_deadlock", "preman_live_deadlock_log");
-    for (name, url) in mysql_urls().filter(|(name, _)| *name != TIDB_URL) {
+    for (name, url) in mysql_family().filter(|(name, _)| *name != TIDB_URL) {
         server_runs(
             &url,
             &[
@@ -1566,7 +1596,7 @@ fn given_a_deadlock_when_a_trigger_wrote_outside_the_transaction_then_the_error_
 #[test]
 #[ignore = "needs a live Postgres; set PREMAN_SQL_POSTGRES_URL"]
 fn given_postgres_when_a_schema_change_rolls_back_then_it_is_gone() {
-    let Ok(url) = std::env::var(POSTGRES_URL) else {
+    let Some(url) = live_url(POSTGRES_URL) else {
         return;
     };
     let table = "preman_live_postgres";

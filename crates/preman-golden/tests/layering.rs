@@ -156,11 +156,12 @@ fn given_the_code_mock_crate_when_its_dependencies_are_read_then_it_reaches_only
 
 /// The fake servers are test support: they answer what a test scripted, so a shipped binary or
 /// an engine crate that reached one would carry a server nobody asked for.
-const FAKES: [&str; 4] = [
+const FAKES: [&str; 5] = [
     "preman-grpc-fake",
     "preman-kafka-fake",
     "preman-mysql-fake",
     "preman-redis-fake",
+    "preman-sql-live",
 ];
 
 #[test]

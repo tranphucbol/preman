@@ -85,6 +85,8 @@ crates/                          the engine; no crate here depends on preman-pro
   preman-redis-fake/             test support only: a Redis server in the test process
   preman-mysql-fake/             test support only: a MySQL server that commits `CREATE`, `DROP` and
                                  `TRUNCATE` by itself, as the real ones do (record 149)
+  preman-sql-live/               test support only: the servers the live SQL tests use, with a scratch
+                                 database per test on a shared one (record 131)
   preman-runner/                 run a selection end to end: scripts, interpolate, invoke, write back
   preman-report/                 the json, junit and xml reports of a finished run
   preman-api/                    what a front end calls: catalog, edits, mutations, inspect, lint,

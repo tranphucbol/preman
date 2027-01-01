@@ -1728,7 +1728,7 @@ mod tests {
     {
         const TABLE: &str = "preman_live_second";
         for name in LIVE_URLS {
-            let Ok(url) = std::env::var(name) else {
+            let Some(url) = preman_sql_live::live_url(name) else {
                 continue;
             };
             let read_only = |sql: String| read_only(&url, sql);
@@ -1772,7 +1772,9 @@ mod tests {
     }
 
     /// As above, on a session something set to another charset or `sql_mode` after it opened. The
-    /// server's own reading must decide in every one of them, so the table stays.
+    /// server's own reading must decide in every one of them, so the table stays. TiDB 4 prepares a
+    /// text as if a backslash escaped, whatever `sql_mode` says, so there the classification has to
+    /// refuse what gets through.
     #[tokio::test]
     #[ignore = "needs live servers; set PREMAN_SQL_*_URL"]
     async fn given_no_classification_when_the_session_was_changed_then_the_checked_text_is_what_runs()
@@ -1780,7 +1782,7 @@ mod tests {
         const TABLE: &str = "preman_live_session";
         const UNKNOWN_CHARSET: u16 = 1115;
         for name in LIVE_URLS {
-            let Ok(url) = std::env::var(name) else {
+            let Some(url) = preman_sql_live::live_url(name) else {
                 continue;
             };
             let mut changed = Vec::new();
@@ -1832,7 +1834,9 @@ mod tests {
                         .query_first(format!("SHOW TABLES LIKE '{TABLE}'"))
                         .await
                         .unwrap();
-                    if stays.is_none() {
+                    let misprepared = session.contains("NO_BACKSLASH_ESCAPES")
+                        && tidb_version(&version).is_some_and(|(major, ..)| major == 4);
+                    if stays.is_none() && !(misprepared && refusal(&sql).is_some()) {
                         changed.push(format!("{name}: {session}: {sql}"));
                     }
                 }

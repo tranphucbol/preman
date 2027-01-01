@@ -28,6 +28,33 @@ edit a recorded line to make a test pass.
 `crates/preman-golden/tests/layering.rs` enforces that nothing under `crates/` depends on
 `preman-protocol` or `apps/`.
 
+### SQL tests on live servers
+
+`cargo test` runs SQL on SQLite. The tests for the other servers are ignored by default:
+
+```bash
+cargo test -p preman-sql -- --ignored
+cargo test -p preman --test sql -- --ignored
+```
+
+Each reads its url from the environment, then from `.env.local` in the repo root, which git ignores.
+A server with no url is left out, and its tests still pass.
+
+```text
+PREMAN_SQL_TIDB_URL=tidb://<user>:<percent-encoded password>@<host>:<port>/
+```
+
+Use the remote TiDB that TableCraft tests on, not a container: `TABLE_CRAFT_TIDB_REMOTE_*` in the
+`.env` of a `table-craft` checkout has its host, port, user and password. Name no database. A worktree
+needs its own copy of `.env.local`.
+
+That server is shared, so `crates/preman-sql-live` gives each test a `preman_run_*` database and drops
+it afterwards. A new live test takes its url from `live_url`, and one that sets a global or creates a
+user must skip a url that `is_shared()`. `PREMAN_SQL_MYSQL_URL`, `PREMAN_SQL_MARIADB_URL` and
+`PREMAN_SQL_POSTGRES_URL` name servers on this machine; Postgres is refused anywhere else.
+
+The e2e spec `live/sql-connections.e2e.ts` and the desktop's MCP test read the environment only.
+
 ## Recorded CLI cases
 
 ```sh

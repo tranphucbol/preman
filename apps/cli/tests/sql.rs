@@ -545,14 +545,15 @@ fn given_a_value_token_in_the_select_list_when_linted_then_it_warns() {
 fn given_live_servers_when_the_shop_runs_then_each_answers_as_sqlite_does() {
     let mut ran = 0;
     for (connection, variable, env) in LIVE_URLS {
-        let Ok(url) = std::env::var(env) else {
+        let Some(url) = preman_sql_live::live_url(env) else {
             continue;
         };
+        url.seed_scratch(include_str!("../../../tests/fixtures/sql-ws/seed.sql"));
         ran += 1;
         let ws = Workspace::new(None);
         let vars = [
             "--var".to_owned(),
-            format!("{variable}={url}"),
+            format!("{variable}={}", &*url),
             "--var".to_owned(),
             format!("db={connection}"),
         ];
