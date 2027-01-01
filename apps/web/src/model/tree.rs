@@ -2,7 +2,7 @@
 //! the fold-everything button goes, the name filter and the keyboard. Port of the pure half of
 //! `stores/catalog.ts` and of `model/treeFilter.ts`.
 
-use protocol::{CatalogNode, CatalogNodeKind};
+use protocol::{CatalogNode, CatalogNodeKind, CatalogProtocol};
 use std::collections::{HashMap, HashSet};
 
 /// The catalog's nodes with an id-to-position index; rows refer to nodes by position.
@@ -101,6 +101,23 @@ impl Tree {
 
     pub fn parent(&self, at: usize) -> Option<usize> {
         self.nodes[at].parent_id.as_deref().and_then(|id| self.position(id))
+    }
+
+    /// The protocols of the requests anywhere under a group, each once.
+    pub fn protocols_under(&self, id: &str) -> Vec<CatalogProtocol> {
+        let Some(at) = self.position(id) else {
+            return Vec::new();
+        };
+        let depth = self.nodes[at].depth;
+        let mut protocols = Vec::new();
+        for node in self.nodes[at + 1..].iter().take_while(|node| node.depth > depth) {
+            if let Some(protocol) = node.protocol
+                && !protocols.contains(&protocol)
+            {
+                protocols.push(protocol);
+            }
+        }
+        protocols
     }
 
     /// `filterTree`: rows whose name contains the fragment, their ancestors, and everything under
@@ -326,6 +343,21 @@ mod tests {
         );
         assert!(tree.ancestors("users").is_empty());
         assert!(tree.ancestors("missing").is_empty());
+    }
+
+    #[test]
+    fn given_a_group_when_its_protocols_are_asked_then_only_its_own_requests_count() {
+        let mut nodes = sample().nodes;
+        nodes[2].protocol = Some(CatalogProtocol::Kafka);
+        nodes[5].protocol = Some(CatalogProtocol::Grpc);
+        let tree = Tree::new(nodes);
+        assert_eq!(
+            tree.protocols_under("payments"),
+            [CatalogProtocol::Kafka, CatalogProtocol::Http]
+        );
+        assert_eq!(tree.protocols_under("payments/refunds"), [CatalogProtocol::Kafka]);
+        assert_eq!(tree.protocols_under("users"), [CatalogProtocol::Grpc]);
+        assert!(tree.protocols_under("missing").is_empty());
     }
 
     #[test]

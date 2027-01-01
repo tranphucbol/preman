@@ -65,8 +65,8 @@ const BODY_CONTENT_KEY: &str = "content";
 
 /// Every `type` spelling core's `scripts/chain.ts` accepts for each phase, lower-cased. Copied by
 /// hand (the renderer may not import core); without them an `afterResponse` script reads as empty.
-const PRE_SCRIPT_ALIASES: &[&str] = &["beforeinvoke", "beforerequest", "prerequest", "pre-request"];
-const POST_SCRIPT_ALIASES: &[&str] = &["afterresponse", "test", "postresponse", "post-response"];
+pub(crate) const PRE_SCRIPT_ALIASES: &[&str] = &["beforeinvoke", "beforerequest", "prerequest", "pre-request"];
+pub(crate) const POST_SCRIPT_ALIASES: &[&str] = &["afterresponse", "test", "postresponse", "post-response"];
 /// A Kafka request runs Postman's own Kafka events beside the general ones (record 124), so its
 /// slots are found by either spelling and written with the Kafka one.
 const BEFORE_PRODUCE_ALIASES: &[&str] = &[
@@ -734,7 +734,7 @@ pub struct ScriptSlot {
 const SCRIPTS_FIELD: &str = "scripts";
 const SCRIPT_LANGUAGE: &str = "javascript";
 
-fn script_entries(data: &Value) -> &[Value] {
+pub(crate) fn script_entries(data: &Value) -> &[Value] {
     at(data, &[SCRIPTS_FIELD])
         .and_then(Value::as_array)
         .map_or(&[], Vec::as_slice)

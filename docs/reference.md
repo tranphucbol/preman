@@ -1573,19 +1573,24 @@ A collection or folder declares scripts in its `.resources/definition.yaml`, and
 request inherits them — including when that request is run on its own, not as part of a group.
 
 Above the request level the event type must be prefixed with the protocol it applies to, because a
-group usually holds both gRPC and HTTP requests:
+group can hold requests of several protocols:
 
-| Group event type     | Equivalent request event |
-| -------------------- | ------------------------ |
-| `grpc:beforeInvoke`  | `beforeInvoke`           |
-| `grpc:onMessage`     | `onMessage`              |
-| `grpc:afterResponse` | `afterResponse`          |
-| `http:beforeRequest` | `prerequest`             |
-| `http:afterResponse` | `afterResponse`          |
+| Group event type                             | Equivalent request event         |
+| -------------------------------------------- | -------------------------------- |
+| `grpc:beforeInvoke`                          | `beforeInvoke`                   |
+| `grpc:onMessage`                             | `onMessage`                      |
+| `grpc:afterResponse`                         | `afterResponse`                  |
+| `http:beforeRequest`                         | `prerequest`                     |
+| `http:afterResponse`                         | `afterResponse`                  |
+| `kafka:beforeProduce`, `kafka:afterProduce`  | `beforeProduce`, `afterProduce`  |
+| `kafka:beforeConsume`, `kafka:afterConsume`  | `beforeConsume`, `afterConsume`  |
+| `sql:beforeRequest`, `sql:afterResponse`     | `beforeRequest`, `afterResponse` |
+| `redis:beforeRequest`, `redis:afterResponse` | `beforeRequest`, `afterResponse` |
 
-A prefix that names the other protocol is skipped silently — that is the point of the prefix. An
-_unprefixed_ type at group level is skipped with a warning, since it cannot be attributed to either
-protocol. Request-level types stay unprefixed, and additionally tolerate a prefix.
+A prefix that names another protocol is skipped silently — that is the point of the prefix. An
+_unprefixed_ type at group level is skipped with a warning, since it cannot be attributed to a
+protocol. Request-level types stay unprefixed, and additionally tolerate a prefix. The desktop app
+edits these scripts from the Scripts tab of the collection or folder.
 
 Within each stage, scripts run outermost first: collection, then each folder from outermost to
 innermost, then the request. The chain is not unwound on the way back out.

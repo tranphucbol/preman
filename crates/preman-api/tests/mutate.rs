@@ -8,6 +8,9 @@ use preman_api::mutate::{
     replace_file_text,
 };
 use preman_api::{Step, Value};
+use preman_scripts::chain::{
+    GroupKind, Protocol as ScriptProtocol, RequestScript, ScriptGroup, resolve_script_chain,
+};
 use preman_workspace::path::{basename, dirname};
 use preman_workspace::paths::personal_environments_dir_for;
 use serde_json::json;
@@ -64,6 +67,29 @@ fn commented(root: &str) -> String {
     let file = payment(root, &["Commented.request.yaml"]);
     std::fs::write(&file, COMMENTED_REQUEST).unwrap();
     file
+}
+
+/// The types a request of `protocol` runs from the group's file, in the order it runs them.
+fn group_scripts_of(file: &str, protocol: ScriptProtocol) -> Vec<String> {
+    let scripts = yaml(file)["scripts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|script| RequestScript {
+            script_type: script["type"].as_str().unwrap().to_owned(),
+            code: script["code"].as_str().map(str::to_owned),
+        })
+        .collect();
+    let group = ScriptGroup {
+        kind: GroupKind::Collection,
+        name: "payment".to_owned(),
+        scripts,
+    };
+    resolve_script_chain(&[group], None, protocol)
+        .scripts
+        .into_iter()
+        .map(|script| script.raw_type)
+        .collect()
 }
 
 fn yaml(file: &str) -> serde_json::Value {
@@ -267,6 +293,106 @@ fn given_a_group_with_a_definition_when_edit_definition_file_then_the_auth_block
         json!({ "type": "bearer", "credentials": { "token": "t" } })
     );
     assert_eq!(yaml(&file)["name"], json!("payment"));
+}
+
+const SCRIPTED_COLLECTION: &str = "$kind: collection
+name: Refund Kafka # shown in the sidebar
+variables:
+  - key: kafka_refund_id
+    value: ''
+scripts:
+  # checked against the topic's schema
+  - type: kafka:beforeProduce
+    language: text/javascript
+    code: |-
+      console.log(\"before produce\");
+  - type: legacy:whenever
+    code: |-
+      // nobody runs this
+  - type: http:beforeRequest
+    language: text/javascript
+    code: |-
+      pm.variables.set(\"a\", 1);
+# the end
+order: 30
+";
+
+#[test]
+fn given_a_group_with_scripts_when_one_is_edited_then_every_other_byte_stays() {
+    let clone = clone_ws();
+    let file = definition_path(&clone.root, &["payment"]);
+    std::fs::write(&file, SCRIPTED_COLLECTION).unwrap();
+
+    edit_definition_file(
+        &file,
+        &[set(
+            vec![key("scripts"), Step::Index(0), key("code")],
+            json!("console.log(\"edited\");\nconsole.log(\"twice\");"),
+        )],
+    )
+    .unwrap();
+
+    assert_eq!(
+        read(&file),
+        SCRIPTED_COLLECTION.replace(
+            "console.log(\"before produce\");",
+            "console.log(\"edited\");\n      console.log(\"twice\");"
+        )
+    );
+}
+
+#[test]
+fn given_a_group_with_scripts_when_one_is_added_then_it_runs_and_the_others_keep_their_bytes() {
+    let clone = clone_ws();
+    let file = definition_path(&clone.root, &["payment"]);
+    std::fs::write(&file, SCRIPTED_COLLECTION).unwrap();
+
+    edit_definition_file(
+        &file,
+        &[set(
+            vec![key("scripts"), Step::Index(3)],
+            json!({ "type": "kafka:beforeConsume", "language": "javascript", "code": "// added" }),
+        )],
+    )
+    .unwrap();
+
+    let text = read(&file);
+    let (before, after) = SCRIPTED_COLLECTION.split_once("# the end").unwrap();
+    assert!(text.starts_with(before), "{text}");
+    assert!(text.ends_with(&format!("# the end{after}")), "{text}");
+    let kafka: Vec<String> = group_scripts_of(&file, ScriptProtocol::Kafka);
+    assert_eq!(kafka, ["kafka:beforeProduce", "kafka:beforeConsume"]);
+    assert_eq!(
+        group_scripts_of(&file, ScriptProtocol::Http),
+        ["http:beforeRequest"]
+    );
+}
+
+#[test]
+fn given_a_group_without_scripts_when_the_first_is_added_then_the_list_is_created() {
+    for head in [
+        "$kind: collection\nname: payment\n",
+        "$kind: collection\nname: payment\nscripts: []\n",
+    ] {
+        let clone = clone_ws();
+        let file = definition_path(&clone.root, &["payment"]);
+        std::fs::write(&file, head).unwrap();
+
+        edit_definition_file(
+            &file,
+            &[set(
+                vec![key("scripts"), Step::Index(0)],
+                json!({ "type": "http:afterResponse", "language": "javascript", "code": "// first" }),
+            )],
+        )
+        .unwrap();
+
+        assert!(read(&file).starts_with("$kind: collection\nname: payment\n"));
+        assert_eq!(
+            group_scripts_of(&file, ScriptProtocol::Http),
+            ["http:afterResponse"]
+        );
+    }
 }
 
 #[test]
