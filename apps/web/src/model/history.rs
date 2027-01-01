@@ -513,6 +513,7 @@ pub fn entry_run(entry: &HistoryEntry) -> RequestRun {
             // Empty and truncated: the viewer then reads its first window from the store.
             preview: String::new(),
             truncated: true,
+            unset: Default::default(),
         }),
         stream,
         // A past read's records are its stored body, shown as the JSON the scripts read.

@@ -77,6 +77,8 @@ that failed.
 - The field is a path in the JSON body, such as `data.items[0].id`, or `@status` for the HTTP or gRPC
   status. `code=1` matches `1` and `"1"`; `code="1"` matches only the string. Put a `;` between
   several, and all of them must match.
+- gRPC does not send a field that holds its default (`false`, `0`, an empty text, the first enum
+  value). You can still expect it: `paid=false` passes, and the entry says the field was left out.
 - preman compares, not the agent. **Passed** and **Failed** come from the response that was kept.
 - When a run sends several requests, the last one is checked and the others say **Step**. A run that
   stopped before its last request failed.

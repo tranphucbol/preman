@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use preman_runner::wire::{
     BodyWindow, ConsoleLine, ExitCode, ResponseFailure, ResponseHead, SentRequest, SseFrame,
-    Status, TestResult,
+    Status, TestResult, UnsetFields,
 };
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior, params,
@@ -335,6 +335,7 @@ pub fn judge(
     connection: &Connection,
     run_key: &str,
     case: &CaseSpec,
+    unset: &UnsetFields,
     stopped: bool,
 ) -> rusqlite::Result<usize> {
     let last: Option<LastEntry> = connection
@@ -361,6 +362,7 @@ pub fn judge(
         status: status.as_ref(),
         body: body.as_deref(),
         cut,
+        unset: Some(unset),
         stopped,
     });
     let steps = connection.execute(

@@ -49,15 +49,19 @@ impl Ws {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_preman"))
+        self.command(args).output().expect("preman runs")
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_preman"));
+        command
             .args(args)
             .args(["--var", &format!("grpc_url={}", self.server.authority)])
             .current_dir(self.dir.path().join("ws"))
             .env("PREMAN_PROFILE_DIR", self.dir.path().join("profile"))
             .env("NO_COLOR", "1")
-            .env_remove("FORCE_COLOR")
-            .output()
-            .expect("preman runs")
+            .env_remove("FORCE_COLOR");
+        command
     }
 
     fn request(&self) -> String {
@@ -175,4 +179,45 @@ fn given_reflect_and_proto_then_they_are_refused_together() {
         "{stderr}"
     );
     assert!(ws.server.calls().is_empty());
+}
+
+#[test]
+fn given_a_case_expecting_a_default_grpc_left_out_when_run_then_history_says_it_passed() {
+    let ws = Ws::new(Reflection::V1, REFLECTED_ECHO);
+    let expected = |field: &str| {
+        let output = ws
+            .command(&["run", "payment/Ask"])
+            .env("PREMAN_CASE", field)
+            .env("PREMAN_EXPECT", format!("echoed=hi; {field}=0"))
+            .output()
+            .expect("preman runs");
+        let stdout = text(&output.stdout);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{stdout}{}",
+            text(&output.stderr)
+        );
+        assert!(!stdout.contains("\"amount\""), "{stdout}");
+    };
+    expected("amount");
+    expected("amuont");
+
+    let profile = ws.dir.path().join("profile/history.sqlite");
+    let kept = rusqlite::Connection::open(profile).expect("the history");
+    let results: Vec<(String, String)> = kept
+        .prepare("SELECT case_name, case_result FROM entries ORDER BY id")
+        .and_then(|mut query| {
+            query
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect()
+        })
+        .expect("the cases");
+    assert_eq!(
+        results,
+        [
+            ("amount".to_owned(), "passed".to_owned()),
+            ("amuont".to_owned(), "failed".to_owned()),
+        ]
+    );
 }

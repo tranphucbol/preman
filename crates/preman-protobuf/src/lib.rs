@@ -13,7 +13,7 @@ pub mod long;
 pub mod lookup;
 pub mod schema;
 
-pub use decode::deserialize;
+pub use decode::{UnsetFields, deserialize};
 pub use encode::serialize;
 pub use load_error::ProtoLoadError;
 pub use schema::{Method, Schema, load_descriptor_set, load_proto_file};

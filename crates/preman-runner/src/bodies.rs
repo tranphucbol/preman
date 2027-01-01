@@ -11,7 +11,7 @@ use crate::kafka_read::message_row;
 pub use crate::wire::{
     BODY_FORMAT_LIMIT_BYTES as FORMAT_LIMIT_BYTES, BodyHead, BodyMatch, BodyWindow,
 };
-use crate::wire::{KafkaRows, ResponseBody};
+use crate::wire::{KafkaRows, ResponseBody, UnsetFields};
 use preman_errors::{Exit, PremanError};
 use preman_kafka::consume::KeptRead;
 use serde_json::Value;
@@ -197,6 +197,7 @@ impl BodyStore {
             content_type,
             preview,
             truncated,
+            unset: UnsetFields::new(),
         }
     }
 

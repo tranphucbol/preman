@@ -7,7 +7,7 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use preman_runner::wire::Status;
+use preman_runner::wire::{Status, UnsetFields};
 
 /// The longest case name, in characters. A longer one is refused rather than cut: two cases cut
 /// to the same name would be one.
@@ -16,6 +16,8 @@ pub const CASE_NAME_LIMIT: usize = 60;
 pub const STATUS_FIELD: &str = "@status";
 /// Parts two expected values in one text.
 const EXPECT_SEPARATOR: char = ';';
+/// Any index or map key in the paths of [`UnsetFields`].
+const ANY_STEP: &str = "*";
 /// The most of a value found in a response that is kept with its check, in characters.
 const GOT_LIMIT: usize = 200;
 
@@ -55,6 +57,9 @@ pub struct CaseCheck {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub got: Option<String>,
     pub ok: bool,
+    /// `got` is the default of a field the gRPC response left out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unset: bool,
 }
 
 /// Why a case cannot be taken as it was given; the run that gave it sends nothing.
@@ -167,13 +172,20 @@ impl CaseSpec {
             .expected
             .iter()
             .map(|one| {
+                let mut unset = false;
                 let (got, ok) = if one.field == STATUS_FIELD {
                     let ok = status
                         .as_ref()
                         .is_some_and(|status| status.eq_ignore_ascii_case(unquoted(&one.value)));
                     (status.clone(), ok)
                 } else {
-                    let found = body.as_ref().and_then(|body| find(body, &one.path));
+                    let found = body.as_ref().and_then(|body| {
+                        find(body, &one.path).or_else(|| {
+                            let default = unset_default(answer.unset?, body, &one.path);
+                            unset = default.is_some();
+                            default
+                        })
+                    });
                     let ok = found.is_some_and(|found| matches(&one.value, found));
                     (found.map(text), ok)
                 };
@@ -182,6 +194,7 @@ impl CaseSpec {
                     expected: one.value.clone(),
                     got: got.map(|got| clipped(&got)),
                     ok,
+                    unset,
                 }
             })
             .collect();
@@ -214,6 +227,7 @@ impl CaseSpec {
                     expected: one.value.clone(),
                     got: None,
                     ok: false,
+                    unset: false,
                 })
                 .collect(),
             note: Some(note.to_owned()),
@@ -228,6 +242,8 @@ pub struct Answer<'a> {
     pub body: Option<&'a [u8]>,
     /// `body` is only the start of what came back.
     pub cut: bool,
+    /// What a gRPC body left out because it holds its default.
+    pub unset: Option<&'a UnsetFields>,
     /// The run ended before the last request it was to send.
     pub stopped: bool,
 }
@@ -310,6 +326,31 @@ fn find<'a>(body: &'a Value, path: &[Step]) -> Option<&'a Value> {
         Step::Key(key) => value.get(key),
         Step::Index(index) => value.get(index),
     })
+}
+
+/// The default of a field that gRPC left out of `body`: its message came back without it, and
+/// its type says it holds its default. A name the type does not have has none.
+fn unset_default<'a>(unset: &'a UnsetFields, body: &Value, path: &[Step]) -> Option<&'a Value> {
+    let (Step::Key(name), parents) = path.split_last()? else {
+        return None;
+    };
+    if find(body, parents)?.as_object()?.contains_key(name) {
+        return None;
+    }
+    unset
+        .iter()
+        .find(|(at, _)| stands_at(at, parents))
+        .and_then(|(_, fields)| fields.get(name))
+}
+
+/// Whether `pattern`, a path of [`UnsetFields`], is the place `path` leads to.
+fn stands_at(pattern: &str, path: &[Step]) -> bool {
+    let parts: Vec<&str> = pattern.split('.').filter(|part| !part.is_empty()).collect();
+    parts.len() == path.len()
+        && parts.iter().zip(path).all(|(part, step)| match step {
+            Step::Key(key) => *part == ANY_STEP || part == key,
+            Step::Index(_) => *part == ANY_STEP,
+        })
 }
 
 /// Where the value a check read stands in `body`, in bytes, so a window can show it. `None` for a
@@ -552,6 +593,52 @@ mod tests {
     }
 
     #[test]
+    fn given_a_field_grpc_left_out_when_judged_then_its_default_is_what_it_got() {
+        let unset: UnsetFields = serde_json::from_value(serde_json::json!({
+            "": {"can_bypass": false, "items": []},
+            "items.*": {"count": 0, "state": "UNKNOWN"},
+            "labels.*": {"text": ""},
+        }))
+        .unwrap();
+        let judged = |expect: &str| {
+            spec(&[expect]).judge(&Answer {
+                body: Some(
+                    br#"{"items":[{"count":3},{"state":"DONE"}],"labels":{"a":{}},"error":"x"}"#,
+                ),
+                unset: Some(&unset),
+                ..Answer::default()
+            })
+        };
+        for left_out in [
+            "can_bypass=false",
+            "items[0].state=UNKNOWN",
+            "items[1].count=0",
+            "labels.a.text=\"\"",
+        ] {
+            let judged = judged(left_out);
+            assert_eq!(judged.result, CaseResult::Passed, "{left_out}");
+            assert!(judged.checks[0].unset, "{left_out}");
+        }
+        let differs = judged("can_bypass=true");
+        assert_eq!(differs.result, CaseResult::Failed);
+        assert_eq!(differs.checks[0].got.as_deref(), Some("false"));
+        let sent = judged("items[0].count=3");
+        assert_eq!(sent.result, CaseResult::Passed);
+        assert!(!sent.checks[0].unset);
+        for absent in [
+            "can_bypas=false",
+            "items[2].count=0",
+            "labels.b.text=",
+            "error.can_bypass=false",
+            "data.can_bypass=false",
+        ] {
+            let judged = judged(absent);
+            assert_eq!(judged.result, CaseResult::Failed, "{absent}");
+            assert_eq!(judged.checks[0].got, None, "{absent}");
+        }
+    }
+
+    #[test]
     fn given_a_body_that_is_not_json_when_judged_then_the_case_failed_and_says_so() {
         let judged = judged(&["code=1"], "<html>");
         assert_eq!(judged.result, CaseResult::Failed);
@@ -581,7 +668,7 @@ mod tests {
                 status: Some(&Status::Code(200)),
                 body: Some(br#"{"code":1"#),
                 cut: true,
-                stopped: false,
+                ..Answer::default()
             })
         };
         let unchecked = cut(&["code=1", "@status=200"]);

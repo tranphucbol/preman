@@ -17,6 +17,12 @@ the expected one.
   or `@status` for the HTTP or gRPC status. The value is compared as text, so `1` matches `1` and
   `"1"`; a value in double quotes matches only a string. `PREMAN_EXPECT` separates several with `;`,
   and all must match. An expected value without a case is an error.
+- **What gRPC leaves out.** A proto3 field that holds its default (`false`, `0`, `""`, the first enum
+  value, an empty list) is not sent, and the body preman shows leaves it out too. The engine lists
+  those fields with the response, from its schema, and a check on one compares with the default.
+  History marks such a value as left out. A name the schema does not have still fails, and so does a
+  field that can tell unset from default: a message, a `oneof`'s, an `optional` one. Only unary
+  responses are listed.
 - **Who decides.** preman compares once the run ended, against the response it kept. The last request
   is the one checked; the ones before it are steps. A run that stopped before its last request
   failed, whatever its last answer was. A case without an expected value, or whose body was kept
@@ -37,6 +43,12 @@ checked.
 Letting the agent mark the result was refused. It would put the agent's own claim beside evidence
 that is there to check that claim. The cost is that preman sees the response alone: a case about a
 log line or a row in a database stays not checked, and its evidence lives elsewhere.
+
+Filling the defaults into the body would also have answered the gRPC case, and was refused: the body
+is byte for byte what it always was, in the recorded cases and to every script that reads it.
+Accepting any absent field for an expected `false` or `0` was refused too, because a mistyped name
+would pass. The cost of the list is a walk over each unary response and a few more bytes in its event, a field
+the TypeScript's recorded events do not have: their replay sets it aside, and a test beside it reads it.
 
 Only one comparison exists, equality. A condition language would be a second one beside the scripts'
 `pm.test` and a flow's expressions; a case that needs more writes a test.

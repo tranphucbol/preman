@@ -65,6 +65,7 @@ fn body(preview: &str, byte_length: u64, handle: &str) -> ResponseBody {
         content_type: Some("application/json".to_owned()),
         preview: preview.to_owned(),
         truncated: byte_length > preview.len() as u64,
+        unset: UnsetFields::new(),
     }
 }
 
@@ -370,6 +371,50 @@ fn given_a_case_claimed_before_during_or_after_its_run_when_listed_then_its_answ
     assert_eq!(entry.case_checks[0].expected, "1");
     assert_eq!(entry.case_checks[0].got.as_deref(), Some("2"));
     assert_eq!(entry.case_note, None);
+}
+
+#[test]
+fn given_a_grpc_answer_without_a_default_field_when_its_case_is_claimed_late_then_it_passed() {
+    let (_dir, _fake, history) = opened(HistorySettings::default());
+    let answer = || ResponseBody {
+        unset: UnsetFields::from([(
+            String::new(),
+            [("paid".to_owned(), serde_json::json!(false))].into(),
+        )]),
+        ..body("{}", 2, "b-1")
+    };
+    history.attribute(
+        ROOT,
+        "run-1",
+        claude(),
+        None,
+        case("before", &["paid=false"]),
+    );
+    send(&history, "run-1", "a", answer(), 0);
+    send(&history, "run-2", "b", answer(), 0);
+    history.flush();
+    history.attribute(
+        ROOT,
+        "run-2",
+        claude(),
+        None,
+        case("after", &["paid=false"]),
+    );
+    send(&history, "run-3", "c", body("{}", 2, "b-3"), 0);
+    history.attribute(ROOT, "run-3", claude(), None, case("http", &["paid=false"]));
+
+    assert_eq!(
+        cases(&history),
+        [
+            Some(("http".to_owned(), CaseResult::Failed)),
+            Some(("after".to_owned(), CaseResult::Passed)),
+            Some(("before".to_owned(), CaseResult::Passed)),
+        ]
+    );
+    let newest = history.list(&query()).unwrap()[1].id;
+    let entry = history.entry(newest).unwrap().unwrap();
+    assert_eq!(entry.case_checks[0].got.as_deref(), Some("false"));
+    assert!(entry.case_checks[0].unset);
 }
 
 #[test]

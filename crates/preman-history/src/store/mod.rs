@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use preman_runner::BodyStore;
 use preman_runner::wire::{
     BodyMatch, BodyWindow, ConsoleLine, ExitCode, KafkaMessageRow, ResponseBody, ResponseFailure,
-    ResponseHead, RunEvent, SentRequest, SseFrame, Status, TestResult,
+    ResponseHead, RunEvent, SentRequest, SseFrame, Status, TestResult, UnsetFields,
 };
 use rusqlite::Connection;
 
@@ -143,6 +143,8 @@ struct Live {
     /// The requests the run is to send, and the ones that ended.
     total: u64,
     ended: u64,
+    /// What the last response left out, which its case is checked with.
+    unset: UnsetFields,
 }
 
 /// A run that ended, kept for a claim that arrives late.
@@ -151,6 +153,8 @@ struct Ended {
     key: String,
     /// It ended before the last request it was to send.
     stopped: bool,
+    /// What its last response left out.
+    unset: UnsetFields,
 }
 
 /// An agent's word on a run, kept until the run's first event.
@@ -175,11 +179,12 @@ impl Runs {
     fn finish(&mut self, id: &(String, String)) -> Option<Job> {
         let live = self.live.remove(id)?;
         let stopped = live.ended < live.total;
-        let judge = judge(&id.0, &live.key, live.case, stopped);
+        let judge = judge(&id.0, &live.key, live.case, &live.unset, stopped);
         self.finished.push_back(Ended {
             id: id.clone(),
             key: live.key,
             stopped,
+            unset: live.unset,
         });
         while self.finished.len() > KEPT_FINISHED_RUNS {
             self.finished.pop_front();
@@ -193,12 +198,19 @@ impl Runs {
     }
 }
 
-fn judge(root: &str, key: &str, case: Option<CaseSpec>, stopped: bool) -> Option<Job> {
+fn judge(
+    root: &str,
+    key: &str,
+    case: Option<CaseSpec>,
+    unset: &UnsetFields,
+    stopped: bool,
+) -> Option<Job> {
     let case = case.filter(CaseSpec::is_checked)?;
     Some(Job::Judge {
         root: root.to_owned(),
         key: key.to_owned(),
         case,
+        unset: unset.clone(),
         stopped,
     })
 }
@@ -226,6 +238,7 @@ enum Job {
         root: String,
         key: String,
         case: CaseSpec,
+        unset: UnsetFields,
         stopped: bool,
     },
     Activity(McpActivity),
@@ -465,6 +478,7 @@ impl History {
                     case,
                     total: 0,
                     ended: 0,
+                    unset: UnsetFields::new(),
                 },
             );
         }
@@ -501,7 +515,12 @@ impl History {
         } = event
         {
             live.ended += 1;
-            if let Some(draft) = live.drafts.remove(node_id) {
+            if let Some(mut draft) = live.drafts.remove(node_id) {
+                live.unset = draft
+                    .body
+                    .as_mut()
+                    .map(|body| std::mem::take(&mut body.unset))
+                    .unwrap_or_default();
                 let finished = finish(
                     root,
                     event.run_id(),
@@ -582,7 +601,7 @@ impl History {
         } else if let Some(ended) = runs.finished.iter().rev().find(|ended| ended.id == id) {
             (
                 ended.key.clone(),
-                judge(root, &ended.key, case, ended.stopped),
+                judge(root, &ended.key, case, &ended.unset, ended.stopped),
             )
         } else {
             runs.pending.push_back(Claim {
@@ -930,9 +949,11 @@ fn write(db: &Mutex<Connection>, ports: &dyn Ports, jobs: &Receiver<Job>) {
                 root,
                 key,
                 case,
+                unset,
                 stopped,
             } => {
-                let changed = db::judge(&lock(db), &key, &case, stopped).map(|rows| rows > 0);
+                let changed =
+                    db::judge(&lock(db), &key, &case, &unset, stopped).map(|rows| rows > 0);
                 (Some(root), changed)
             }
             Job::FlowStart(run) => {

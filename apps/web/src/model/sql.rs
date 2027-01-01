@@ -331,6 +331,7 @@ mod tests {
             content_type: Some(SQL_CONTENT_TYPE.to_owned()),
             handle: String::new(),
             byte_length: preview.len() as u64,
+            unset: Default::default(),
         };
         let whole = r#"{"columns":[],"rows":[],"server":"TiDB v8.5.1"}"#;
         assert_eq!(server_of(&body(whole, false)).as_deref(), Some("TiDB v8.5.1"));

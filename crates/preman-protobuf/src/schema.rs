@@ -61,6 +61,11 @@ impl Method {
     pub fn deserialize(&self, bytes: &[u8]) -> Result<serde_json::Value, String> {
         crate::decode::deserialize(&self.output, bytes, self.proto_file)
     }
+
+    /// What [`Self::deserialize`] left out of `response`, with the defaults it stands for.
+    pub fn unset_fields(&self, response: &serde_json::Value) -> crate::UnsetFields {
+        crate::decode::unset_fields(&self.output, response, self.proto_file)
+    }
 }
 
 impl Schema {

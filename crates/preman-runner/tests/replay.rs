@@ -190,6 +190,45 @@ fn run_scenario(scenario: &Value, servers: &Servers) -> Result<Value, Failure> {
     }))
 }
 
+/// Takes what a gRPC body left out from the `response-body` events: the TypeScript had no such
+/// field, so its recording cannot hold one (record 156). The test below reads the values.
+fn take_unset(record: &mut Value) -> Vec<Value> {
+    let Some(events) = record["events"].as_array_mut() else {
+        return Vec::new();
+    };
+    events
+        .iter_mut()
+        .filter(|event| event["type"] == "response-body")
+        .filter_map(|event| event.as_object_mut()?.remove("unset"))
+        .collect()
+}
+
+#[test]
+fn given_grpc_and_http_answers_when_run_then_only_grpc_says_which_defaults_it_left_out()
+-> Result<(), Failure> {
+    let servers = start_servers()?;
+    let scenarios: Vec<Value> = serde_json::from_str(SCENARIOS)?;
+    let mut listed = Map::new();
+    for scenario in &scenarios {
+        let unset = take_unset(&mut run_scenario(scenario, &servers)?);
+        if !unset.is_empty() {
+            let name = scenario["name"].as_str().unwrap_or_default();
+            listed.insert(name.to_owned(), Value::Array(unset));
+        }
+    }
+    let bare = json!({"": {"amount": "0", "trans_id": ""}});
+    assert_eq!(
+        Value::Object(listed),
+        json!({
+            "grpc-payment": [bare, {"": {"amount": "0"}}],
+            "grpc-payment-bail": [bare],
+            "grpc-ping": [bare],
+            "grpc-business": [{"": {"amount": "0", "echoed": ""}}],
+        })
+    );
+    Ok(())
+}
+
 #[test]
 fn givenEveryRecordedScenario_whenRunInRust_thenEventsResultsAndFilesMatchTypeScript()
 -> Result<(), Failure> {
@@ -210,7 +249,8 @@ fn givenEveryRecordedScenario_whenRunInRust_thenEventsResultsAndFilesMatchTypeSc
             .iter()
             .find(|record| record["name"] == name)
             .ok_or_else(|| format!("{name} was never recorded"))?;
-        let actual = run_scenario(scenario, &servers)?;
+        let mut actual = run_scenario(scenario, &servers)?;
+        take_unset(&mut actual);
         let (expected, actual) = (normalise(expected), normalise(&actual));
         if let Ok(dir) = std::env::var("REPLAY_DUMP") {
             let dump = |side: &str, value: &Value| {

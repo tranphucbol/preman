@@ -52,6 +52,7 @@ preman-kafka-fake.workspace = true
 preman-mysql-fake.workspace = true
 preman-redis-fake.workspace = true
 preman-sql-live.workspace = true
+rusqlite = { version = "0.43", features = ["bundled"] }
 tempfile.workspace = true
 trycmd = "1.2.1"
 

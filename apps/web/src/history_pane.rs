@@ -76,6 +76,8 @@ const STEP_HINT: &str = "The last request of this run is the one checked.";
 const UNCHECKED_HINT: &str = "No expected value was given.";
 /// What a check got when the answer had no such field.
 const MISSING: &str = "nothing";
+/// gRPC sends no field that holds its default, so the response below does not show it.
+const UNSET_NOTE: &str = "(default, left out by gRPC)";
 const NOT_SELECTED_HINT: &str = "Select an entry to see what was sent and what came back.";
 const LOADING_HINT: &str = "Reading the entry…";
 const GONE_HINT: &str = "This entry is no longer kept.";
@@ -868,6 +870,9 @@ fn CaseDetail(
                     dt { class: "text-ink-faint", "Got" }
                     dd { class: if check.ok { "font-mono break-words text-ink select-text" } else { "font-mono break-words text-danger select-text" },
                         {check.got.unwrap_or_else(|| MISSING.to_owned())}
+                        if check.unset {
+                            span { class: "font-sans text-ink-faint", " {UNSET_NOTE}" }
+                        }
                     }
                 }
             }

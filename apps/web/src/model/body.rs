@@ -467,6 +467,7 @@ mod tests {
                 content_type: Some(self.content_type.clone()),
                 preview: first.text,
                 truncated: !first.eof,
+                unset: Default::default(),
             }
         }
 
