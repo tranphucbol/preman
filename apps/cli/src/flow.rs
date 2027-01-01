@@ -555,6 +555,7 @@ fn run(
     )?;
     let human = has_human_reporter(&reporters);
     let args = run_args(values)?;
+    let case = crate::history::flow_case()?;
     let (root, flows) = flows(dir)?;
     let flow = resolve(&root, &flows, given)?;
     let workspace = require_workspace(&root)?;
@@ -566,7 +567,7 @@ fn run(
         EnvironmentChoice::Named(name) => Some(name.clone()),
         _ => None,
     };
-    let recording = Recording::open_flow(&root, environment, verbose);
+    let recording = Recording::open_flow(&root, environment, case, verbose);
     let bodies = recording.as_ref().map_or_else(
         || Arc::new(Mutex::new(BodyStore::new())),
         |recording| Arc::clone(&recording.bodies),

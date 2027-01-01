@@ -25,6 +25,7 @@ use preman_runner::wire::{
 };
 use rusqlite::Connection;
 
+use crate::case::CaseSpec;
 use crate::model::{
     HistoryAgent, HistoryBody, HistoryEntry, HistoryQuery, HistoryRow, HistorySettings,
     HistoryStatus, HistoryUsage, HistoryVia, McpActivity,
@@ -101,11 +102,13 @@ fn now() -> u64 {
 }
 
 /// Who sent the runs no agent claims: the app's user through the window, or whoever ran the
-/// command line, an agent when it said so (record 095).
+/// command line, an agent when it said so (record 095); and the test case they are for, when it
+/// said that (record 156).
 #[derive(Debug, Clone, Default)]
 pub struct Origin {
     pub via: HistoryVia,
     pub agent: Option<HistoryAgent>,
+    pub case: Option<CaseSpec>,
 }
 
 /// One request of a run, as its events arrive.
@@ -136,26 +139,68 @@ struct Live {
     drafts: HashMap<String, Draft>,
     /// The flow run whose request node this run is, by its key.
     flow: Option<String>,
+    case: Option<CaseSpec>,
+    /// The requests the run is to send, and the ones that ended.
+    total: u64,
+    ended: u64,
+}
+
+/// A run that ended, kept for a claim that arrives late.
+struct Ended {
+    id: (String, String),
+    key: String,
+    /// It ended before the last request it was to send.
+    stopped: bool,
+}
+
+/// An agent's word on a run, kept until the run's first event.
+struct Claim {
+    id: (String, String),
+    agent: HistoryAgent,
+    environment: Option<String>,
+    case: Option<CaseSpec>,
 }
 
 #[derive(Default)]
 struct Runs {
     live: HashMap<(String, String), Live>,
-    /// Ended runs' keys, newest last.
-    finished: VecDeque<((String, String), String)>,
-    pending: VecDeque<((String, String), HistoryAgent, Option<String>)>,
+    /// Newest last.
+    finished: VecDeque<Ended>,
+    pending: VecDeque<Claim>,
     next: u64,
 }
 
 impl Runs {
-    fn finish(&mut self, id: &(String, String)) {
-        if let Some(live) = self.live.remove(id) {
-            self.finished.push_back((id.clone(), live.key));
-            while self.finished.len() > KEPT_FINISHED_RUNS {
-                self.finished.pop_front();
-            }
+    /// Ends a run; answers the comparison its case still needs.
+    fn finish(&mut self, id: &(String, String)) -> Option<Job> {
+        let live = self.live.remove(id)?;
+        let stopped = live.ended < live.total;
+        let judge = judge(&id.0, &live.key, live.case, stopped);
+        self.finished.push_back(Ended {
+            id: id.clone(),
+            key: live.key,
+            stopped,
+        });
+        while self.finished.len() > KEPT_FINISHED_RUNS {
+            self.finished.pop_front();
         }
+        judge
     }
+
+    fn claim(&mut self, id: &(String, String)) -> Option<Claim> {
+        let at = self.pending.iter().position(|claim| claim.id == *id)?;
+        self.pending.remove(at)
+    }
+}
+
+fn judge(root: &str, key: &str, case: Option<CaseSpec>, stopped: bool) -> Option<Job> {
+    let case = case.filter(CaseSpec::is_checked)?;
+    Some(Job::Judge {
+        root: root.to_owned(),
+        key: key.to_owned(),
+        case,
+        stopped,
+    })
 }
 
 /// An entry finished, with what the writer still has to do before it is kept.
@@ -174,6 +219,14 @@ enum Job {
         root: String,
         key: String,
         agent: HistoryAgent,
+        case: Option<String>,
+    },
+    /// A run with an expected value ended, and every entry of it is before this.
+    Judge {
+        root: String,
+        key: String,
+        case: CaseSpec,
+        stopped: bool,
     },
     Activity(McpActivity),
     FlowStart(Box<flow_db::NewFlowRun>),
@@ -349,7 +402,10 @@ impl History {
     /// A run ended; its late claims still find it for a while.
     pub fn run_done(&self, root: &str, run_id: &str) {
         if self.enabled() {
-            lock(&self.runs).finish(&(root.to_owned(), run_id.to_owned()));
+            let judge = lock(&self.runs).finish(&(root.to_owned(), run_id.to_owned()));
+            if let Some(judge) = judge {
+                self.send(judge);
+            }
         }
     }
 
@@ -365,20 +421,36 @@ impl History {
         let id = (root.to_owned(), event.run_id().to_owned());
         let mut runs = lock(&self.runs);
         if let RunEvent::RunEnd { .. } = event {
-            runs.finish(&id);
+            let judge = runs.finish(&id);
+            drop(runs);
+            if let Some(judge) = judge {
+                self.send(judge);
+            }
             return;
         }
         if !runs.live.contains_key(&id) {
             runs.next += 1;
             let key = format!("{}-{}", now(), runs.next);
-            let claimed = runs.pending.iter().position(|(claimed, ..)| *claimed == id);
-            let (agent, via, environment) = match (link, claimed) {
-                (Some(link), _) => (link.agent.clone(), link.via, link.environment.clone()),
-                (None, Some(at)) => match runs.pending.remove(at) {
-                    Some((_, agent, environment)) => (Some(agent), HistoryVia::Mcp, environment),
-                    None => (self.origin.agent.clone(), self.origin.via, None),
-                },
-                (None, None) => (self.origin.agent.clone(), self.origin.via, None),
+            let claimed = link.is_none().then(|| runs.claim(&id)).flatten();
+            let (agent, via, environment, case) = match (link, claimed) {
+                (Some(link), _) => (
+                    link.agent.clone(),
+                    link.via,
+                    link.environment.clone(),
+                    self.origin.case.as_ref().map(CaseSpec::unchecked),
+                ),
+                (None, Some(claim)) => (
+                    Some(claim.agent),
+                    HistoryVia::Mcp,
+                    claim.environment,
+                    claim.case,
+                ),
+                (None, None) => (
+                    self.origin.agent.clone(),
+                    self.origin.via,
+                    None,
+                    self.origin.case.clone(),
+                ),
             };
             let environment = environment.or_else(|| self.ports.environment(root));
             runs.live.insert(
@@ -390,12 +462,18 @@ impl History {
                     environment,
                     drafts: HashMap::new(),
                     flow: link.map(|link| link.key.clone()),
+                    case,
+                    total: 0,
+                    ended: 0,
                 },
             );
         }
         let Some(live) = runs.live.get_mut(&id) else {
             return;
         };
+        if let RunEvent::RunStart { total, .. } = event {
+            live.total = *total;
+        }
         let Some(node_id) = event.node_id() else {
             return;
         };
@@ -422,6 +500,7 @@ impl History {
             ..
         } = event
         {
+            live.ended += 1;
             if let Some(draft) = live.drafts.remove(node_id) {
                 let finished = finish(
                     root,
@@ -431,7 +510,7 @@ impl History {
                     *exit_code,
                     return_code.clone(),
                 );
-                drop(runs);
+                // Sent with the runs held: a claim arriving now marks this entry too.
                 self.send(Job::Record(Box::new(Finished {
                     settings: self.settings(),
                     ..finished
@@ -472,13 +551,14 @@ impl History {
     }
 
     /// An agent's run: the MCP `run` tool claims it once the engine answered with its id, which
-    /// may be before, during or after its events arrive.
+    /// may be before, during or after its events arrive. `case` is the test case it is for.
     pub fn attribute(
         &self,
         root: &str,
         run_id: &str,
         agent: HistoryAgent,
         environment: Option<String>,
+        case: Option<CaseSpec>,
     ) {
         if !self.enabled() {
             return;
@@ -488,36 +568,44 @@ impl History {
         }
         let id = (root.to_owned(), run_id.to_owned());
         let mut runs = lock(&self.runs);
-        let key = if let Some(live) = runs.live.get_mut(&id) {
+        let name = case.as_ref().map(|case| case.name().to_owned());
+        let (key, late) = if let Some(live) = runs.live.get_mut(&id) {
             live.agent = Some(agent.clone());
             live.via = HistoryVia::Mcp;
             if environment.is_some() {
                 live.environment.clone_from(&environment);
             }
-            Some(live.key.clone())
+            if case.is_some() {
+                live.case = case;
+            }
+            (live.key.clone(), None)
+        } else if let Some(ended) = runs.finished.iter().rev().find(|ended| ended.id == id) {
+            (
+                ended.key.clone(),
+                judge(root, &ended.key, case, ended.stopped),
+            )
         } else {
-            runs.finished
-                .iter()
-                .rev()
-                .find(|(finished, _)| *finished == id)
-                .map(|(_, key)| key.clone())
+            runs.pending.push_back(Claim {
+                id,
+                agent,
+                environment,
+                case,
+            });
+            while runs.pending.len() > KEPT_PENDING_CLAIMS {
+                runs.pending.pop_front();
+            }
+            return;
         };
-        match key {
-            // Entries the run already finished are marked; later ones are written marked.
-            Some(key) => {
-                drop(runs);
-                self.send(Job::Attribute {
-                    root: root.to_owned(),
-                    key,
-                    agent,
-                });
-            }
-            None => {
-                runs.pending.push_back((id, agent, environment));
-                while runs.pending.len() > KEPT_PENDING_CLAIMS {
-                    runs.pending.pop_front();
-                }
-            }
+        // Entries the run already finished are marked; later ones are written marked. Sent with
+        // the runs held, so a run ending now is compared after it is marked.
+        self.send(Job::Attribute {
+            root: root.to_owned(),
+            key,
+            agent,
+            case: name,
+        });
+        if let Some(judge) = late {
+            self.send(judge);
         }
     }
 
@@ -712,6 +800,7 @@ fn finish(
             body,
             flow_key: live.flow.clone(),
             flow_node: draft.flow_node,
+            case_name: live.case.as_ref().map(|case| case.name().to_owned()),
         },
         fetch,
         rows,
@@ -822,8 +911,28 @@ fn write(db: &Mutex<Connection>, ports: &dyn Ports, jobs: &Receiver<Job>) {
                 }
                 (Some(root), record(&mut lock(db), finished).map(|()| true))
             }
-            Job::Attribute { root, key, agent } => {
-                let changed = db::attribute(&lock(db), &key, &agent).map(|rows| rows > 0);
+            Job::Attribute {
+                root,
+                key,
+                agent,
+                case,
+            } => {
+                let connection = lock(db);
+                let changed = db::attribute(&connection, &key, &agent).and_then(|rows| {
+                    if let Some(case) = &case {
+                        db::tag(&connection, &key, case)?;
+                    }
+                    Ok(rows > 0)
+                });
+                (Some(root), changed)
+            }
+            Job::Judge {
+                root,
+                key,
+                case,
+                stopped,
+            } => {
+                let changed = db::judge(&lock(db), &key, &case, stopped).map(|rows| rows > 0);
                 (Some(root), changed)
             }
             Job::FlowStart(run) => {

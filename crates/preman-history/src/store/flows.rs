@@ -179,15 +179,9 @@ impl History {
                     flows.next += 1;
                     // Another process numbers its own runs from one too: its id keeps them apart.
                     let key = format!("flow-{}-{}-{}", now(), std::process::id(), flows.next);
-                    let claim = {
-                        let mut runs = lock(&self.runs);
-                        let at = runs.pending.iter().position(|(claimed, ..)| *claimed == id);
-                        at.and_then(|at| runs.pending.remove(at))
-                    };
+                    let claim = lock(&self.runs).claim(&id);
                     let (agent, via, claimed_environment) = match claim {
-                        Some((_, agent, environment)) => {
-                            (Some(agent), HistoryVia::Mcp, environment)
-                        }
+                        Some(claim) => (Some(claim.agent), HistoryVia::Mcp, claim.environment),
                         None => (self.origin.agent.clone(), self.origin.via, None),
                     };
                     let environment = claimed_environment

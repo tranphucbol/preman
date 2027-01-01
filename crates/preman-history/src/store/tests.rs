@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use preman_runner::wire::Timings;
 
+use crate::case::CaseResult;
 use crate::model::{HistoryKind, HistoryOutcome, HistorySource, McpOutcome};
 
 use super::*;
@@ -230,11 +231,17 @@ fn given_an_agent_claim_before_or_after_the_events_when_listed_then_the_entry_is
         tool: "run".to_owned(),
         purpose: Some("check login".to_owned()),
     };
-    history.attribute(ROOT, "run-1", agent.clone(), Some("staging".to_owned()));
+    history.attribute(
+        ROOT,
+        "run-1",
+        agent.clone(),
+        Some("staging".to_owned()),
+        None,
+    );
     send(&history, "run-1", "req-a", body("{}", 2, "body-1"), 0);
     send(&history, "run-2", "req-b", body("{}", 2, "body-2"), 0);
     history.flush();
-    history.attribute(ROOT, "run-2", agent.clone(), None);
+    history.attribute(ROOT, "run-2", agent.clone(), None, None);
     send(&history, "run-3", "req-c", body("{}", 2, "body-3"), 0);
     history.flush();
 
@@ -262,6 +269,190 @@ fn given_an_agent_claim_before_or_after_the_events_when_listed_then_the_entry_is
         })
         .unwrap();
     assert_eq!(yours.len(), 1);
+}
+
+fn case(name: &str, expect: &[&str]) -> Option<CaseSpec> {
+    let expect: Vec<String> = expect.iter().map(|one| (*one).to_owned()).collect();
+    CaseSpec::new(Some(name), &expect).unwrap()
+}
+
+fn claude() -> HistoryAgent {
+    HistoryAgent {
+        client: Some("Claude Code".to_owned()),
+        tool: "run".to_owned(),
+        purpose: None,
+    }
+}
+
+/// The events of one request of `run_id`, its run's own start and end aside.
+fn request(history: &History, run_id: &str, node: &str, preview: &str) {
+    let (run_id, node_id) = (run_id.to_owned(), node.to_owned());
+    for event in [
+        RunEvent::RequestStart {
+            run_id: run_id.clone(),
+            node_id: node_id.clone(),
+            name: node.to_owned(),
+            iteration: 0,
+        },
+        RunEvent::ResponseBody {
+            run_id: run_id.clone(),
+            node_id: node_id.clone(),
+            body: body(preview, preview.len() as u64, node),
+        },
+        RunEvent::RequestEnd {
+            run_id,
+            node_id,
+            exit_code: 0,
+            return_code: None,
+        },
+    ] {
+        push(history, event);
+    }
+}
+
+fn start(history: &History, run_id: &str, total: u64) {
+    push(
+        history,
+        RunEvent::RunStart {
+            run_id: run_id.to_owned(),
+            total,
+        },
+    );
+}
+
+fn end(history: &History, run_id: &str) {
+    push(
+        history,
+        RunEvent::RunEnd {
+            run_id: run_id.to_owned(),
+            exit_code: 0,
+        },
+    );
+}
+
+/// Each row's case and result, newest first.
+fn cases(history: &History) -> Vec<Option<(String, CaseResult)>> {
+    history.flush();
+    history
+        .list(&query())
+        .unwrap()
+        .into_iter()
+        .map(|row| row.case.map(|case| (case.name, case.result)))
+        .collect()
+}
+
+#[test]
+fn given_a_case_claimed_before_during_or_after_its_run_when_listed_then_its_answer_was_checked() {
+    let (_dir, _fake, history) = opened(HistorySettings::default());
+    history.attribute(ROOT, "run-1", claude(), None, case("before", &["code=1"]));
+    send(&history, "run-1", "a", body("{\"code\":1}", 10, "b-1"), 0);
+    start(&history, "run-2", 1);
+    request(&history, "run-2", "b", "{\"code\":2}");
+    history.attribute(ROOT, "run-2", claude(), None, case("during", &["code=1"]));
+    end(&history, "run-2");
+    send(&history, "run-3", "c", body("{\"code\":1}", 10, "b-3"), 0);
+    history.flush();
+    history.attribute(ROOT, "run-3", claude(), None, case("after", &["code=1"]));
+    send(&history, "run-4", "d", body("{}", 2, "b-4"), 0);
+
+    assert_eq!(
+        cases(&history),
+        [
+            None,
+            Some(("after".to_owned(), CaseResult::Passed)),
+            Some(("during".to_owned(), CaseResult::Failed)),
+            Some(("before".to_owned(), CaseResult::Passed)),
+        ]
+    );
+    let failed = history.list(&query()).unwrap()[2].id;
+    let entry = history.entry(failed).unwrap().unwrap();
+    assert_eq!(entry.case_checks.len(), 1);
+    assert_eq!(entry.case_checks[0].expected, "1");
+    assert_eq!(entry.case_checks[0].got.as_deref(), Some("2"));
+    assert_eq!(entry.case_note, None);
+}
+
+#[test]
+fn given_a_run_of_two_requests_when_it_ends_then_its_last_is_checked_and_the_first_is_a_step() {
+    let (_dir, _fake, history) = opened(HistorySettings::default());
+    history.attribute(ROOT, "run-1", claude(), None, case("paid", &["code=1"]));
+    start(&history, "run-1", 2);
+    request(&history, "run-1", "create", "{\"code\":9}");
+    request(&history, "run-1", "query", "{\"code\":1}");
+    end(&history, "run-1");
+
+    assert_eq!(
+        cases(&history),
+        [
+            Some(("paid".to_owned(), CaseResult::Passed)),
+            Some(("paid".to_owned(), CaseResult::Step)),
+        ]
+    );
+}
+
+#[test]
+fn given_a_run_that_stopped_early_when_its_answer_matches_then_its_case_failed_all_the_same() {
+    let (_dir, _fake, history) = opened(HistorySettings::default());
+    history.attribute(ROOT, "run-1", claude(), None, case("paid", &["code=1"]));
+    start(&history, "run-1", 2);
+    request(&history, "run-1", "create", "{\"code\":1}");
+    end(&history, "run-1");
+
+    assert_eq!(
+        cases(&history),
+        [Some(("paid".to_owned(), CaseResult::Failed))]
+    );
+    let id = history.list(&query()).unwrap()[0].id;
+    assert!(history.entry(id).unwrap().unwrap().case_note.is_some());
+}
+
+#[test]
+fn given_a_case_without_an_expected_value_when_its_run_ends_then_no_row_says_a_result() {
+    let (_dir, _fake, history) = opened(HistorySettings::default());
+    history.attribute(ROOT, "run-1", claude(), None, case("paid", &[]));
+    send(&history, "run-1", "a", body("{}", 2, "b-1"), 0);
+    assert_eq!(
+        cases(&history),
+        [Some(("paid".to_owned(), CaseResult::Unchecked))]
+    );
+}
+
+#[test]
+fn given_a_body_kept_cut_when_its_case_is_checked_then_it_says_it_was_not() {
+    let (_dir, _fake, history) = opened(HistorySettings {
+        max_body_bytes: 10,
+        ..HistorySettings::default()
+    });
+    history.attribute(ROOT, "run-1", claude(), None, case("long", &["code=1"]));
+    let long = "{\"code\":1,\"rest\":\"x\"}";
+    send(
+        &history,
+        "run-1",
+        "a",
+        body(long, long.len() as u64, "b-1"),
+        0,
+    );
+    assert_eq!(
+        cases(&history),
+        [Some(("long".to_owned(), CaseResult::Unchecked))]
+    );
+}
+
+#[test]
+fn given_a_case_name_when_it_is_searched_for_then_its_rows_are_listed() {
+    let (_dir, _fake, history) = opened(HistorySettings::default());
+    history.attribute(ROOT, "run-1", claude(), None, case("Wrong MAC", &[]));
+    send(&history, "run-1", "a", body("{}", 2, "b-1"), 0);
+    send(&history, "run-2", "b", body("{}", 2, "b-2"), 0);
+    history.flush();
+    let found = history
+        .list(&HistoryQuery {
+            text: "wrong mac".to_owned(),
+            ..query()
+        })
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].name, "a name");
 }
 
 #[test]
@@ -451,6 +642,7 @@ fn given_the_command_line_run_by_an_agent_when_listed_then_the_entry_is_the_agen
     let origin = Origin {
         via: HistoryVia::Cli,
         agent: Some(agent.clone()),
+        case: None,
     };
     let cli = History::open(dir.path(), origin, Arc::clone(&fake) as Arc<dyn Ports>);
     send(&cli, "run-1", "req-a", body("{}", 2, "body-1"), 0);
@@ -504,6 +696,7 @@ fn given_two_writers_on_one_file_when_both_record_then_every_entry_is_kept() {
         Origin {
             via: HistoryVia::Cli,
             agent: None,
+            case: None,
         },
         Arc::clone(&fake) as Arc<dyn Ports>,
     );

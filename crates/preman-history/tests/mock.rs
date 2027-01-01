@@ -298,7 +298,7 @@ fn user_version(file: &Path) -> i64 {
 }
 
 #[test]
-fn given_version_2_file_when_open_then_migrated_to_4() {
+fn given_version_2_file_when_open_then_migrated_to_5() {
     let dir = tempfile::tempdir().expect("a dir");
     let file = dir.path().join(HISTORY_FILE);
     Connection::open(&file)
@@ -327,11 +327,11 @@ fn given_version_2_file_when_open_then_migrated_to_4() {
     assert_eq!(runs.len(), 1);
     history.observe_mock(ROOT, SESSION, &call(1, "/login", b"{}"));
     history.close();
-    assert_eq!(user_version(&file), 4);
+    assert_eq!(user_version(&file), 5);
 
     let reopened = open(dir.path());
     assert_eq!(listed(&reopened, all()), [1]);
-    assert_eq!(user_version(&file), 4);
+    assert_eq!(user_version(&file), 5);
 }
 
 /// The mock tables exactly as version 3 added them (record 122), on top of version 2's.
@@ -366,7 +366,7 @@ fn script_call(id: u64, key: &str) -> CapturedCall {
 }
 
 #[test]
-fn given_schema_3_when_opened_then_migrates_to_4_keeping_calls() {
+fn given_schema_3_when_opened_then_migrates_to_5_keeping_calls() {
     let dir = tempfile::tempdir().expect("a dir");
     let file = dir.path().join(HISTORY_FILE);
     let connection = Connection::open(&file).expect("a new file");
@@ -382,7 +382,7 @@ fn given_schema_3_when_opened_then_migrates_to_4_keeping_calls() {
     let history = open(dir.path());
     history.observe_mock(ROOT, SESSION, &script_call(8, "0b6f2a8e"));
     history.close();
-    assert_eq!(user_version(&file), 4);
+    assert_eq!(user_version(&file), 5);
     assert_eq!(listed(&history, all()), [7, 8]);
     let rows = history.mock_calls(&all()).expect("the list");
     assert_eq!(rows[0].mock, None);

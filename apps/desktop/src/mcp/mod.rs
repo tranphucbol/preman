@@ -32,7 +32,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use protocol::EnginePush;
 use protocol::history::{
-    FlowRunQuery, FlowRunRecord, FlowRunRow, HistoryAgent, HistoryEntry, HistoryQuery, HistoryRow,
+    CaseSpec, FlowRunQuery, FlowRunRecord, FlowRunRow, HistoryAgent, HistoryEntry, HistoryQuery, HistoryRow,
 };
 use protocol::mcp::{
     MCP_CLIENT_HEADER, MCP_LIVE_EVENT, MCP_PATH, McpActivity, McpLive, McpOutcome, McpSettings, McpState, McpUiAnswer,
@@ -70,8 +70,17 @@ pub trait Backend: Send + Sync + 'static {
     /// The environment the window last chose for `root`.
     fn environment(&self, root: &str) -> Option<Option<String>>;
     fn note(&self, line: &str);
-    /// The run an agent started is the agent's in the history (record 095).
-    fn attribute(&self, _root: &str, _run_id: &str, _agent: HistoryAgent, _environment: Option<String>) {}
+    /// The run an agent started is the agent's in the history (record 095), and for its test
+    /// case when it named one (record 156).
+    fn attribute(
+        &self,
+        _root: &str,
+        _run_id: &str,
+        _agent: HistoryAgent,
+        _environment: Option<String>,
+        _case: Option<CaseSpec>,
+    ) {
+    }
     /// One tool call, kept for Settings → MCP and the history's timeline.
     fn activity(&self, _activity: McpActivity) {}
     /// A workspace's history, newest first.
@@ -484,9 +493,16 @@ impl Backend for AppBackend {
         }
     }
 
-    fn attribute(&self, root: &str, run_id: &str, agent: HistoryAgent, environment: Option<String>) {
+    fn attribute(
+        &self,
+        root: &str,
+        run_id: &str,
+        agent: HistoryAgent,
+        environment: Option<String>,
+        case: Option<CaseSpec>,
+    ) {
         if let Some(history) = self.0.try_state::<Arc<History>>() {
-            history.attribute(root, run_id, agent, environment);
+            history.attribute(root, run_id, agent, environment, case);
         }
     }
 

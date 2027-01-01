@@ -16,7 +16,8 @@ why it is built this way.
 
 History opens over the editor, for the workspace that is open. The list on the left is newest
 first and grouped by day; each row says what was sent, its status, when, how long it took and who
-sent it. Filter it by text, by who sent it (**All**, **You**, **Agents**), and by outcome.
+sent it. Filter it by text, by who sent it (**All**, **You**, **Agents**), by
+[test case](#test-cases), and by outcome.
 
 Pick a row to see the entry:
 
@@ -24,6 +25,8 @@ Pick a row to see the entry:
 - the environment and when, with the status, time taken and size beside the response,
 - for an agent's run, the agent's name, whether it came through MCP or the CLI, and the purpose it
   gave,
+- for a run that named a test case, the case, its result, and the value expected beside the value
+  that came back,
 - the request as sent (body, headers, metadata), above the response (body, headers, tests and
   console), in the same viewer a live response uses, with find and pretty-print.
 
@@ -48,9 +51,41 @@ A run counts as an agent's when the agent says so or leaves a sign in its shell:
 | `AI_AGENT`       | Set by several agents to their own name, such as `opencode`                |
 | `CLAUDECODE`, …  | Set by Claude Code, OpenCode, Cursor, Gemini CLI and Codex in their shells |
 | `PREMAN_PURPOSE` | Why the agent ran it, shown with the entry like an MCP run's `purpose`     |
+| `PREMAN_CASE`    | The test case the run is for, yours or an agent's. See below               |
+| `PREMAN_EXPECT`  | What the case's answer should be, `field=value`                            |
 | `PREMAN_HISTORY` | `off` keeps the run out of the history, as for a CI job                    |
 
 Unticking **Record history** in the app turns it off for the CLI too.
+
+## Test cases
+
+A change is often tested by sending one request many times, each time with something different. Name
+the case, and say what should come back:
+
+```bash
+PREMAN_CASE="amount as a string" PREMAN_EXPECT="code=-401" preman run "Create Order" -e LOCAL --var amount='"10"'
+```
+
+An agent says the same over MCP, with `case` and `expect` on `run` and `send_tab`.
+
+The case shows as a tag on each row of the run, with a mark for its result. Click the tag to list
+only that case, or pick it from the **Case** menu, which has every case with its newest result.
+**By case** groups the list: one heading per case, with its runs under it, and a count of the cases
+that failed.
+
+- A name has at most 60 characters. Two runs with the same name are the same case.
+- The field is a path in the JSON body, such as `data.items[0].id`, or `@status` for the HTTP or gRPC
+  status. `code=1` matches `1` and `"1"`; `code="1"` matches only the string. Put a `;` between
+  several, and all of them must match.
+- preman compares, not the agent. **Passed** and **Failed** come from the response that was kept.
+- When a run sends several requests, the last one is checked and the others say **Step**. A run that
+  stopped before its last request failed.
+- **Not checked** is a case with no expected value, or one whose body was too large to keep whole.
+
+The result is only in History. The run prints what it always printed and exits with the same code. A
+[flow](flows.md) run can have a `PREMAN_CASE`, which tags its requests, but no `PREMAN_EXPECT`: a flow
+checks its own values. [Decision 156](../decisions/156-history-says-which-test-case-a-run-is-for.md)
+says why it works this way.
 
 ## Earlier responses of one request
 

@@ -93,6 +93,9 @@ its next call.
 - Over MCP a [Redis request](redis.md) is always read-only, whatever its settings say.
 - `run` takes an optional `purpose`: one line on why the agent is sending it, shown beside the run in
   the app's [History](history.md).
+- `run` and `send_tab` take a `case`, the name of the test case the run is for, and `expect`, a list
+  of `field=value` its answer should have. preman compares them and History shows the result; see
+  [Test cases](history.md#test-cases).
 - `list_history` lists what was sent in a workspace, newest first, by the user and by agents, and
   filters by `request`, `text`, `source` (`all`, `you`, `agents`) and `outcome` (`any`, `ok`,
   `failed`); `read_history` reads one entry whole, with its body's first 32 KiB.

@@ -20,7 +20,7 @@ use protocol::RequestDraft;
 use protocol::scratch::ScratchItem;
 
 use super::tools::{
-    Answer, Called, Refusal, Server, Started, catalog, draft_of, engine, keep_draft, may_write_collection, path,
+    Answer, Called, Refusal, Server, Started, case, catalog, draft_of, engine, keep_draft, may_write_collection, path,
     redraft, resolve, workspace,
 };
 
@@ -171,6 +171,15 @@ pub struct SendTab {
     /// Why the agent sends it, kept in the history beside the run.
     #[serde(default)]
     purpose: Option<String>,
+    /// The test case this run is for, at most 60 characters: what sets it apart, such as
+    /// `amount as a string`. The history groups the runs by it.
+    #[serde(default)]
+    case: Option<String>,
+    /// What the run's last response should hold when the case passes, each `field=value`: a path
+    /// in the JSON body (`data.items[0].id=42`) or `@status=200`. preman compares them and marks
+    /// the case; all must match. Needs `case`.
+    #[serde(default)]
+    expect: Vec<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -436,6 +445,7 @@ impl Server {
         let called = Called::new(&self.shared, &parts, args.workspace.clone(), Some(args.tab.clone()));
         let client = called.client.clone();
         self.serve(SEND_TAB_TOOL, called, move |shared| {
+            let case = case(args.case.as_deref(), &args.expect)?;
             let root = shown(shared, args.workspace.as_deref())?;
             let catalog = catalog(shared, &root)?;
             let node_id = tab(shared, &catalog, &args.tab)?;
@@ -457,6 +467,7 @@ impl Server {
                 environment: args.environment,
                 iterations: None,
                 purpose: args.purpose,
+                case,
                 wait_seconds: args.wait_seconds,
                 draft,
             };

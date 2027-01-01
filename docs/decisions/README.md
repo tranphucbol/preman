@@ -891,4 +891,7 @@ trees. A debug build stops when code reads a key its tree does not declare. Unkn
 155 lets only preman's own control characters reach a terminal. One writer escapes every other one, which
 came from a server, a script or a file. A body in a pipe stays byte for byte as it came.
 
+156 lets a run name its test case and the answer it expects. History tags the rows with the case, groups
+them by it, and preman does the comparing, so an agent never marks its own result.
+
 `TEMPLATE.md` is the shape of a new one.

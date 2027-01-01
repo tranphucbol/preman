@@ -14,7 +14,7 @@ use axum::http::request::Parts;
 use preman_api::flow_file::{FlowMatch, match_flow};
 use protocol::flow::{FlowEditOp, FlowRunRequest, Position};
 use protocol::history::{
-    FlowRunQuery, HistoryAgent, HistoryOutcome, HistoryQuery, HistorySource, LAST_RUN, MASK, is_secret,
+    CaseSpec, FlowRunQuery, HistoryAgent, HistoryOutcome, HistoryQuery, HistorySource, LAST_RUN, MASK, is_secret,
 };
 use protocol::mcp::McpSettings;
 use protocol::mcp::{McpActivity, McpOutcome};
@@ -231,6 +231,15 @@ pub struct Run {
     /// One line on why you are sending it; the user sees it beside the run in preman's history.
     #[serde(default)]
     purpose: Option<String>,
+    /// The test case this run is for, at most 60 characters: what sets it apart, such as
+    /// `amount as a string`. The history groups the runs by it.
+    #[serde(default)]
+    case: Option<String>,
+    /// What the run's last response should hold when the case passes, each `field=value`: a path
+    /// in the JSON body (`data.items[0].id=42`) or `@status=200`. preman compares them and marks
+    /// the case; all must match. Needs `case`.
+    #[serde(default)]
+    expect: Vec<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -242,7 +251,7 @@ pub struct ListHistory {
     /// Only this request's entries: its id, path of names, or unique name.
     #[serde(default)]
     request: Option<String>,
-    /// Matched, ignoring case, against the name, URL, status and agent.
+    /// Matched, ignoring case, against the name, URL, status, agent and test case.
     #[serde(default)]
     text: Option<String>,
     /// `all` (the default), `you` (the user's sends) or `agents`.
@@ -917,7 +926,7 @@ impl Server {
 
     #[tool(
         name = "list_history",
-        description = "What preman sent in a workspace and what came back, newest first: the user's sends and agents' runs, with each one's status, duration and size, and the agents' edits and refused calls. `read_history` reads one whole.",
+        description = "What preman sent in a workspace and what came back, newest first: the user's sends and agents' runs, with each one's status, duration, size and test case, and the agents' edits and refused calls. `read_history` reads one whole.",
         annotations(read_only_hint = true)
     )]
     async fn list_history(
@@ -961,7 +970,7 @@ impl Server {
 
     #[tool(
         name = "read_history",
-        description = "One entry of `list_history` whole: the request exactly as it was sent (secrets masked), the response's status, headers and body (cut at 32 KiB), test results and console.",
+        description = "One entry of `list_history` whole: the request exactly as it was sent (secrets masked), the response's status, headers and body (cut at 32 KiB), test results, console, and its test case's expected values beside what came back.",
         annotations(read_only_hint = true)
     )]
     async fn read_history(
@@ -986,6 +995,7 @@ impl Server {
                 .and_then(|_| shared.backend.history_body(args.id, BODY_TEXT_BYTES as u64));
             let mut answer = serde_json::to_value(&entry).unwrap_or_default();
             mask_sent(&mut answer);
+            mask_checks(&mut answer);
             if let Some(text) = body {
                 answer["body"]["text"] = json!(text);
             }
@@ -1345,6 +1355,7 @@ impl Server {
                         .filter(|p| !p.is_empty()),
                 },
                 named_environment,
+                None,
             );
             waited(shared, &root, run_id, args.wait_seconds)
         })
@@ -1425,6 +1436,7 @@ impl Server {
         let called = Called::new(&self.shared, &parts, args.workspace.clone(), Some(args.request.clone()));
         let client = called.client.clone();
         self.serve("run", called, move |shared| {
+            let case = case(args.case.as_deref(), &args.expect)?;
             let root = workspace(shared, args.workspace.as_deref())?;
             let node = resolve(&catalog(shared, &root)?, &args.request)?;
             let started = Started {
@@ -1433,6 +1445,7 @@ impl Server {
                 environment: args.environment,
                 iterations: args.iterations,
                 purpose: args.purpose,
+                case,
                 wait_seconds: args.wait_seconds,
                 draft: None,
             };
@@ -1612,6 +1625,7 @@ pub(super) struct Started {
     pub(super) environment: Option<String>,
     pub(super) iterations: Option<u64>,
     pub(super) purpose: Option<String>,
+    pub(super) case: Option<CaseSpec>,
     pub(super) wait_seconds: Option<u64>,
     /// What to send instead of the file; without it, the request's draft when it has one.
     pub(super) draft: Option<RequestDraft>,
@@ -1648,9 +1662,15 @@ impl Started {
                     .filter(|p| !p.is_empty()),
             },
             named_environment,
+            self.case,
         );
         waited(shared, root, run_id, self.wait_seconds)
     }
+}
+
+/// The test case a run is for, checked before anything is sent.
+pub(super) fn case(name: Option<&str>, expect: &[String]) -> Result<Option<CaseSpec>, Refusal> {
+    CaseSpec::new(name, expect).map_err(|error| Refusal::new(error.message).with_details(vec![error.hint]))
 }
 
 /// A run's budget in milliseconds; a budget of nothing is refused, as `preman flow run` refuses
@@ -1984,6 +2004,21 @@ fn mask_sent(entry: &mut Value) {
     }
 }
 
+/// Masks what a test case compared when its field looks like a credential.
+fn mask_checks(entry: &mut Value) {
+    let Some(checks) = entry.get_mut("caseChecks").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for check in checks {
+        if check["field"].as_str().is_some_and(is_secret) {
+            check["expected"] = json!(MASK);
+            if check.get("got").is_some() {
+                check["got"] = json!(MASK);
+            }
+        }
+    }
+}
+
 /// Masks secret-looking values in a variable view, in each layer and in the bindings.
 fn mask(view: &mut Value) {
     if let Some(layers) = view.get_mut("layers").and_then(Value::as_array_mut) {
@@ -2011,6 +2046,20 @@ fn mask(view: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_a_case_that_compared_a_credential_when_masked_then_its_values_are_hidden() {
+        let mut entry = json!({ "caseChecks": [
+            { "field": "data.access_token", "expected": "abc", "got": "abd", "ok": false },
+            { "field": "data.refresh_token", "expected": "abc", "ok": false },
+            { "field": "code", "expected": "1", "got": "1", "ok": true },
+        ] });
+        mask_checks(&mut entry);
+        assert_eq!(entry["caseChecks"][0]["expected"], MASK);
+        assert_eq!(entry["caseChecks"][0]["got"], MASK);
+        assert!(entry["caseChecks"][1].get("got").is_none());
+        assert_eq!(entry["caseChecks"][2]["got"], "1");
+    }
 
     #[test]
     fn given_secret_looking_keys_when_masked_then_only_they_are_hidden() {
