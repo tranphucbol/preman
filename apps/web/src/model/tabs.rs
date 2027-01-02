@@ -2,6 +2,8 @@
 //!
 //! Saving is explicit: what is in `edits` and `text` is not on disk yet.
 
+use std::collections::HashSet;
+
 use protocol::{CatalogNode, DocumentKind, EngineError, FieldEdit, NodeDocument};
 use serde_json::Value;
 
@@ -88,6 +90,9 @@ pub struct Tab {
     pub sub_tab: SubTab,
     /// Which script phase the Scripts sub-tab shows; resolved against the slots it has.
     pub script_phase: Option<String>,
+    /// The sections of a group's script rail that are open. All are shut at first: the rail lists
+    /// five protocols, and a group seldom has scripts for more than two.
+    pub script_sections: HashSet<&'static str>,
     /// Not kept across a reopen: a preview is a question, not a place to leave the editor in.
     pub body_view: BodyView,
     /// The Params sub-tab's view, apart from the body's: each pane keeps the one it was left in.
@@ -242,6 +247,7 @@ impl Tabs {
                 kind,
                 sub_tab: DEFAULT_SUB_TAB,
                 script_phase: None,
+                script_sections: HashSet::new(),
                 body_view: BodyView::Edit,
                 params_view: BodyView::Edit,
                 saved: None,
@@ -326,6 +332,14 @@ impl Tabs {
 
     pub fn set_script_phase(&mut self, node_id: &str, phase: &str) {
         self.update(node_id, |tab| tab.script_phase = Some(phase.to_owned()));
+    }
+
+    pub fn toggle_script_section(&mut self, node_id: &str, section: &'static str) {
+        self.update(node_id, |tab| {
+            if !tab.script_sections.remove(section) {
+                tab.script_sections.insert(section);
+            }
+        });
     }
 
     pub fn set_body_view(&mut self, node_id: &str, view: BodyView) {
@@ -492,6 +506,17 @@ mod tests {
             tabs.open(&request(name, "p", 1000.0, 1));
         }
         tabs
+    }
+
+    #[test]
+    fn given_a_tab_when_a_script_section_is_toggled_then_it_opens_and_shuts_in_that_tab_only() {
+        let mut tabs = three();
+        assert!(tabs.get("a").unwrap().script_sections.is_empty());
+        tabs.toggle_script_section("a", "kafka");
+        assert_eq!(tabs.get("a").unwrap().script_sections, HashSet::from(["kafka"]));
+        assert!(tabs.get("b").unwrap().script_sections.is_empty());
+        tabs.toggle_script_section("a", "kafka");
+        assert!(tabs.get("a").unwrap().script_sections.is_empty());
     }
 
     fn ids(tabs: &Tabs) -> Vec<&str> {

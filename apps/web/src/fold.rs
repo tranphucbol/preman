@@ -1,6 +1,6 @@
 //! A fold that opens and shuts by height, as the console's call detail does: mounted when it
-//! opens, unmounted only once its shut has run. The sidebar's lower sections and the agent and
-//! request folds inside Agents share it.
+//! opens, unmounted only once its shut has run. The sidebar's lower sections, the agent and
+//! request folds inside Agents and the script rail's protocols share it.
 //!
 //! Only a change animates. A fold that is open when it first renders (on launch, a workspace
 //! switch, an agent's first call) appears as it is: nothing was toggled, so nothing moves.

@@ -206,7 +206,11 @@ read once would leave it at the old one.
 A vertical list with one current entry takes the **row** tier and the sidebar's paint —
 `bg-selected` for the current one, `bg-hover` under the pointer — and not the horizontal sub-tab's
 accent underline. The Scripts phase rail (`ScriptsPane` in `request_editor.rs`) is a tab list and
-still follows this rule, because it is read as a list. The create dialog's type list
+still follows this rule, because it is read as a list. For a collection or a folder the rail has a
+section for each protocol, and all are shut at first. Its heading is a button of `row` height in the
+small faint capitals of the protos pane, led by the disclosure caret. While the section is shut, the
+heading says what the hidden rows would: the number of scripts, the unsaved disc, and `bg-selected`
+when the script in the editor is one of them. The create dialog's type list
 (`dialog.rs`) is four native radios, each led by its kind's glyph, and follows it too, and adds the
 one glyph the rule does not name: the select list's tick, on the right, in the accent. Two visual languages for "this is the
 current one" inside one pane is the confusion; picking by orientation rather than by widget is what
@@ -1095,15 +1099,16 @@ What actually animates:
   script because each starts from a value read at that moment, so `app.css`'s reduced-motion block
   does not reach them and `motion.rs` restates it: a height, a transform and a layout snap, an
   opacity still fades.
-- **The disclosure caret**, in the sidebar and the console drawer.
+- **The disclosure caret**, in the sidebar, the console drawer and a group's script rail.
 - **The active tab's underline**, which travels rather than blinking. `TabTrigger` in `controls.rs` owns
   the trigger and the underline for all four tab groups — the request editor's sections, its Edit/Preview
   switch, the response tabs, and Settings' MCP agent picker; reach for
   `TabTrigger`, never for a bottom border on a trigger, or the underline will look right and not
   move.
 - **Disclosures that open by height**: the console's call detail, and the sidebar's Environments
-  and Agents sections with the agent and request folds inside Agents. They share one gesture,
-  `open_height` and `shut_height` in `motion.rs` at `DETAIL_MS`; the sidebar's go through
+  and Agents sections with the agent and request folds inside Agents, and the protocols of a group's
+  script rail. They share one gesture,
+  `open_height` and `shut_height` in `motion.rs` at `DETAIL_MS`; the sidebar's and the rail's go through
   `use_fold` in `fold.rs`, which animates only a toggle, never a fold that is open when it first
   renders. A section keeps its open shape until its rows have shut, so they fold inside it rather
   than past its border, and its list clips instead of scrolling while it moves. Collections does

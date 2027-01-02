@@ -70,10 +70,17 @@ and examples included — to `Foo copy` directly below the original and opens it
 what is on disk, so save an edited tab first.
 
 A collection or a folder is a document too — **Edit collection** or **Edit folder** on its context
-menu opens its `.resources/definition.yaml` as a tab, with an **Auth** tab of its own and a **YAML**
-one. There is no Send: a group is not an exchange, and running one is still **Run…**. A group that
-has no definition file yet opens empty, and saving writes it
-([ADR 049](../decisions/049-a-group-is-a-document-you-can-open.md)).
+menu opens its `.resources/definition.yaml` as a tab, with **Auth**, **Scripts** and **YAML** tabs of
+its own; a collection also has **Variables**. There is no Send: a group is not an exchange, and
+running one is still **Run…**. A group that has no definition file yet opens empty, and saving writes
+it ([ADR 049](../decisions/049-a-group-is-a-document-you-can-open.md)).
+
+**Scripts** lists the scripts that run around every request in the group, by protocol, with the
+protocols its requests use first. Each protocol is closed until you click it, and shows how many
+scripts it has. Pick an empty entry and type to add a script; preman writes its
+type with the protocol, such as `kafka:beforeProduce`. A script preman never runs, for example one
+whose type names no protocol, is under **Not run**, and the editor says why
+([Collection and folder scripts](../reference.md#collection-and-folder-scripts)).
 
 ## Arrange the sidebar
 

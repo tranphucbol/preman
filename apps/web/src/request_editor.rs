@@ -5,6 +5,8 @@
 //! is in `docs/migration/handoff/desktop-round-3.md`: the command aside, the protos pane, the token box and
 //! the body preview all need engine answers the stub does not give.
 
+use std::collections::HashSet;
+
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use futures_util::FutureExt;
@@ -22,6 +24,7 @@ use crate::controls::{
 };
 use crate::editor::{CodeEditor, EditorEvent, Unresolved};
 use crate::editor_tokens::use_editor_tokens;
+use crate::fold::use_fold;
 use crate::hooks::use_effect;
 use crate::icons::{self, CARET_SIZE, ICON_SIZE, glyph};
 use crate::kafka_editor::{
@@ -39,6 +42,7 @@ use crate::model::body::CodeLanguage;
 use crate::model::breadcrumb::{ancestors, breadcrumb_path};
 use crate::model::command::{HIDE_LABEL, command_title, draft_of, format_for};
 use crate::model::format::format_json_template;
+use crate::model::group_scripts::{ScriptRow, ScriptSection, active_row, group_sections};
 use crate::model::kafka::{HEADERS as KAFKA_HEADERS_FIELD, message_base, on_connection};
 use crate::model::palette::{
     FAILED_GROUP, PaletteItem, PaletteKind, PickerNotice, RowAction, method_choice_id, method_items, picker_notice,
@@ -48,7 +52,7 @@ use crate::model::reflection::{
     ASK_AGAIN_ID, CHOOSE_PROTO_ID, Reflected, reflected_items, reflection_failure, request_streams,
 };
 use crate::model::request::{
-    BodyType, HTTP_METHODS, Pair, PairList, ScriptSlot, edit, edit_grpc_authority, edit_grpc_tls, edit_pair_added,
+    BodyType, HTTP_METHODS, Pair, PairList, edit, edit_grpc_authority, edit_grpc_tls, edit_pair_added,
     edit_pair_enabled, edit_pair_key, edit_pair_removed, edit_pair_value, edit_script, field, form_field,
     has_descriptor, is_grpc, is_json_body, is_kafka, is_kafka_consumer, is_redis, is_sql, is_text_form, lacks_method,
     read_body_type, read_grpc_url, read_method, read_pairs, read_scripts, read_settings, read_text, script_phase,
@@ -65,6 +69,7 @@ use crate::redis_editor::{REDIS_SUB_TABS, RedisCommandPane, RedisRequestBar, Red
 use crate::session::{Ask, Failure, FailureSource, Overlay, SessionStore, open_node, take_theirs};
 use crate::shell::AppearanceStore;
 use crate::shortcuts;
+use crate::sidebar_sections::{CARET_FOLDED, CARET_OPEN};
 use crate::sql_editor::{SQL_SUB_TABS, SqlQueryPane, SqlRequestBar, SqlSettings};
 use crate::token_box::{ClickedToken, TokenBox};
 use crate::workspace::WorkspaceStore;
@@ -178,6 +183,9 @@ const NO_SCRIPT_PHASES: &str = "This request kind has no script phases.";
 const SCRIPT_PLACEHOLDER: &str = "pm.test(\"it works\", () => { ... })";
 const PHASE_CLASS: &str = "group flex h-row shrink-0 items-center gap-2 px-gutter text-left text-xs hover:bg-hover data-[state=active]:bg-selected focus:outline-none";
 const PHASE_LABEL_CLASS: &str = "truncate group-hover:text-ink group-data-[state=active]:text-ink";
+const PHASE_HEADING_CLASS: &str = "flex h-row shrink-0 items-center gap-1.5 px-gutter text-left text-2xs font-medium tracking-wide text-ink-faint uppercase hover:bg-hover data-[state=active]:bg-selected data-[state=active]:text-ink focus:outline-none";
+/// A section's rows start where its heading's text does: past the caret and its gap.
+const PHASE_INDENT: &str = "padding-left: calc(var(--spacing-gutter) + 1.125rem)";
 
 const NAME_HINT: &str = "Renaming here does not rename the file.";
 const DESCRIPTION_HINT: &str = "Markdown, kept as written.";
@@ -235,6 +243,17 @@ async fn current_text(workspace: WorkspaceStore, node_id: &str, path: &[&str]) -
     Some(read_text(&tab.data()?, path))
 }
 
+/// The places in `scripts` that an edit not yet saved writes to.
+fn unsaved_scripts(edits: &[FieldEdit]) -> Vec<usize> {
+    edits
+        .iter()
+        .filter_map(|change| match change.path.as_slice() {
+            [PathStep::Key(scripts), PathStep::Index(at), ..] if scripts == "scripts" => Some(*at),
+            _ => None,
+        })
+        .collect()
+}
+
 fn ancestors_of(workspace: WorkspaceStore, node_id: &str) -> Vec<CatalogNode> {
     let tree = workspace.tree.read();
     ancestors(&tree, node_id).into_iter().cloned().collect()
@@ -279,14 +298,6 @@ pub fn RequestEditor(node_id: String) -> Element {
         .collect();
     let sub_tab = resolve_sub_tab(&entries, tab.sub_tab);
     let dirty = tab.dirty();
-    let unsaved_scripts: Vec<usize> = tab
-        .edits
-        .iter()
-        .filter_map(|change| match change.path.as_slice() {
-            [PathStep::Key(scripts), PathStep::Index(at), ..] if scripts == "scripts" => Some(*at),
-            _ => None,
-        })
-        .collect();
     let yaml = tab.text.clone().unwrap_or_else(|| saved.text.clone());
 
     let (pair_field, pair_noun) = if grpc {
@@ -329,8 +340,10 @@ pub fn RequestEditor(node_id: String) -> Element {
             ScriptsPane {
                 node_id: node_id.clone(),
                 data: data.clone(),
+                sections: request_sections(&data),
                 phase: tab.script_phase.clone(),
-                unsaved: unsaved_scripts,
+                open: tab.script_sections.clone(),
+                unsaved: unsaved_scripts(&tab.edits),
             }
         },
         SubTab::Settings => rsx! { SettingsPane { node_id: node_id.clone(), data: data.clone() } },
@@ -404,10 +417,14 @@ fn LoadingEditor(node_id: String) -> Element {
     }
 }
 
-const FOLDER_SUB_TABS: [SubTabEntry; 2] = [
+const FOLDER_SUB_TABS: [SubTabEntry; 3] = [
     SubTabEntry {
         id: SubTab::Auth,
         label: "Auth",
+    },
+    SubTabEntry {
+        id: SubTab::Scripts,
+        label: "Scripts",
     },
     SubTabEntry {
         id: SubTab::Yaml,
@@ -417,7 +434,7 @@ const FOLDER_SUB_TABS: [SubTabEntry; 2] = [
 
 /// A collection also has its `variables:`. A folder does not: Postman has no folder variables,
 /// and the runner reads them from the collection's own definition only.
-const COLLECTION_SUB_TABS: [SubTabEntry; 3] = [
+const COLLECTION_SUB_TABS: [SubTabEntry; 4] = [
     SubTabEntry {
         id: SubTab::Auth,
         label: "Auth",
@@ -425,6 +442,10 @@ const COLLECTION_SUB_TABS: [SubTabEntry; 3] = [
     SubTabEntry {
         id: SubTab::Variables,
         label: "Variables",
+    },
+    SubTabEntry {
+        id: SubTab::Scripts,
+        label: "Scripts",
     },
     SubTabEntry {
         id: SubTab::Yaml,
@@ -435,7 +456,7 @@ const COLLECTION_SUB_TABS: [SubTabEntry; 3] = [
 const VARIABLES_FIELD: &str = "variables";
 
 /// `GroupEditor.tsx`: a collection's or a folder's own `auth:` block, its variables when it is a
-/// collection, and its YAML. No Send and no response: running a group is the sidebar's `Run…`.
+/// collection, its scripts, and its YAML. No Send and no response: running a group is the sidebar's `Run…`.
 #[component]
 pub fn GroupEditor(node_id: String, collection: bool) -> Element {
     let workspace = use_context::<WorkspaceStore>();
@@ -466,6 +487,16 @@ pub fn GroupEditor(node_id: String, collection: bool) -> Element {
     let pane = match sub_tab {
         SubTab::Variables => rsx! {
             PairPane { node_id: node_id.clone(), data: data.clone(), field: VARIABLES_FIELD, noun: "variable" }
+        },
+        SubTab::Scripts => rsx! {
+            ScriptsPane {
+                node_id: node_id.clone(),
+                data: data.clone(),
+                sections: group_sections(&data, &workspace.tree.read().protocols_under(&node_id)),
+                phase: tab.script_phase.clone(),
+                open: tab.script_sections.clone(),
+                unsaved: unsaved_scripts(&tab.edits),
+            }
         },
         SubTab::Yaml => rsx! { YamlPane { node_id: node_id.clone(), text: yaml } },
         _ => rsx! { AuthPane { node_id: node_id.clone(), data: data.clone() } },
@@ -2017,8 +2048,47 @@ fn GraphqlBody(node_id: String, data: Value, view: BodyView) -> Element {
     }
 }
 
+/// A request's two phases, in the shape the rail reads: one section with no heading.
+fn request_sections(data: &Value) -> Vec<ScriptSection> {
+    // The island knows the members of an HTTP and a gRPC script; a Kafka, SQL or Redis one is
+    // offered them all.
+    let every_member = is_kafka(data) || is_sql(data) || is_redis(data);
+    let grpc = is_grpc(data);
+    let rows = read_scripts(data, script_types(data))
+        .into_iter()
+        .map(|slot| {
+            let phase = script_phase(&slot.r#type);
+            ScriptRow {
+                key: slot.r#type.clone(),
+                label: script_label(&slot.r#type).to_owned(),
+                context: if every_member {
+                    ScriptContext { protocol: None, phase }
+                } else {
+                    ScriptContext::new(grpc, phase)
+                },
+                slot,
+                skipped: None,
+            }
+        })
+        .collect();
+    vec![ScriptSection {
+        key: "request",
+        heading: None,
+        rows,
+    }]
+}
+
+/// The scripts of a request, or of a collection or a folder: the phases in a rail on the left, and
+/// the picked one's code.
 #[component]
-fn ScriptsPane(node_id: String, data: Value, phase: Option<String>, unsaved: Vec<usize>) -> Element {
+fn ScriptsPane(
+    node_id: String,
+    data: Value,
+    sections: Vec<ScriptSection>,
+    phase: Option<String>,
+    open: HashSet<&'static str>,
+    unsaved: Vec<usize>,
+) -> Element {
     let workspace = use_context::<WorkspaceStore>();
     let store = use_context::<AppearanceStore>();
     let variant = use_memo(move || store.variant());
@@ -2027,80 +2097,42 @@ fn ScriptsPane(node_id: String, data: Value, phase: Option<String>, unsaved: Vec
     let suggest = crate::suggest::use_suggest();
     let mut focused = use_signal(|| false);
     let variables = use_memo(move || if focused() { suggest.names() } else { None });
-    let types = script_types(&data);
-    let slots: Vec<ScriptSlot> = read_scripts(&data, types);
-    let Some(active) = slots
-        .iter()
-        .find(|slot| phase.as_deref() == Some(slot.r#type.as_str()))
-        .or_else(|| slots.first())
-        .cloned()
-    else {
+    let Some(active) = active_row(&sections, phase.as_deref()).cloned() else {
         return notice(NO_SCRIPT_PHASES);
     };
-    let code = active.code.clone();
-    let editing = active.clone();
     let editor_node = node_id.clone();
-    let phase = script_phase(&active.r#type);
-    // The island knows the members of an HTTP and a gRPC script; a Kafka, SQL or Redis one is
-    // offered them all.
-    let script = Some(if is_kafka(&data) || is_sql(&data) || is_redis(&data) {
-        ScriptContext { protocol: None, phase }
-    } else {
-        ScriptContext::new(is_grpc(&data), phase)
-    });
     rsx! {
         div { class: "flex min-h-0 flex-1",
-            div {
-                role: "tablist",
-                "aria-label": "Script phases",
-                "aria-orientation": "vertical",
-                class: "flex w-40 shrink-0 flex-col border-r border-line bg-panel",
-                for slot in slots.clone() {
-                    button {
-                        key: "{slot.r#type}",
-                        id: "script-phase-{slot.r#type}",
-                        r#type: "button",
-                        role: "tab",
-                        class: PHASE_CLASS,
-                        "aria-selected": "{slot.r#type == active.r#type}",
-                        "data-state": if slot.r#type == active.r#type { "active" } else { "inactive" },
-                        onclick: {
-                            let node_id = node_id.clone();
-                            let phase = slot.r#type.clone();
-                            move |_| {
-                                let mut tabs = workspace.tabs;
-                                tabs.write().set_script_phase(&node_id, &phase);
-                            }
-                        },
-                        span {
-                            class: format!(
-                                "{PHASE_LABEL_CLASS} {}",
-                                if slot.code.is_empty() { "text-ink-dim" } else { "text-ink" },
-                            ),
-                            "{script_label(&slot.r#type)}"
-                        }
-                        if slot.at.is_some_and(|at| unsaved.contains(&at)) {
-                            span { class: "ml-auto size-1.5 shrink-0 rounded-full bg-accent" }
-                            span { class: "sr-only", ", unsaved" }
-                        }
+            div { class: "flex w-40 shrink-0 flex-col overflow-y-auto border-r border-line bg-panel",
+                for section in sections {
+                    PhaseSection {
+                        key: "{section.key}",
+                        node_id: node_id.clone(),
+                        open: section.heading.is_none() || open.contains(section.key),
+                        section,
+                        active: active.key.clone(),
+                        unsaved: unsaved.clone(),
                     }
                 }
             }
             div { role: "tabpanel", class: "flex min-h-0 flex-1 flex-col focus:outline-none",
-                for phase in std::iter::once(active.r#type.clone()) {
-                    div { key: "{phase}", class: "flex min-h-0 flex-1 flex-col",
+                for active in std::iter::once(active) {
+                    div { key: "{active.key}", class: "flex min-h-0 flex-1 flex-col",
+                        if let Some(reason) = active.skipped.clone() {
+                            Banner { tone: BannerTone::Warn, message: reason }
+                        }
                         CodeEditor {
-                            doc: code.clone(),
+                            doc: active.slot.code.clone(),
                             variant,
                             language: CodeLanguage::Javascript,
                             placeholder: SCRIPT_PLACEHOLDER,
-                            script,
+                            script: active.context,
                             variables,
                             check: TextKind::Script,
                             on_event: {
                                 let node_id = editor_node.clone();
                                 let data = data.clone();
-                                let editing = editing.clone();
+                                let editing = active.slot.clone();
                                 move |event: EditorEvent| match event {
                                     EditorEvent::Commit { doc } if doc != editing.code => {
                                         apply(workspace, &node_id, edit_script(&data, &editing, &doc));
@@ -2114,6 +2146,88 @@ fn ScriptsPane(node_id: String, data: Value, phase: Option<String>, unsaved: Vec
                                     _ => {}
                                 }
                             },
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One section of the phase rail. A protocol's folds under its heading, and while it is shut the
+/// heading says what its rows would: how many scripts it has, that one of them is the script shown,
+/// and that one is unsaved. A request's only section has no heading and does not fold.
+#[component]
+fn PhaseSection(node_id: String, section: ScriptSection, open: bool, active: String, unsaved: Vec<usize>) -> Element {
+    let workspace = use_context::<WorkspaceStore>();
+    let fold = use_fold(open);
+    let is_unsaved = |row: &ScriptRow| row.slot.at.is_some_and(|at| unsaved.contains(&at));
+    let current = !open && section.holds(&active);
+    let hides_unsaved = !open && section.rows.iter().any(is_unsaved);
+    let written = section.written();
+    let key = section.key;
+    let toggled = node_id.clone();
+    rsx! {
+        if let Some(heading) = section.heading {
+            button {
+                id: "script-section-{key}",
+                r#type: "button",
+                class: PHASE_HEADING_CLASS,
+                "aria-expanded": "{open}",
+                "data-state": if current { "active" } else { "inactive" },
+                onclick: move |_| {
+                    let mut tabs = workspace.tabs;
+                    tabs.write().toggle_script_section(&toggled, key);
+                },
+                {glyph(icons::CARET_RIGHT, CARET_SIZE, if open { CARET_OPEN } else { CARET_FOLDED })}
+                span { class: "truncate", "{heading}" }
+                span { class: "ml-auto flex shrink-0 items-center gap-2",
+                    if hides_unsaved {
+                        span { class: "size-1.5 rounded-full bg-accent" }
+                        span { class: "sr-only", "unsaved" }
+                    }
+                    if written > 0 {
+                        span { class: "tabular-nums", "{written}" }
+                    }
+                }
+            }
+        }
+        if fold.present() {
+            div {
+                role: "tablist",
+                "aria-label": section.heading.map_or_else(|| "Script phases".to_owned(), |heading| format!("{heading} scripts")),
+                "aria-orientation": "vertical",
+                class: "flex shrink-0 flex-col overflow-hidden",
+                onmounted: move |event| fold.mounted(&event),
+                for row in section.rows.clone() {
+                    button {
+                        key: "{row.key}",
+                        id: "script-phase-{row.key}",
+                        r#type: "button",
+                        role: "tab",
+                        class: PHASE_CLASS,
+                        style: section.heading.map(|_| PHASE_INDENT),
+                        title: section.heading.map(|_| row.slot.r#type.clone()),
+                        "aria-selected": "{row.key == active}",
+                        "data-state": if row.key == active { "active" } else { "inactive" },
+                        onclick: {
+                            let node_id = node_id.clone();
+                            let phase = row.key.clone();
+                            move |_| {
+                                let mut tabs = workspace.tabs;
+                                tabs.write().set_script_phase(&node_id, &phase);
+                            }
+                        },
+                        span {
+                            class: format!(
+                                "{PHASE_LABEL_CLASS} {}",
+                                if row.slot.code.is_empty() { "text-ink-dim" } else { "text-ink" },
+                            ),
+                            "{row.label}"
+                        }
+                        if is_unsaved(&row) {
+                            span { class: "ml-auto size-1.5 shrink-0 rounded-full bg-accent" }
+                            span { class: "sr-only", ", unsaved" }
                         }
                     }
                 }
@@ -2271,6 +2385,43 @@ mod tests {
         );
         let grpc: Vec<&str> = GRPC_SUB_TABS.iter().map(|entry| entry.label).collect();
         assert_eq!(grpc, ["Metadata", "Message", "Scripts", "Settings", "YAML"]);
+    }
+
+    #[test]
+    fn given_a_group_when_its_sub_tabs_are_listed_then_scripts_come_before_the_yaml() {
+        let folder: Vec<&str> = FOLDER_SUB_TABS.iter().map(|entry| entry.label).collect();
+        assert_eq!(folder, ["Auth", "Scripts", "YAML"]);
+        let collection: Vec<&str> = COLLECTION_SUB_TABS.iter().map(|entry| entry.label).collect();
+        assert_eq!(collection, ["Auth", "Variables", "Scripts", "YAML"]);
+    }
+
+    #[test]
+    fn given_a_request_when_its_script_rows_are_built_then_they_are_its_two_phases_without_a_heading() {
+        let data =
+            serde_json::json!({ "$kind": "grpc-request", "scripts": [{ "type": "afterResponse", "code": "// t" }] });
+        let sections = request_sections(&data);
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].heading, None);
+        let rows: Vec<(&str, &str, Option<usize>)> = sections[0]
+            .rows
+            .iter()
+            .map(|row| (row.key.as_str(), row.label.as_str(), row.slot.at))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("beforeInvoke", "Before invoke", None),
+                ("test", "After response", Some(0))
+            ]
+        );
+    }
+
+    #[test]
+    fn given_a_request_with_only_a_later_script_when_nothing_is_picked_then_its_first_phase_shows() {
+        let data = serde_json::json!({ "$kind": "http-request", "scripts": [{ "type": "test", "code": "// t" }] });
+        let sections = request_sections(&data);
+        assert_eq!(active_row(&sections, None).unwrap().key, "prerequest");
+        assert_eq!(active_row(&sections, Some("test")).unwrap().key, "test");
     }
 
     #[test]

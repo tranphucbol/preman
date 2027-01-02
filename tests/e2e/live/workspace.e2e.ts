@@ -267,9 +267,23 @@ describe("a real workspace", () => {
     const labels = await browser.execute(() =>
       [...document.querySelectorAll("#group-editor [role=tab]")].map((tab) => tab.textContent ?? ""),
     );
-    expect(labels).toEqual(["Auth", "Variables", "YAML"]);
+    expect(labels).toEqual(["Auth", "Variables", "Scripts", "YAML"]);
     await $("#group-tab-yaml").click();
     await expect($("#group-editor .cm-content")).toHaveText(expect.stringContaining("$kind: collection"));
+  });
+
+  it("givenAFolder_whenItsEditorOpens_thenItHasItsScriptsAndNoVariables", async () => {
+    await rightClick("nested");
+    await pickItem("Edit folder");
+    await expect($("#group-tab-variables")).not.toBeExisting();
+    await $("#group-tab-scripts").click();
+    await $("#script-section-grpc").click();
+    await expect($("#script-phase-grpc-beforeInvoke")).toHaveAttribute("aria-selected", "true");
+    await expect($("#group-editor .cm-content")).not.toHaveText("");
+    await screenshot("folder-scripts.png");
+    await rightClick("payment");
+    await pickItem("Edit collection");
+    await expect($("#group-tab-variables")).toBeDisplayed();
   });
 
   // A gRPC request has no Auth tab; the collection's Auth pane is the same one an HTTP request shows.
